@@ -215,45 +215,80 @@ jobs:
           fi
           wait "$test_pid"
 
-      - name: ShellCheck the scripts the tests wrote
+      - name: Upload the scripts the tests wrote
         # A broken fake makes a test pass or fail for the wrong reason: a
         # fake gh that used $10, which bash reads as ${1}0, faked 16
-        # failures on #51. The image has no ShellCheck, so this fetches a
-        # pinned release and checks its digest before running it. An empty
-        # folder fails, so a renamed variable cannot pass by checking
-        # nothing. index.tsv names the test line that wrote each script.
-        # It runs after the tests, which write the scripts, and only if they
-        # passed. Code the tests run can change what this step does, so the
-        # Codex review checks the tests for that.
+        # failures on #51. The scripts are linted in a separate job below,
+        # so code the tests ran cannot change the linter or its download.
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          # sha256 of shellcheck-v0.11.0.darwin.aarch64.tar.gz, as GitHub
-          # lists it for the release asset.
-          SHELLCHECK_SHA256: 339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-scripts-${{ matrix.image }}
+          path: ${{ runner.temp }}/test-scripts
+          if-no-files-found: error
+
+  test-script-shellcheck:
+    name: ShellCheck test-written scripts
+    needs: swift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SHELLCHECK_VERSION: "0.11.0"
+      # sha256 of shellcheck-v0.11.0.linux.x86_64.tar.gz, as GitHub lists it
+      # for the release asset.
+      SHELLCHECK_SHA256: b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+    steps:
+      - name: Download the scripts the tests wrote
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-scripts-*
+          path: ${{ runner.temp }}/test-scripts
+
+      - name: Install ShellCheck
         run: |
           tools="$RUNNER_TEMP/shellcheck"
-          dump="$RUNNER_TEMP/test-scripts"
           mkdir -p "$tools"
-          # Release downloads can fail with curl 56, which --retry alone
-          # does not retry. Bound each attempt and keep checksum verification.
-          curl -sSfL --retry 3 --retry-all-errors \
-            --connect-timeout 20 --max-time 120 --retry-max-time 300 \
-            -o "$tools/shellcheck.tar.gz" \
-            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.darwin.aarch64.tar.gz"
-          echo "${SHELLCHECK_SHA256}  $tools/shellcheck.tar.gz" | shasum -a 256 -c -
+          curl -sSfL --retry 3 -o "$tools/shellcheck.tar.gz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
+          echo "${SHELLCHECK_SHA256}  $tools/shellcheck.tar.gz" | sha256sum -c -
           tar -xzf "$tools/shellcheck.tar.gz" -C "$tools" --strip-components 1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
           "$tools/shellcheck" --version
-          if [ ! -s "$dump/index.tsv" ]; then
-            echo "::error::the tests wrote no scripts to $dump; INSOMNIA_TEST_SCRIPT_DUMP did not reach them"
+
+      - name: Check the scripts
+        # An empty folder fails, so a renamed variable cannot pass by
+        # checking nothing. index.tsv names the test line that wrote each
+        # script. This job has no checkout and never runs test code.
+        run: |
+          shellcheck="$RUNNER_TEMP/shellcheck/shellcheck"
+          shopt -s nullglob
+          dumps=("$RUNNER_TEMP"/test-scripts/*)
+          if (( ${#dumps[@]} == 0 )); then
+            echo "::error::no test-script artifacts were uploaded"
             exit 1
           fi
-          echo "$(wc -l < "$dump/index.tsv" | tr -d ' ') distinct scripts"
-          echo "::group::index.tsv"
-          cat "$dump/index.tsv"
-          echo "::endgroup::"
-          cd "$dump" || exit 1
-          cut -f1 index.tsv | tr '\n' '\0' | xargs -0 "$tools/shellcheck"
+          for dump in "${dumps[@]}"; do
+            [[ -d "$dump" ]] || continue
+            if [[ ! -s "$dump/index.tsv" ]]; then
+              echo "::error::the tests wrote no scripts to $dump"
+              exit 1
+            fi
+            echo "$(wc -l < "$dump/index.tsv" | tr -d ' ') distinct scripts in ${dump##*/}"
+            echo "::group::${dump##*/} index.tsv"
+            cat "$dump/index.tsv"
+            echo "::endgroup::"
+            files=()
+            while IFS= read -r -d '' script; do
+              case "$script" in
+                /*|../*|*/../*|*/..) echo "::error::unsafe script path in index.tsv: $script"; exit 1 ;;
+              esac
+              if [[ ! -f "$dump/$script" || -L "$dump/$script" ]]; then
+                echo "::error::not a regular script file in $dump: $script"
+                exit 1
+              fi
+              files+=("$dump/$script")
+            done < <(cut -f1 "$dump/index.tsv" | tr '\n' '\0')
+            "$shellcheck" "${files[@]}" || exit 1
+          done
 
   shellcheck:
     name: ShellCheck scripts
