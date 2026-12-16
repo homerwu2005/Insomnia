@@ -127,8 +127,22 @@ it builds.
 
 GitHub disables scheduled workflows in a public repository after 60 days
 without repository activity; the Release workflow then has to be enabled
-again under Actions. The tags are not protected by a repository rule, so
-someone with write access could still move or delete one by hand.
+again under Actions.
+
+Tag protection is a repository setting, not something this workflow can
+turn on. Until an administrator adds a tag ruleset, someone with write
+access can still move or delete a tag by hand. To close that gap, go to
+Settings > Rulesets > New ruleset > New tag ruleset, name it "Release tags",
+and under "Target tags" include `v*` and `nightly-*`. In "Tag protections",
+select "Restrict deletions" and "Block force pushes" (both are selected by
+default). In "Bypass list", add only the repository admins, not the write
+role or a team, so a maintainer can still delete the orphaned nightly tag
+described above. Leave "Restrict creations" and "Restrict updates" off:
+the Release workflow creates a new `nightly-*` tag with its `GITHUB_TOKEN`,
+and those rules would block it unless that token is explicitly allowed to
+bypass. Set enforcement to Active and save, then confirm a nightly run can
+still create its tag. If "New tag ruleset" is unavailable, the account's
+plan or role is the blocker; this repository cannot grant it.
 
 ## Signing
 
