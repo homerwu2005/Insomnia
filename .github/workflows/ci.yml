@@ -149,9 +149,15 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ENV_HINTS: "1"
+          TMUX_VERSION: "3.8a"
         run: |
           if ! brew list --versions tmux >/dev/null 2>&1; then
             brew install tmux
+          fi
+          installed="$(brew list --versions tmux | awk '{print $2}')"
+          if [[ "$installed" != "$TMUX_VERSION" ]]; then
+            echo "tmux $installed is not the pinned $TMUX_VERSION; refusing toolchain drift" >&2
+            exit 1
           fi
           tmux_bin="$(brew --prefix)/bin/tmux"
           case "$tmux_bin" in
