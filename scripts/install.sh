@@ -950,7 +950,14 @@ CANDIDATE="$CANDIDATE_DIR/$LABEL.candidate-$$.plist"
 "$MKDIR" -p "$CANDIDATE_DIR"
 # Leftovers of earlier attempts, including an older build's candidates in
 # $LAUNCH_AGENTS itself (those make launchd's login load report an error).
-"$RM" -f "$CANDIDATE_DIR/$LABEL.candidate-"* "$LAUNCH_AGENTS/$LABEL.candidate-"*
+# Only files this installer writes are cleared: a directory or symlink with
+# that prefix belongs to someone else, and rm -f would fail on it under
+# set -e before this run reaches a explained failure path.
+for old_candidate in "$CANDIDATE_DIR/$LABEL.candidate-"* "$LAUNCH_AGENTS/$LABEL.candidate-"*; do
+  if [[ -f "$old_candidate" && ! -L "$old_candidate" ]]; then
+    "$RM" -f "$old_candidate" 2>/dev/null || true
+  fi
+done
 
 before="$(loaded_state)"
 

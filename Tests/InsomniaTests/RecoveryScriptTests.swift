@@ -5391,6 +5391,8 @@ final class RecoveryScriptTests: XCTestCase {
         let olderCandidate = fx.plist.deletingLastPathComponent().appendingPathComponent("com.insomnia.backstop.candidate-1.plist")
         try "older".write(to: olderCandidate, atomically: true, encoding: .utf8)
         let candidateDir = fx.plist.deletingLastPathComponent().appendingPathComponent(".com.insomnia.backstop.staging")
+        let directoryCandidate = candidateDir.appendingPathComponent("com.insomnia.backstop.candidate-2.plist", isDirectory: true)
+        try FileManager.default.createDirectory(at: directoryCandidate, withIntermediateDirectories: true)
         let tmp = try fx.privateTmp()
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester", "TMPDIR": tmp.path])
@@ -5402,6 +5404,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(calls.contains { $0.hasPrefix("mktemp -d \(staging)") && $0.hasSuffix(".XXXXXX") }, "this run's staging directory: \(calls)")
         XCTAssertTrue(calls.contains("rm -rf \(dead.path)"), "\(calls)")
         XCTAssertTrue(calls.contains { $0.hasPrefix("rm -f ") && $0.hasSuffix(" \(olderCandidate.path)") }, "\(calls)")
+        XCTAssertFalse(calls.contains { $0.hasPrefix("rm -f ") && $0.hasSuffix(" \(directoryCandidate.path)") }, "a candidate-named directory is not rm -f'd: \(calls)")
+        XCTAssertTrue(fx.exists(directoryCandidate), "a foreign directory is left untouched")
         XCTAssertTrue(calls.contains("rm -rf \(fx.appsDir.path)/.Insomnia.app.previous"), "\(calls)")
         XCTAssertTrue(calls.contains("rm -f \(fx.legacyBackstop.path)"), "\(calls)")
         let visudo = try XCTUnwrap(calls.first { $0.hasPrefix("sudo visudo -cf ") }, "\(calls)")
@@ -5411,7 +5415,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(calls.contains("rmdir \(candidateDir.path)"), "\(calls)")
         XCTAssertTrue(calls.contains { $0.hasPrefix("rm -rf \(staging)") && $0 != "rm -rf \(dead.path)" }, "this run's staging directory, on exit: \(calls)")
         XCTAssertEqual(try fx.contents(of: fx.appsDir), ["Insomnia.app"])
-        XCTAssertEqual(try fx.contents(of: fx.plist.deletingLastPathComponent()), ["com.insomnia.backstop.plist"])
+        XCTAssertEqual(try fx.contents(of: fx.plist.deletingLastPathComponent()), [".com.insomnia.backstop.staging", "com.insomnia.backstop.plist"])
+        XCTAssertEqual(try fx.contents(of: candidateDir), ["com.insomnia.backstop.candidate-2.plist"], "the foreign directory stays")
         XCTAssertFalse(fx.exists(fx.legacyBackstop))
         XCTAssertEqual(try fx.contents(of: tmp), [], "no scratch file is left")
     }
