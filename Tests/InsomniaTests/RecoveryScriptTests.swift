@@ -4434,6 +4434,38 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.contents(of: fx.plist.deletingLastPathComponent()), ["com.insomnia.backstop.plist"], "no staged leftovers")
     }
 
+    /// A generated candidate the checker refuses stops the transaction
+    /// before any job is unloaded or any bundle is swapped, with a reason
+    /// that names the check and the untouched plist.
+    func testInstallStopsWhenTheGeneratedAgentPlistFailsLint() throws {
+        try fx.prepareInstall()
+        try fx.writePreviousApp()
+        try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("launchctl", "loaded")
+        let fakePlutil = fx.bin.appendingPathComponent("plutil-lint-fails")
+        try TestScripts.write("""
+        #!/bin/bash
+        printf 'plutil%s\\n' "${*:+ $*}" >> "\(fx.callsLog.path)"
+        if [[ "$1" == "-lint" ]]; then
+          echo "the generated plist is invalid" >&2
+          exit 1
+        fi
+        exec /usr/bin/plutil "$@"
+        """, to: fakePlutil)
+        try fx.writeInstallCopies(extraConstants: ["PLUTIL": fakePlutil.path])
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("did not pass plutil -lint"), r.stderr)
+        XCTAssertTrue(fx.calls().contains { $0.hasPrefix("plutil -lint ") }, "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl bootout") || $0.hasPrefix("launchctl bootstrap") }, "\(fx.calls())")
+        XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "trusted", "the trusted plist was not changed")
+        XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous", "no bundle was swapped")
+        XCTAssertEqual(try fx.contents(of: fx.plist.deletingLastPathComponent()), ["com.insomnia.backstop.plist"], "scratch files are removed on exit")
+    }
+
     func testInstallReplacesTheAgentAfterCleanRecovery() throws {
         try fx.prepareInstall()
         try fx.writePreviousApp()

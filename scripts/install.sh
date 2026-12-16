@@ -1016,7 +1016,13 @@ done)
 </dict>
 </plist>
 PLIST
-"$PLUTIL" -lint "$CANDIDATE" >/dev/null
+if ! "$PLUTIL" -lint "$CANDIDATE" >/dev/null; then
+  cat >&2 <<FAIL
+
+Install stopped: the generated LaunchAgent plist did not pass plutil -lint. The previous plist at $PLIST was not changed, no job was unloaded and no app bundle was swapped. This run's scratch files are removed on exit.
+FAIL
+  exit 1
+fi
 
 # bootout by service target (ignored if nothing is loaded; a path launchctl
 # cannot read fails with EIO instead of unloading anything), swap the new
