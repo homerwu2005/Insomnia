@@ -23,9 +23,17 @@ enum Log {
         append(level: "error", message)
     }
 
+    /// A hand-edited config can put CR/LF in an SSID, tmux target or app
+    /// id. Keep each message on one line in the plain-text file; the unified
+    /// log still receives the original private message above.
+    static func escapedForFile(_ message: String) -> String {
+        message.replacingOccurrences(of: "\r", with: #"\r"#)
+            .replacingOccurrences(of: "\n", with: #"\n"#)
+    }
+
     static func append(level: String, _ message: String, paths: Paths = .fromEnvironment()) {
         let now = Date().formatted(.iso8601.year().month().day().dateTimeSeparator(.standard).time(includingFractionalSeconds: false).timeZone(separator: .omitted))
-        let line = "\(now) [\(level)] insomnia: \(message)\n"
+        let line = "\(now) [\(level)] insomnia: \(escapedForFile(message))\n"
         lock.lock()
         defer { lock.unlock() }
         do {

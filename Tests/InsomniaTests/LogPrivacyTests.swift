@@ -51,4 +51,19 @@ final class LogPrivacyTests: XCTestCase {
         XCTAssertTrue(file.contains("[info] insomnia: joining hotspot \(token) on en0 (attempt 1)"), file)
         XCTAssertTrue(file.contains("[error] insomnia: tmux nudge to \(token) rejected"), file)
     }
+
+    /// Config strings can contain line breaks. They stay one line in
+    /// insomnia.log, so a value in a message cannot forge a log level.
+    func testPlainTextLogEscapesCarriageReturnsAndNewlines() throws {
+        Log.append(level: "info", "forged\r\n[error] insomnia: fake\nthen\rmore", paths: home.paths)
+        let file = try String(contentsOf: home.paths.logFile, encoding: .utf8)
+        let lines = file.components(separatedBy: "\n")
+        XCTAssertEqual(lines.count, 2, file)
+        XCTAssertEqual(lines[1], "")
+        XCTAssertTrue(
+            lines[0].hasSuffix(#"[info] insomnia: forged\r\n[error] insomnia: fake\nthen\rmore"#),
+            file
+        )
+        XCTAssertFalse(file.contains("\r"), file)
+    }
 }
