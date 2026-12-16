@@ -18,8 +18,9 @@ REPO=${INSOMNIA_MINI_REPO:-krishhgg/Insomnia}
 TART=${TART:-$HOME/.local/bin/tart}
 BASE=${INSOMNIA_MINI_BASE:-insomnia-ci-base}
 LOG_DIR=${INSOMNIA_MINI_LOGS:-$HOME/Library/Logs/insomnia-mini}
-# The token that registers runners: a fine-grained token for this one
-# repository with Administration read and write, in the login keychain.
+# Credentials for the GitHub App that registers runners: its app id,
+# installation id and private key are in the login keychain. See
+# docs/mac-mini-ci.md; the app has Administration read/write on this repo.
 KEYCHAIN_SERVICE=insomnia-mini-runner
 LABEL=insomnia-mini
 # From the moment the runner takes a job. The job's own timeout is 60
@@ -42,16 +43,56 @@ mkdir -p "$LOG_DIR"
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 
-# curl with the token, for GitHub's REST API for this repository: method,
-# path, then more curl arguments. The token goes to curl through its config
-# on stdin, never in an argument list that ps shows.
+base64url() {
+  openssl base64 -A | tr '+/' '-_' | tr -d '='
+}
+
+# A GitHub App installation token, minted for each REST call. It lasts an
+# hour, so even a long job has a fresh token when its runner is removed. The
+# app JWT used to mint it lasts five minutes.
+github_app_token() {
+  local app_id installation key jwt now header payload sig response
+  app_id=$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a github-app-id -w) || {
+    log "no GitHub App id in the keychain under $KEYCHAIN_SERVICE"
+    return 1
+  }
+  installation=$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a github-app-installation-id -w) || {
+    log "no GitHub App installation id in the keychain under $KEYCHAIN_SERVICE"
+    return 1
+  }
+  key=$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a github-app-private-key -w) || {
+    log "no GitHub App private key in the keychain under $KEYCHAIN_SERVICE"
+    return 1
+  }
+  now=$(date +%s)
+  header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url)
+  payload=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' \
+    "$now" "$((now + 300))" "$app_id" | base64url)
+  sig=$(printf '%s.%s' "$header" "$payload" |
+    openssl dgst -sha256 -sign <(printf '%s\n' "$key") | base64url) || {
+    log "could not sign the GitHub App JWT"
+    return 1
+  }
+  jwt="$header.$payload.$sig"
+  response=$(printf 'header = "Authorization: Bearer %s"\n' "$jwt" |
+    curl -sS --retry 2 --max-time 60 --config - -X POST \
+      -H 'Accept: application/vnd.github+json' \
+      -H 'X-GitHub-Api-Version: 2022-11-28' \
+      "https://api.github.com/app/installations/$installation/access_tokens") || {
+    log "GitHub did not issue a short-lived token"
+    return 1
+  }
+  printf '%s' "$response" | plutil -extract token raw -o - -
+}
+
+# curl with a short-lived token, for GitHub's REST API for this repository:
+# method, path, then more curl arguments. Both the app JWT and the
+# installation token go to curl through its config on stdin, never in an
+# argument list that ps shows.
 github_curl() {
   local token method=$1 path=$2
   shift 2
-  token=$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a github -w) || {
-    log "no token in the keychain under $KEYCHAIN_SERVICE"
-    return 1
-  }
+  token=$(github_app_token) || return 1
   printf 'header = "Authorization: Bearer %s"\n' "$token" |
     curl -sS --retry 2 --max-time 60 --config - -X "$method" \
       -H 'Accept: application/vnd.github+json' \

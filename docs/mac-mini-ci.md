@@ -27,8 +27,9 @@ succeed.
 
 1. It checks that fork run approval covers every outside contributor (see
    below), then asks GitHub for a just-in-time runner. That runner takes one
-   job and then unregisters itself. The requests use a token from the mini's
-   login keychain; the token never enters a VM.
+   job and then unregisters itself. The requests use a short-lived GitHub
+   App installation token derived from credentials in the mini's login
+   keychain; neither the app private key nor the token enters a VM.
 2. It clones the base VM, `insomnia-ci-base`, and boots the clone on
    Softnet. A clone is a copy-on-write copy, so it takes seconds and little
    disk.
@@ -104,15 +105,29 @@ mini's administrator password.
 
 3. Make the base VM: `.github/scripts/mini-base.sh`. It pulls about 69 GB
    and needs about 90 GB free.
-4. Make a fine-grained token on GitHub: repository access "Only select
-   repositories" with this repository, permission "Administration: Read and
-   write" (registering a runner needs it, and the loop reads the fork run
-   approval setting with it), and an expiry. Put it in the keychain; the
-   command asks for it:
+4. Create a GitHub App for the loop: Settings > Developer settings > GitHub
+   Apps > New GitHub App. Give it the repository permission
+   "Administration: read and write" (registering a runner needs it, and the
+   loop reads the fork run approval setting with it) and no other
+   permissions, then install it on this repository only. Note the app id
+   from the app's settings page and the installation id from the
+   `/settings/installations/<id>` URL of its installation page, or read the
+   latter with `GET /repos/OWNER/REPO/installation`. Generate a private key.
+   The loop signs a five-minute app JWT with that key and requests a new
+   one-hour installation token for each API call, so there is no PAT to
+   expire. Store the three values in the keychain; each command prompts for
+   its value (paste the whole PEM for the private key):
 
    ```sh
-   security add-generic-password -s insomnia-mini-runner -a github -w
+   security add-generic-password -s insomnia-mini-runner -a github-app-id -w
+   security add-generic-password -s insomnia-mini-runner -a github-app-installation-id -w
+   security add-generic-password -s insomnia-mini-runner -a github-app-private-key -w
    ```
+
+   These are repository/app settings and credentials, so they must be made
+   by the owner; this repository cannot create them. Once one full pass has
+   succeeded, delete the old PAT item with
+   `security delete-generic-password -s insomnia-mini-runner -a github`.
 
 5. On GitHub, set fork run approval to "Require approval for all external
    contributors" (Settings > Actions > General). Check it with
@@ -162,9 +177,12 @@ logged in, since a LaunchAgent runs only in a login session.
 - **New image or runner version.** Stop the loop, `tart delete
   insomnia-ci-base`, update the pins in `mini-base.sh` if needed, run it,
   and start the loop.
-- **Token expiry.** When the token expires, the loop logs "could not read
-  the fork run approval setting" once a minute, since that is its first
-  request. Make a new token and replace it with the
-  `security add-generic-password` command plus `-U`.
+- **App credentials.** Installation tokens expire after an hour but are
+  minted afresh for every request, including runner removal after a long
+  job. If an app id, installation id or private key is missing or revoked,
+  the loop logs that fact (or "could not read the fork run approval
+  setting") once a minute, since that is its first request. Replace the
+  affected keychain item with the `security add-generic-password` command
+  plus `-U`, or re-install the app and update its installation id.
 - **Two VMs at most.** macOS runs at most two VMs at a time, and the waiting
   runner's VM is one of them. Stop the loop to run two lab VMs.
