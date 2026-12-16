@@ -73,6 +73,39 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), on)
     }
 
+    func testNudgeThresholdRoundTripsInsideTheStepperRange() throws {
+        for seconds in [Config.nudgeThresholdMin, 90, Config.nudgeThresholdMax] {
+            var config = earlierBuild()
+            config.nudgeThreshold = seconds
+            let data = try Store.makeEncoder().encode(config)
+            let roundTrip = try Store.makeDecoder().decode(Config.self, from: data)
+            XCTAssertEqual(roundTrip.nudgeThreshold, seconds)
+            XCTAssertEqual(roundTrip, config)
+        }
+    }
+
+    /// A hand-edited config.json must not turn a small threshold into an
+    /// immediate keystroke or a huge one into a rule that never fires.
+    func testNudgeThresholdClampsOutOfRangeHandEdits() throws {
+        let cases: [(TimeInterval, TimeInterval)] = [
+            (-5, Config.nudgeThresholdMin),
+            (9, Config.nudgeThresholdMin),
+            (901, Config.nudgeThresholdMax),
+            (1_000_000, Config.nudgeThresholdMax),
+        ]
+        for (raw, expected) in cases {
+            let json = #"{"nudgeThreshold": \#(raw)}"#
+            let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
+            XCTAssertEqual(config.nudgeThreshold, expected, json)
+            var expectedConfig = earlierBuild()
+            expectedConfig.nudgeThreshold = expected
+            XCTAssertEqual(config, expectedConfig, json)
+            let roundTrip = try Store.makeDecoder().decode(Config.self, from: Store.makeEncoder().encode(config))
+            XCTAssertEqual(roundTrip.nudgeThreshold, expected, json)
+            XCTAssertEqual(roundTrip, expectedConfig, json)
+        }
+    }
+
     // MARK: App rules
 
     /// Edit Apps shows one row per app: a rule puts the app on exactly one

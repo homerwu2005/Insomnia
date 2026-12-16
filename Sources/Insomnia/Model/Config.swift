@@ -116,7 +116,8 @@ struct Config: Codable, Equatable, Sendable {
 
     // Network failover
     var hotspotSSID: String = ""
-    /// Seconds of outage after which tmux panes are nudged.
+    /// Seconds of outage after which tmux panes are nudged. The UI offers
+    /// 10...900; a hand-edited config.json is clamped to that range on load.
     var nudgeThreshold: TimeInterval = 90
     /// tmux targets as `session:window.pane`. Only a pane carrying the
     /// `@insomnia-nudge` pane option is nudged (TmuxNudge).
@@ -159,6 +160,9 @@ struct Config: Codable, Equatable, Sendable {
     /// it. nil on a fresh install, when the update changed nothing, and
     /// after dismissal.
     var lidCloseDefaultsNotice: LidCloseDefaultsChange?
+
+    static let nudgeThresholdMin: TimeInterval = 10
+    static let nudgeThresholdMax: TimeInterval = 900
 
     static let defaultPresets: [TimeInterval] = [
         30 * 60,
@@ -249,7 +253,10 @@ struct Config: Codable, Equatable, Sendable {
         thermalRules = try c.decodeIfPresent(Bool.self, forKey: .thermalRules) ?? d.thermalRules
         thermalHoldUntilNominal = try c.decodeIfPresent(Bool.self, forKey: .thermalHoldUntilNominal) ?? d.thermalHoldUntilNominal
         hotspotSSID = try c.decodeIfPresent(String.self, forKey: .hotspotSSID) ?? d.hotspotSSID
-        nudgeThreshold = try c.decodeIfPresent(TimeInterval.self, forKey: .nudgeThreshold) ?? d.nudgeThreshold
+        let decodedNudge = try c.decodeIfPresent(TimeInterval.self, forKey: .nudgeThreshold) ?? d.nudgeThreshold
+        nudgeThreshold = decodedNudge.isFinite
+          ? min(max(decodedNudge, Config.nudgeThresholdMin), Config.nudgeThresholdMax)
+          : d.nudgeThreshold
         tmuxTargets = try c.decodeIfPresent([String].self, forKey: .tmuxTargets) ?? d.tmuxTargets
         tmuxNudgePressesEnter = try c.decodeIfPresent(Bool.self, forKey: .tmuxNudgePressesEnter) ?? d.tmuxNudgePressesEnter
         showMenuBarCountdown = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCountdown) ?? d.showMenuBarCountdown
