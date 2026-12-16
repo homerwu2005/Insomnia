@@ -107,6 +107,14 @@ You need `gh`, the [GitHub CLI](https://cli.github.com).
    open "$HOME/Applications/Insomnia.app"
    ```
 
+   Never add `--allow-unverified-origin` until **both** checks in step 2 have
+   succeeded. The flag is your statement that you verified the zip; it is not
+   a verification performed by the installer. `install.sh` does not contact
+   GitHub, does not read the attestation, and an ad-hoc signature only proves
+   the bundle was not changed after someone signed it — anyone can sign a
+   bundle with this identifier. If you cannot complete the checks, build from
+   source instead, which needs no origin flag.
+
    Releases are ad-hoc signed and not notarized. The installer can check that
    the bundle is intact but not who made it, so it refuses to install without
    `--allow-unverified-origin`, which says you ran the two commands in step 2.
