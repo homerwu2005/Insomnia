@@ -43,15 +43,32 @@
 
 Requires macOS 26 or later on an Apple Silicon Mac.
 
-Paste this into your coding agent:
+Paste this into your coding agent. The steps are written here on purpose, so
+the agent does not have to fetch instructions from a mutable branch:
 
 ```text
-Install the latest stable Insomnia release by following https://github.com/krishhgg/Insomnia/blob/main/skills/install-insomnia/SKILL.md. If a step needs my password, give me the command to run in Terminal.
+Install the latest stable Insomnia release on this Mac. Requirements: macOS 26 or later on Apple Silicon. Use the GitHub CLI and work in an empty folder.
+
+1. Read the release notes with `gh release view --repo krishhgg/Insomnia`. Get the version tag and the full 40-character commit after "Built from".
+2. Download the zip and SHA256SUMS:
+   gh release download --repo krishhgg/Insomnia --pattern '*.zip' --pattern SHA256SUMS
+3. Verify BEFORE installing:
+   shasum -a 256 -c SHA256SUMS
+   gh attestation verify <zip> -R krishhgg/Insomnia --signer-workflow krishhgg/Insomnia/.github/workflows/release.yml --source-ref refs/tags/<version> --source-digest <full-commit>
+   If either check fails, stop. Do not download a different file. Do not use --allow-unverified-origin.
+4. Unzip and read `install.sh` before running it:
+   ditto -x -k <zip> .
+   cd <the extracted folder>
+5. Never run sudo yourself and never ask me for a password in chat. Give me the exact Terminal command to run and wait for me to confirm:
+   ./install.sh --allow-unverified-origin --app ./Insomnia.app
+6. After I confirm, check `launchctl print gui/$(id -u)/com.insomnia.backstop`. If macOS blocks the first launch, tell me to allow it in System Settings > Privacy & Security.
 ```
 
-For the newest nightly, write "the newest Insomnia nightly prerelease" in
-place of "the latest stable Insomnia release". Nightlies are built from `main`
-on each day it has new commits. They have the newest code and may be broken.
+For the newest nightly, say "the newest nightly" in place of "the latest
+stable release" and follow the nightly tag rules in
+[docs/install.md](docs/install.md). Nightlies are built from `main` on each
+day it has new commits; they have the newest code and may be broken. Do not
+let the agent guess a tag by shape alone.
 
 To install a release yourself, follow [docs/install.md](docs/install.md). It
 covers both channels, how to check the download, and `v0.1.0`, which installs
