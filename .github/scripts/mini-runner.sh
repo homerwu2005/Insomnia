@@ -245,12 +245,24 @@ one_job() {
   fi
 
   # The config reaches the guest on stdin, so it is not in the host's ps.
-  # The single quotes are on purpose: the guest's bash expands them.
+  # Runner 2.338.0 reads $HOME/actions-runner/.env before parsing inputs and
+  # maps ACTIONS_RUNNER_INPUT_JITCONFIG to the --jitconfig input, so writing
+  # it there keeps it out of the guest's argv too. Write 0600 via mktemp
+  # and rename it into place. The single quotes are on purpose: the guest's
+  # bash expands them.
   log "$name (runner $id) is waiting for a job"
   # shellcheck disable=SC2016
   printf '%s' "$config" |
-    "$TART" exec -i "$name" /bin/bash -c 'config=$(cat); cd "$HOME/actions-runner" && exec ./run.sh --jitconfig "$config"' \
-      >>"$runner_log" 2>&1 &
+    "$TART" exec -i "$name" /bin/bash -c '
+      set -eu
+      config=$(cat)
+      cd "$HOME/actions-runner"
+      umask 077
+      tmp_file=$(mktemp .env.XXXXXX)
+      printf "ACTIONS_RUNNER_INPUT_JITCONFIG=%s\n" "$config" >"$tmp_file"
+      mv -f "$tmp_file" .env
+      exec ./run.sh
+    ' >>"$runner_log" 2>&1 &
   exec_pid=$!
 
   started=
