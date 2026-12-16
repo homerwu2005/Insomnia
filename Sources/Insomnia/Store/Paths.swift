@@ -70,6 +70,10 @@ struct Paths: Sendable, Equatable {
     static let unreadableSessionPrefix = "session.json.unreadable-"
     var stateFile: URL { appSupport.appendingPathComponent("state.json") }
     var configFile: URL { appSupport.appendingPathComponent("config.json") }
+    /// Where an unreadable config.json goes: the same UTC-stamped, never
+    /// overwritten shape as session.json, so a bad file is kept as evidence
+    /// before defaults are written in its place.
+    static let unreadableConfigPrefix = "config.json.unreadable-"
     /// scripts/backstop.sh as install.sh seals it into a bundle, under
     /// Contents/Resources, before the bundle is signed. The LaunchAgent
     /// verifies the bundle's signature before running it (LaunchdBackstop).

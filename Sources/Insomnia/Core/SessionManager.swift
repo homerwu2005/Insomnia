@@ -731,7 +731,25 @@ final class SessionManager {
         self.state = loadedState ?? .clean
         self.lowPowerWasOurs = loadedState.map { $0.lowPowerSetByUs && !$0.lowPowerClaimFromEarlierBoot(boot: bootSession) } ?? false
         self.lastError = loadError
-        if var c = (try? store.loadConfig()) ?? nil {
+        var loadedConfig: Config?
+        var configLoadError: String?
+        var configMovedAside = false
+        do {
+            loadedConfig = try store.loadConfig()
+        } catch {
+            configLoadError = error.localizedDescription
+            Log.error("config.json: \(configLoadError!)")
+            do {
+                let aside = try store.moveAsideUnreadableConfig(now: clock())
+                configMovedAside = true
+                let message = "config.json could not be read; \(aside.lastPathComponent) keeps the original. Starting with defaults."
+                Log.error("config.json: \(message)")
+                notifier.post(title: Self.configFileTitle, body: message)
+            } catch {
+                Log.error("config.json: could not move the unreadable file aside (\(error.localizedDescription)); using defaults in memory and leaving the file untouched")
+            }
+        }
+        if var c = loadedConfig {
             // Settings keeps the end floor below the Low Power Mode floor; a
             // hand-edited config.json may not. Fix it here and write it back.
             var corrections = c.normalizeFloors().map { [$0] } ?? []
@@ -756,10 +774,16 @@ final class SessionManager {
             self.config = c
             self.pendingLidCloseNotice = lidClose
         } else {
-            // A fresh install: the defaults already are the update, and
-            // `Config()` carries its mark, so there is nothing to announce.
+            // A fresh install gets defaults on disk. A corrupt file whose
+            // original could not be moved aside is never overwritten.
             self.config = Config()
-            try? store.saveConfig(self.config)
+            if configLoadError == nil || configMovedAside {
+                do {
+                    try store.saveConfig(self.config)
+                } catch {
+                    Log.error("config.json: could not save defaults: \(error.localizedDescription)")
+                }
+            }
         }
         do {
             try audio.onDevicesChanged { [weak self] in
@@ -3833,6 +3857,7 @@ final class SessionManager {
     static let journalTitle = "Recovery journal unreadable"
     static let commandRunningTitle = "Power command still running"
     static let sessionFileTitle = "Session file unreadable"
+    static let configFileTitle = "Settings file unreadable"
     static let endPendingRefusal = "start refused: the previous session is still being ended; retrying shortly"
     static let extendEndPendingRefusal = "extend refused: the session is still being ended; retrying the end shortly"
     /// Taken down when the end they wait for finishes or is handed to the

@@ -31,9 +31,9 @@
 # their escapes decoded, as the app does.
 #
 # Deletion is by exact owned file, never by directory tree: --purge removes
-# the files Insomnia writes (see Paths.swift), the session.json copies the
-# app or backstop.sh moved aside (session.json.unreadable-<stamp>, only that
-# exact shape), and then rmdir's its own directories only if they are empty.
+# the files Insomnia writes (see Paths.swift), the session.json/config.json
+# copies the app or backstop.sh moved aside (<file>.unreadable-<stamp>, only
+# that exact shape), and then rmdir's its own directories only if they are empty.
 # Only regular files are removed; anything else at one of those paths is
 # left with a message. The lock file is never unlinked, so --purge leaves
 # APP_SUPPORT/.recovery.lock (and therefore APP_SUPPORT). The bundle trees
@@ -71,6 +71,7 @@ OSASCRIPT=/usr/bin/osascript
 LAUNCHCTL=/bin/launchctl
 SUDO=/usr/bin/sudo
 PLUTIL=/usr/bin/plutil
+ID=/usr/bin/id
 CODESIGN=/usr/bin/codesign
 LOCKF=/usr/bin/lockf
 DEFAULTS=/usr/bin/defaults
@@ -140,7 +141,12 @@ DEFAULT_AGENTS=(
   com.electron.ollama             # Ollama
 )
 LOCK="$APP_SUPPORT/.recovery.lock"
-UID_NUM="$(id -u)"
+# The same real uid install.sh grants and launchd uses for the GUI domain.
+UID_NUM="$("$ID" -ru)"
+if [[ ! "$UID_NUM" =~ ^[0-9]+$ ]]; then
+  echo "could not read a numeric uid from '$ID -ru' ('${UID_NUM:-<none>}'); nothing was removed." >&2
+  exit 1
+fi
 
 step() { printf '\n==> %s\n' "$*"; }
 
@@ -713,22 +719,24 @@ MSG
 # one path. A copy is a regular file whose name has exactly the shape the
 # move writes (prefix, UTC stamp, optional -n). Anything else with such a
 # name (a directory, a FIFO, a symlink) goes to NOT_MOVED_ASIDE and is never
-# removed, even when the app or backstop.sh renamed it there: a session.json
-# that cannot be read is moved without being opened, whatever it is, and
-# Insomnia did not create its contents. Other names under the prefix are
-# not Insomnia's and are skipped.
-collect_moved_aside_sessions() {
-  local f
+# removed, even when the app or backstop.sh renamed it there: a file that
+# cannot be read is moved without being opened, whatever it is, and Insomnia
+# did not create its contents. Other names under the prefix are not
+# Insomnia's and are skipped.
+collect_moved_aside() {
+  local f prefix
   MOVED_ASIDE=()
   NOT_MOVED_ASIDE=()
-  for f in "$APP_SUPPORT"/session.json.unreadable-*; do
-    [[ -e "$f" || -L "$f" ]] || continue
-    [[ "${f##*/}" =~ ^session\.json\.unreadable-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] || continue
-    if [[ -f "$f" && ! -L "$f" ]]; then
-      MOVED_ASIDE+=("$f")
-    else
-      NOT_MOVED_ASIDE+=("$f")
-    fi
+  for prefix in session.json.unreadable config.json.unreadable; do
+    for f in "$APP_SUPPORT"/"$prefix"-*; do
+      [[ -e "$f" || -L "$f" ]] || continue
+      [[ "${f##*/}" =~ ^${prefix//./\\.}-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] || continue
+      if [[ -f "$f" && ! -L "$f" ]]; then
+        MOVED_ASIDE+=("$f")
+      else
+        NOT_MOVED_ASIDE+=("$f")
+      fi
+    done
   done
   return 0
 }
@@ -796,6 +804,10 @@ What to do, then rerun this script:
     is still here, that rename failed (see the log): remove it or move it
     out of this folder, then rerun. Do not make it readable where it is:
     the app would then resume it.
+  - config.json that does not parse: the app keeps the original at
+    config.json.unreadable-<time>, starts with defaults and says so in a
+    notification. If the original is still here, that rename failed (see
+    the log): move it away yourself before installing again.
   - Log: $LOG_DIR/insomnia.log
 MSG
   exit 1
@@ -1065,7 +1077,7 @@ if (( PURGE == 1 )); then
         "$LOG_DIR/insomnia.log" "$LOG_DIR/insomnia.log.1" \
         "$LOG_DIR/handoffs.log" "$LOG_DIR/handoffs.log.1"
   (( ${#kept_brightness[@]} > 0 )) || remove_owned "$STATE"
-  collect_moved_aside_sessions
+  collect_moved_aside
   if (( ${#MOVED_ASIDE[@]} > 0 )); then
     remove_owned "${MOVED_ASIDE[@]}"
   fi
@@ -1089,13 +1101,13 @@ else
   remove_owned "$APP_SUPPORT/backstop.sh" "$SESSION" "$APP_SUPPORT/unfinished-command.json"
   (( ${#kept_brightness[@]} > 0 )) || remove_owned "$STATE"
   echo "Kept $APP_SUPPORT/config.json and $LOG_DIR (use --purge to remove)."
-  collect_moved_aside_sessions
+  collect_moved_aside
   if (( ${#MOVED_ASIDE[@]} > 0 )); then
-    echo "Kept ${#MOVED_ASIDE[@]} unreadable session.json file(s) moved aside in $APP_SUPPORT (use --purge to remove)."
+    echo "Kept ${#MOVED_ASIDE[@]} unreadable session/config file(s) moved aside in $APP_SUPPORT (use --purge to remove)."
   fi
   if (( ${#NOT_MOVED_ASIDE[@]} > 0 )); then
     for f in "${NOT_MOVED_ASIDE[@]}"; do
-      echo "Kept $f: it is named like a moved-aside session.json but is not a regular file, so purge does not remove it either. Remove it yourself if you do not need it."
+      echo "Kept $f: it is named like a moved-aside session/config file but is not a regular file, so purge does not remove it either. Remove it yourself if you do not need it."
     done
   fi
 fi

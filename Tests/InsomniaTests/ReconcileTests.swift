@@ -419,6 +419,57 @@ final class ReconcileTests: XCTestCase {
         XCTAssertFalse(real.guardFake.sleepDisabled)
     }
 
+    // MARK: Unreadable config.json
+
+    private var movedAsideConfigs: [String] {
+        get throws {
+            try FileManager.default.contentsOfDirectory(atPath: h.home.paths.appSupport.path)
+                .filter { $0.hasPrefix(Paths.unreadableConfigPrefix) }.sorted()
+        }
+    }
+
+    /// A config.json that does not decode is not silently replaced. The
+    /// original bytes go to a timestamped sibling, the user is told where,
+    /// and defaults are written and used instead.
+    func testUnreadableConfigIsMovedAsideReportedAndReplacedByDefaults() throws {
+        let bytes = Data("not json".utf8)
+        try bytes.write(to: h.home.paths.configFile)
+
+        let m = h.makeManager()
+
+        XCTAssertEqual(m.config, Config())
+        XCTAssertEqual(try h.store.loadConfig(), Config(), "defaults are on disk")
+        XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-20270115T080000Z"])
+        let moved = h.home.paths.appSupport.appendingPathComponent("config.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(try Data(contentsOf: moved), bytes, "the original is kept byte for byte")
+        let posts = h.notifier.posts.filter { $0.title == SessionManager.configFileTitle }
+        XCTAssertEqual(posts.count, 1, "\(h.notifier.posts)")
+        XCTAssertTrue(posts.first?.body.contains(moved.lastPathComponent) == true, posts.first?.body ?? "")
+
+        // A second launch sees defaults, not another bad file.
+        _ = h.makeManager()
+        XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.configFileTitle }.count, 1)
+    }
+
+    /// When the original cannot be moved aside, in-memory defaults are used
+    /// but the file is left untouched: overwriting it would destroy the
+    /// only copy of the user's settings.
+    func testUnreadableConfigIsNeverOverwrittenWhenItCannotBeMovedAside() throws {
+        let bytes = Data("not json".utf8)
+        let file = h.home.paths.configFile
+        try bytes.write(to: file)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path) }
+
+        let m = h.makeManager()
+
+        XCTAssertEqual(m.config, Config())
+        XCTAssertEqual(try Data(contentsOf: file), bytes, "the original file was overwritten")
+        XCTAssertEqual(try movedAsideConfigs, [])
+        XCTAssertFalse(h.notifier.posts.contains { $0.title == SessionManager.configFileTitle })
+    }
+
     // MARK: Unreadable session.json
 
     private var movedAsideSessions: [String] {

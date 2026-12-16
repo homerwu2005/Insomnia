@@ -596,4 +596,31 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(names.filter { $0.hasPrefix("state.json") }, ["state.json"], "\(names)")
         XCTAssertEqual(try String(contentsOf: home.paths.stateFile, encoding: .utf8), "{not json")
     }
+
+    func testCorruptConfigIsLeftInPlaceAndNamedInTheError() throws {
+        let bytes = Data("{not json".utf8)
+        try bytes.write(to: home.paths.configFile)
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try store.loadConfig()) { error in
+                guard case StoreError.corruptConfig = error else { return XCTFail("\(error)") }
+                XCTAssertTrue(error.localizedDescription.contains(home.paths.configFile.path), error.localizedDescription)
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: home.paths.configFile), bytes)
+    }
+
+    func testMoveAsideUnreadableConfigKeepsTheBytesAndNeverOverwrites() throws {
+        let bytes = Data("bad config".utf8)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try bytes.write(to: home.paths.configFile)
+        let first = try store.moveAsideUnreadableConfig(now: now)
+        XCTAssertEqual(first.lastPathComponent, "config.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+
+        try bytes.write(to: home.paths.configFile)
+        let second = try store.moveAsideUnreadableConfig(now: now)
+        XCTAssertEqual(second.lastPathComponent, "config.json.unreadable-20270115T080000Z-1")
+        XCTAssertEqual(try Data(contentsOf: first), bytes, "the first original was not overwritten")
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+    }
 }

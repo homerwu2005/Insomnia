@@ -152,17 +152,27 @@ struct Store: Sendable {
     /// Renames an unreadable session.json to a timestamped sibling (see
     /// Paths.unreadableSessionPrefix) and returns the new location. The
     /// bytes are kept for inspection; the next reader sees no session.
+    func moveAsideUnreadableSession(now: Date) throws -> URL {
+        try moveAside(paths.sessionFile, prefix: Paths.unreadableSessionPrefix, now: now)
+    }
+
+    /// The same for an unreadable config.json. Defaults can be written in
+    /// its place, but the bytes that failed to decode are never discarded.
+    func moveAsideUnreadableConfig(now: Date) throws -> URL {
+        try moveAside(paths.configFile, prefix: Paths.unreadableConfigPrefix, now: now)
+    }
+
     /// Never overwrites: a taken name gets -1, -2, ..., and the rename
     /// itself fails rather than replace a file that appeared meanwhile.
-    func moveAsideUnreadableSession(now: Date) throws -> URL {
-        let base = Paths.unreadableSessionPrefix + Self.stamp(now)
+    private func moveAside(_ file: URL, prefix: String, now: Date) throws -> URL {
+        let base = prefix + Self.stamp(now)
         var dest = paths.appSupport.appendingPathComponent(base)
         var n = 0
         while FileManager.default.fileExists(atPath: dest.path) {
             n += 1
             dest = paths.appSupport.appendingPathComponent("\(base)-\(n)")
         }
-        try FileManager.default.moveItem(at: paths.sessionFile, to: dest)
+        try FileManager.default.moveItem(at: file, to: dest)
         return dest
     }
 
@@ -188,7 +198,13 @@ struct Store: Sendable {
     }
     func saveState(_ s: RuntimeState) throws { try write(s, to: paths.stateFile) }
 
-    func loadConfig() throws -> Config? { try read(Config.self, from: paths.configFile) }
+    func loadConfig() throws -> Config? {
+        do {
+            return try read(Config.self, from: paths.configFile)
+        } catch let error as DecodingError {
+            throw StoreError.corruptConfig(file: paths.configFile.path, detail: Self.brief(error))
+        }
+    }
     func saveConfig(_ c: Config) throws { try write(c, to: paths.configFile) }
 
     /// nil when there is none, or it cannot be read: it only names the
@@ -218,6 +234,7 @@ struct Store: Sendable {
 enum StoreError: Error, LocalizedError {
     case rename(from: String, to: String, errno: Int32)
     case corrupt(file: String, detail: String)
+    case corruptConfig(file: String, detail: String)
     case unreadable(file: String, detail: String)
     case notRegularFile(file: String)
 
@@ -227,6 +244,8 @@ enum StoreError: Error, LocalizedError {
             return "rename \(from) -> \(to) failed: \(String(cString: strerror(errno)))"
         case let .corrupt(file, detail):
             return "\(file) could not be decoded (\(detail)); it was left in place"
+        case let .corruptConfig(file, detail):
+            return "\(file) could not be decoded (\(detail))"
         case let .unreadable(file, detail):
             return "\(file) could not be decoded (\(detail))"
         case let .notRegularFile(file):

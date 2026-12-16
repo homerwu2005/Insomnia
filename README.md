@@ -75,7 +75,8 @@ open "$HOME/Applications/Insomnia.app"
 <summary><strong>What the installer changes on your Mac</strong></summary>
 
 The installer needs your password, because the sudoers rule is a system
-file. It installs:
+file. Run it as the desktop user, not with `sudo`: it asks for the password
+itself, and installs for the account that owns the app. It installs:
 
 - The app, at `~/Applications/Insomnia.app`.
 - A **recovery agent**, a `launchd` job that runs every minute. If the app is
@@ -83,7 +84,9 @@ file. It installs:
   session's changes.
 - A **sudoers rule** at `/etc/sudoers.d/insomnia`. A sudoers rule decides who
   can run what with `sudo`. This one lets your user account, not just
-  Insomnia, run these four commands without a password:
+  Insomnia, run these four commands without a password. The account is named
+  by the numeric uid the installer reads from the OS, not by the inherited
+  `USER` variable:
 
 ```text
 /usr/bin/pmset -a disablesleep 1
@@ -292,7 +295,9 @@ in `~/Library/Logs/Insomnia/`. Insomnia sets both folders and their files to
 owner-only permissions. It leaves symlinks and access control lists (ACLs,
 extra per-account permission entries) as they are, so another account can
 still have access through one. Logs can contain Wi-Fi names, process details
-and tmux targets, so check them before you share one.
+and tmux targets, so check them before you share one. If `config.json`
+cannot be decoded, Insomnia keeps the original as
+`config.json.unreadable-<time>` and starts with defaults.
 [docs/extras.md](docs/extras.md#configuration-and-privacy) has the details.
 
 </details>

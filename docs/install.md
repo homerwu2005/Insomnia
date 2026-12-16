@@ -113,12 +113,16 @@ You need `gh`, the [GitHub CLI](https://cli.github.com).
    macOS blocks the first launch of a downloaded copy until you allow it in
    System Settings > Privacy & Security.
 
-The installer checks the bundle's signature, identifier and version before it
-asks for anything (the `v0.1.0` installer checks the signature and
-identifier, not the version). It then installs the app and a background recovery agent,
+Run the installer as the desktop user, not with `sudo` or `su`: it installs
+into that user's home and GUI launch domain, and asks for a password itself
+only for the sudoers step. The installer checks the bundle's signature,
+identifier and version before it asks for anything (the `v0.1.0` installer
+checks the signature and identifier, not the version). It then installs the app and a background recovery agent,
 and asks for administrator access to install a narrowly scoped sudoers rule. It grants
 **your user account**, not just Insomnia, passwordless access to four
-power-setting commands. Review that permission before installing.
+power-setting commands. The rule names that account by the numeric uid read
+from the OS, not by the inherited `USER` variable. Review that permission
+before installing.
 
 Release zips are built for arm64 only, and their `install.sh --app` stops on
 an Intel Mac. On Intel, building from source (below) is the only option, and

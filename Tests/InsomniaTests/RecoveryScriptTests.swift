@@ -260,8 +260,9 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.log().contains("444"), fx.log())
     }
 
-    /// Entries without microseconds (an older build) keep the one-second
-    /// ps comparison in the shell.
+    /// Entries without microseconds (an older build) still get the one-second
+    /// ps comparison for clearing gone, running and mismatched pids. A stopped
+    /// pid that matches on that second is kept instead (see the mixed test).
     func testGoneRunningOrMismatchedProcessesClearWithoutSignal() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
@@ -1106,7 +1107,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(moved.count, 1, "\(moved)")
         let copy = fx.home.appendingPathComponent(moved.first ?? "")
         XCTAssertEqual(try String(contentsOf: copy.appendingPathComponent("note"), encoding: .utf8), "inside")
-        XCTAssertTrue(r.stdout.contains("Kept \(copy.path): it is named like a moved-aside session.json but is not a regular file"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("Kept \(copy.path): it is named like a moved-aside session/config file but is not a regular file"), r.stdout)
     }
 
     /// When the undo fails, the journal stays dirty and the file stays where
@@ -1212,7 +1213,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.exists(fx.session))
         let moved = try movedAsideSessions()
         XCTAssertEqual(moved.count, 1, "\(moved)")
-        XCTAssertTrue(r.stdout.contains("Kept 1 unreadable session.json file(s)"), r.stdout)
+        XCTAssertTrue(r.stdout.contains("Kept 1 unreadable session/config file(s)"), r.stdout)
     }
 
     /// The record of a `sudo pmset` left running is gone after an uninstall,
@@ -3458,7 +3459,8 @@ final class RecoveryScriptTests: XCTestCase {
     }
 
     /// Mixed journal: the entry without microseconds keeps the ps path in
-    /// the loop, the entry with microseconds goes to the binary after it.
+    /// the loop but is never signaled on a one-second identity; the entry
+    /// with microseconds goes to the binary after it.
     func testEntriesWithAndWithoutMicrosecondsTakeTheirOwnPath() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
@@ -3472,13 +3474,13 @@ final class RecoveryScriptTests: XCTestCase {
 
         let r = try fx.run(fx.backstop)
 
-        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertNotEqual(r.status, 0, "the one-second entry is kept for the app")
         XCTAssertEqual(fx.calls(), [
             "ps -o lstart=,stat=,uid= -p 5109",
-            "kill -CONT 5109",
             "Insomnia --resume-frozen 2 < 5108 \(started) 8 \(fx.bootUUID)",
         ])
-        XCTAssertEqual((try fx.stateJSON()["frozenProcesses"] as? [Any])?.count, 0)
+        XCTAssertEqual((try fx.stateJSON()["frozenProcesses"] as? [[String: Any]])?.map { $0["pid"] as? Int }, [5109])
+        XCTAssertTrue(fx.log().contains("pid 5109 has only a one-second identity"), fx.log())
     }
 
     /// Every entry with microseconds goes to the binary in one call, after
@@ -4568,7 +4570,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     /// The checks run on a private copy, and that copy is what gets staged
     /// and pinned. A bundle swapped at the --app path while the password
-    /// prompt waits (the fake sudo does it during visudo) is never copied in.
+    /// prompt waits (the fake sudo does it before running the root shell) is never copied in.
     func testInstallFromPrebuiltAppInstallsTheCopyItCheckedNotABundleSwappedDuringThePrompt() throws {
         try fx.prepareInstall()
         let prebuilt = try fx.writePrebuiltApp()
@@ -4915,6 +4917,85 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.app.appendingPathComponent("Contents/MacOS/Insomnia")))
         XCTAssertTrue(fx.exists(fx.installedBackstop))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fx.appsDir.path), ["Insomnia.app"])
+    }
+
+    /// The sudoers user comes from the OS, not the inherited USER variable.
+    /// A caller-controlled name with a newline must not become another rule.
+    func testInstallSudoersUsesRealUidNotTheInheritedUSERVariable() throws {
+        try fx.prepareInstall()
+        fx.setMode("launchctl", "loaded")
+        let hostileUser = "tester\nALL ALL=(root) NOPASSWD: ALL\n#"
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": hostileUser])
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        let rule = try String(contentsOf: fx.sudoers, encoding: .utf8)
+        XCTAssertTrue(rule.contains("#\(fx.uid) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1"), rule)
+        XCTAssertFalse(rule.contains("tester"), rule)
+        XCTAssertFalse(rule.contains("NOPASSWD: ALL"), rule)
+        XCTAssertEqual(rule.components(separatedBy: "\n").filter { !$0.isEmpty }.count, 5, rule)
+    }
+
+    /// A uid that is not a plain number cannot enter sudoers at all. This
+    /// also checks that no password prompt happens before the uid is proven.
+    func testInstallRefusesANonNumericUid() throws {
+        try fx.prepareInstall()
+        let fakeID = fx.bin.appendingPathComponent("id")
+        try TestScripts.write("#!/bin/bash\nprintf '501\\nALL ALL=(root) NOPASSWD: ALL\\n'\n", to: fakeID)
+        try fx.writeInstallCopies(extraConstants: ["ID": fakeID.path])
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertNotEqual(r.status, 0, r.stdout)
+        XCTAssertFalse(fx.exists(fx.sudoers))
+        XCTAssertTrue(r.stderr.contains("numeric uid"), r.stderr)
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo ") }, "\(fx.calls())")
+    }
+
+    /// Running the installer as root would install into root's home and GUI
+    /// domain. `su` can leave the real uid alone with an effective uid of
+    /// root, so either one being zero refuses before anything is touched.
+    func testInstallRefusesARootUid() throws {
+        try fx.prepareInstall()
+        try fx.installMachinery()
+        try "old helper".write(to: fx.installedBackstop, atomically: true, encoding: .utf8)
+        let fakeID = fx.bin.appendingPathComponent("id")
+        try TestScripts.write("#!/bin/bash\nprintf '0\\n'\n", to: fakeID)
+        try fx.writeInstallCopies(extraConstants: ["ID": fakeID.path])
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertNotEqual(r.status, 0)
+        XCTAssertTrue(r.stderr.contains("not as root"), r.stderr)
+        XCTAssertEqual(fx.calls(), [], "\(fx.calls())")
+        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), "rule")
+        XCTAssertEqual(try String(contentsOf: fx.installedBackstop, encoding: .utf8), "old helper")
+    }
+
+    /// The candidate is created beside the rule under the root shell's
+    /// umask, validated there, installed from that same path and removed in
+    /// the same shell. No user-writable temp path crosses validation and
+    /// install, so there is nothing for another process to swap between.
+    func testInstallSudoersCandidateIsValidatedAndInstalledFromOneRootOwnedPath() throws {
+        try fx.prepareInstall()
+        fx.setMode("launchctl", "loaded")
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        let calls = fx.calls()
+        let dir = fx.sudoers.deletingLastPathComponent().path
+        XCTAssertTrue(calls.contains { $0.hasPrefix("sudo /bin/sh -c SUDOERS_ROOT_PROGRAM") }, "one privilege call: \(calls)")
+        let mktemp = try XCTUnwrap(calls.first { $0.hasPrefix("mktemp ") && $0.hasSuffix("/.insomnia.XXXXXX") }, "\(calls)")
+        XCTAssertEqual(String(mktemp.dropFirst("mktemp ".count)), "\(dir)/.insomnia.XXXXXX")
+        let visudo = try XCTUnwrap(calls.first { $0.hasPrefix("sudo visudo -cf ") }, "\(calls)")
+        let candidate = String(visudo.dropFirst("sudo visudo -cf ".count))
+        XCTAssertTrue(candidate.hasPrefix("\(dir)/.insomnia."), candidate)
+        let install = try XCTUnwrap(calls.first { $0.hasPrefix("sudo install -m 0440 -o root -g wheel ") }, "\(calls)")
+        let installed = install.split(separator: " ").map(String.init)
+        XCTAssertEqual(Array(installed.dropFirst(8)), [candidate, fx.sudoers.path], install)
+        XCTAssertTrue(calls.contains("rm -f \(candidate)"), "the candidate is removed: \(calls)")
+        XCTAssertEqual(try fx.contents(of: fx.sudoers.deletingLastPathComponent()), ["insomnia"])
     }
 
     func testInstallRejectsUnknownArguments() throws {
@@ -5317,7 +5398,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
         let calls = fx.calls()
         let staging = fx.appsDir.path + "/.Insomnia.app.staging."
-        XCTAssertTrue(calls.contains("mktemp"), "the sudoers candidate: \(calls)")
+        XCTAssertTrue(calls.contains { $0.hasPrefix("mktemp ") && $0.hasSuffix("/.insomnia.XXXXXX") }, "the sudoers candidate: \(calls)")
         XCTAssertTrue(calls.contains { $0.hasPrefix("mktemp -d \(staging)") && $0.hasSuffix(".XXXXXX") }, "this run's staging directory: \(calls)")
         XCTAssertTrue(calls.contains("rm -rf \(dead.path)"), "\(calls)")
         XCTAssertTrue(calls.contains { $0.hasPrefix("rm -f ") && $0.hasSuffix(" \(olderCandidate.path)") }, "\(calls)")
@@ -6279,7 +6360,7 @@ final class RecoveryScriptTests: XCTestCase {
 
         XCTAssertNotEqual(r.status, 0, r.stdout)
         let calls = fx.calls()
-        XCTAssertTrue(calls.contains { $0.hasPrefix("sudo visudo") }, "authentication was attempted: \(calls)")
+        XCTAssertTrue(calls.contains { $0.hasPrefix("sudo /bin/sh -c") }, "authentication was attempted: \(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("sudo install") }, "\(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("osascript") }, "nothing to quit: \(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("launchctl") }, "\(calls)")
@@ -6786,6 +6867,8 @@ private final class ScriptFixture {
         // bundle there: the Info.plist written for the backstop's binary
         // check would otherwise leave a bundle with no binary at $APP.
         try fm.removeItem(at: app)
+        // install.sh's root shell creates its candidate beside the rule.
+        try fm.createDirectory(at: sudoers.deletingLastPathComponent(), withIntermediateDirectories: true)
         let resources = repoScripts.deletingLastPathComponent().appendingPathComponent("Resources", isDirectory: true)
         try fm.createDirectory(at: resources, withIntermediateDirectories: true)
         try """
@@ -6913,6 +6996,8 @@ private final class ScriptFixture {
             "OSASCRIPT": bin.appendingPathComponent("osascript").path,
             "LAUNCHCTL": bin.appendingPathComponent("launchctl").path,
             "SUDO": bin.appendingPathComponent("sudo").path,
+            "VISUDO": bin.appendingPathComponent("visudo").path,
+            "INSTALL": bin.appendingPathComponent("install").path,
             "CODESIGN": bin.appendingPathComponent("codesign").path,
             "CSRUTIL": bin.appendingPathComponent("csrutil").path,
             "SYSCTL": bin.appendingPathComponent("sysctl").path,
@@ -7021,8 +7106,8 @@ private final class ScriptFixture {
         // without running anything. `rm`/`test` run unprivileged, and only
         // on a path inside the fixture.
         // Mode "hang" behaves like a pmset that never returns.
-        // Mode "auth-fail": every form that would prompt (visudo, install)
-        // fails like a wrong password, and `-n` forms fail as unpermitted.
+        // Mode "auth-fail": the sudoers install (one root shell) fails like
+        // a wrong password, and `-n` forms fail as unpermitted.
         // Mode "rule-not-effective": authentication passes and the rule is
         // installed, but `sudo -n -l <pmset ...>` still says no. Mode
         // "rule-gone-under-lock": `sudo -n -l` says yes while nobody holds
@@ -7037,7 +7122,13 @@ private final class ScriptFixture {
         // pmset, so an installer that validated the wrong path or an empty
         // heredoc cannot pass here.
         try writeFake("sudo", """
-        printf 'sudo %s\\n' "$*" >> "\(calls)"
+        # The root shell program is multiline: log its arguments, not the
+        # program text, so one invocation stays one line in calls().
+        if [[ "${1:-}" == /bin/sh ]]; then
+          printf 'sudo /bin/sh -c SUDOERS_ROOT_PROGRAM %s\\n' "${*:4}" >> "\(calls)"
+        else
+          printf 'sudo %s\\n' "$*" >> "\(calls)"
+        fi
         mode="$(cat "\(r)/sudo.mode" 2>/dev/null || echo ok)"
         \(sudoHangHere())
         \(lockHeldHere())
@@ -7106,11 +7197,16 @@ private final class ScriptFixture {
                   exit 0 ;;
                 *) exit 1 ;;
               esac ;;
-          visudo)
+          /bin/sh)
             if [[ "$mode" == auth-fail ]]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
             # "swap-prebuilt": someone replaces the --app bundle at its path
             # (writePrebuiltApp's dist/Insomnia.app) while the password prompt waits.
             if [[ "$mode" == swap-prebuilt ]]; then printf 'swapped' > "\(r)/dist/Insomnia.app/Contents/MacOS/Insomnia"; fi
+            # Actually run the root program from the production installer:
+            # mktemp, cat, visudo, install and rm below are the fakes it names.
+            exec "$@" ;;
+          visudo)
+            if [[ "$mode" == auth-fail ]]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
             f=""; for a in "$@"; do f="$a"; done
             # Rejects unless the file is non-empty and has the rule.
             # shellcheck disable=SC2015
@@ -7129,6 +7225,23 @@ private final class ScriptFixture {
             printf 'sudo REFUSED %s\\n' "$*" >> "\(calls)"; exit 1 ;;
           *) exit 1 ;;
         esac
+        """)
+        // visudo and install are the tools the root shell calls with its
+        // candidate path. Their log lines keep the call shape the install
+        // tests assert; the check reads the file the installer actually
+        // wrote, so validating one path and installing another cannot pass.
+        try writeFake("visudo", """
+        printf 'sudo visudo %s\\n' "$*" >> "\(calls)"
+        f=""; for a in "$@"; do f="$a"; done
+        [[ -s "$f" ]] && grep -q 'NOPASSWD: /usr/bin/pmset' "$f" || { printf 'sudo VISUDO-REJECTED %s\\n' "$*" >> "\(calls)"; exit 1; }
+        exit 0
+        """)
+        try writeFake("install", """
+        printf 'sudo install %s\\n' "$*" >> "\(calls)"
+        src=""; dst=""
+        for a in "$@"; do src="$dst"; dst="$a"; done
+        case "$dst" in "\(r)"/*) /bin/mkdir -p "$(dirname "$dst")"; /bin/cp "$src" "$dst"; exit 0 ;; esac
+        printf 'sudo REFUSED %s\\n' "$*" >> "\(calls)"; exit 1
         """)
         try writeFake("pmset", """
         printf 'pmset DIRECT %s\\n' "$*" >> "\(calls)"

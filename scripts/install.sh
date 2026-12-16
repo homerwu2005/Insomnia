@@ -53,10 +53,13 @@ KILL=/bin/kill
 OSASCRIPT=/usr/bin/osascript
 LAUNCHCTL=/bin/launchctl
 SUDO=/usr/bin/sudo
+VISUDO=/usr/bin/visudo
+INSTALL=/usr/bin/install
 PLUTIL=/usr/bin/plutil
 CODESIGN=/usr/bin/codesign
 CSRUTIL=/usr/bin/csrutil
 BASE64=/usr/bin/base64
+ID=/usr/bin/id
 DITTO=/usr/bin/ditto
 CHMOD=/bin/chmod
 SYSCTL=/usr/sbin/sysctl
@@ -93,7 +96,22 @@ LAUNCH_AGENTS="$HOME/Library/LaunchAgents"
 LABEL="com.insomnia.backstop"
 PLIST="$LAUNCH_AGENTS/$LABEL.plist"
 SUDOERS=/etc/sudoers.d/insomnia
-UID_NUM="$(id -u)"
+# The real uid, not the inherited USER or LOGNAME: either variable is
+# caller-controlled and can hold arbitrary sudoers syntax or newlines.
+UID_NUM="$("$ID" -ru)"
+if [[ ! "$UID_NUM" =~ ^[0-9]+$ ]]; then
+  echo "could not read a numeric uid from '$ID -ru' ('${UID_NUM:-<none>}'); refusing to write a sudoers rule. Nothing was changed." >&2
+  exit 1
+fi
+# The per-user layout and the LaunchAgent GUI domain come from this user's
+# HOME and uid. Running the installer itself as root (for example with
+# `sudo ./scripts/install.sh`) installs for root instead of the desktop user
+# and silently leaves that user without a recovery agent. `su` can leave the
+# real uid alone while the effective uid is root, so reject either.
+if (( UID_NUM == 0 || EUID == 0 )); then
+  echo "Run install.sh as the user who owns Insomnia, not as root and not through sudo. The script asks for a password itself when it needs root for sudoers. Nothing was changed." >&2
+  exit 1
+fi
 # Where the new bundle is assembled and signed (step 3) and where the previous
 # one waits during the swap (step 6). Both inside $APP_DIR, so the swap is two
 # renames on one filesystem. The staging directory's name carries the PID of
@@ -104,7 +122,6 @@ STAGE=""
 NEW_APP=""
 # Where build-app.sh writes a source build before it is staged.
 BUILD_DIR=""
-TMP_SUDOERS=""
 CANDIDATE=""
 CANDIDATE_DIR=""
 WORK=""
@@ -337,7 +354,6 @@ app_running() {
 }
 
 cleanup() {
-  if [[ -n "$TMP_SUDOERS" ]]; then "$RM" -f "$TMP_SUDOERS"; fi
   if [[ -n "$CANDIDATE" ]]; then "$RM" -f "$CANDIDATE"; fi
   if [[ -n "$CANDIDATE_DIR" ]]; then "$RMDIR" "$CANDIDATE_DIR" 2>/dev/null || true; fi
   if [[ -n "$STAGE" ]]; then "$RM" -rf "$STAGE"; fi
@@ -445,16 +461,36 @@ fi
 #    effective, the running app is not asked to quit and neither the bundle
 #    (backstop.sh included) nor the LaunchAgent are touched.
 step "Writing $SUDOERS (requires your password once)"
-TMP_SUDOERS="$("$MKTEMP")"
-cat > "$TMP_SUDOERS" <<SUDO
-# Installed by Insomnia install.sh. Exactly four commands, nothing else.
-$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1
-$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0
-$USER ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 1
-$USER ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 0
-SUDO
-if "$SUDO" visudo -cf "$TMP_SUDOERS" >/dev/null; then
-  "$SUDO" install -m 0440 -o root -g wheel "$TMP_SUDOERS" "$SUDOERS"
+# Root validates and installs the exact bytes root received on stdin. The
+# temporary file lives in a root-owned directory, is created under root's
+# umask, and is removed in the same shell: no user-writable path crosses the
+# validation and the install, so there is nothing for another process to
+# swap between them. $5 is the sudoers destination; its directory is
+# root-owned in production and is the test fixture's directory in a test.
+# Name the user by numeric uid; a name would have to be parsed from an
+# environment variable or a directory lookup.
+SUDOERS_ROOT_PROGRAM='
+  umask 077
+  tmp="$("$1" "${5%/*}/.insomnia.XXXXXX")" || exit 1
+  /bin/cat > "$tmp" || { "$2" -f "$tmp"; exit 1; }
+  if ! "$3" -cf "$tmp" >/dev/null 2>&1; then
+    "$2" -f "$tmp"
+    exit 1
+  fi
+  if ! "$4" -m 0440 -o root -g wheel "$tmp" "$5"; then
+    "$2" -f "$tmp"
+    exit 1
+  fi
+  "$2" -f "$tmp"
+'
+if {
+  printf '# Installed by Insomnia install.sh. Exactly four commands, nothing else.\n'
+  printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1\n' "$UID_NUM"
+  printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0\n' "$UID_NUM"
+  printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 1\n' "$UID_NUM"
+  printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 0\n' "$UID_NUM"
+} | "$SUDO" /bin/sh -c "$SUDOERS_ROOT_PROGRAM" sh "$MKTEMP" "$RM" "$VISUDO" "$INSTALL" "$SUDOERS"; then
+  :
 else
   echo "sudoers file failed validation (or sudo did not authenticate); not installed. Nothing was changed." >&2
   exit 1

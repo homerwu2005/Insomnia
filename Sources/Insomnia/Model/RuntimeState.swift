@@ -8,9 +8,10 @@ import Foundation
 /// entry that records `startedAtMicros` it asks the app binary in its own
 /// bundle, or the installed app's for a checkout's copy of the script
 /// (`Insomnia --resume-frozen`, see `ResumeFrozenCommand`), to compare all
-/// three and signal; the shell never signals such an entry itself. Only an
-/// entry written without microseconds (an older build) is compared by the
-/// shell on `startedAt` and `bootSession`, a one-second identity.
+/// three and signal; the shell never signals such an entry itself. An entry
+/// written without microseconds (an older build) has only a one-second
+/// identity: the shell can clear it when the pid is gone or does not match,
+/// but never signals on that alone, and the app leaves it for the user.
 struct ProcessIdentity: Codable, Equatable, Hashable, Sendable {
     /// Seconds since the epoch, the same value `ps -o lstart` prints.
     let startedAt: Int64

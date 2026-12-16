@@ -99,7 +99,10 @@ app will keep working while the lid is closed.
 
 Configuration lives in `~/Library/Application Support/Insomnia/config.json`.
 Use Settings for the app's controls; [Config.swift](../Sources/Insomnia/Model/Config.swift)
-defines the full configuration and defaults. Local logs can contain SSIDs,
+defines the full configuration and defaults. If the file cannot be decoded,
+Insomnia moves it to `config.json.unreadable-<UTC time>`, tells you where it
+went, and uses defaults; if that move fails, the original is left untouched.
+Local logs can contain SSIDs,
 process metadata, and tmux targets. Check them before sharing publicly.
 Lines the app writes to `insomnia.log` also go to the unified log with their
 bodies marked private, so `log show` and other local programs see `<private>`

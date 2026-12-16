@@ -56,15 +56,16 @@
 #                              documented line per entry, those entries are
 #                              kept and not signaled. An entry
 #                              without startedAtMicros (an older build) is
-#                              checked here instead: it must exist, be
-#                              stopped, have started in this boot session at
-#                              the journaled second (ps -o lstart) and belong
-#                              to this user. A pid observed gone, running, or
-#                              not matching is cleared without a signal. A pid
-#                              that cannot be observed (ps fails or prints
-#                              something unparseable) is kept. In both paths
-#                              an entry from another boot session is cleared
-#                              without a lookup.
+#                              only observed here: a pid gone, running, or
+#                              not matching on start second, boot session or
+#                              uid is cleared without a signal. One that is
+#                              stopped and matches has only a one-second
+#                              identity, so it is kept, not signaled: a pid
+#                              reused within that second could be someone
+#                              else's process. A pid that cannot be observed
+#                              (ps fails or prints something unparseable) is
+#                              kept too. An entry from another boot session
+#                              is cleared without a lookup.
 #       frozenPids (legacy)  -> never signaled and never cleared here, even if
 #                              the pid is gone: nothing proves the stopped
 #                              process is ours. Only the app resolves them.
@@ -150,10 +151,11 @@
 #     can read it back as a session that was already treated as ended. A
 #     state.json that is not a regular file is malformed.
 #
-# Limitation: for an entry without startedAtMicros the shell compares process
-# start time to the second only. For every entry a lookup and a signal are
-# still two operations, in the app binary as here; the binary does each
-# entry's lookup right before that entry's signal, never all lookups first.
+# For an entry without startedAtMicros the shell never signals: a start
+# second is not enough to rule out a reused pid, and the app does not signal
+# such an entry either. For entries with microseconds a lookup and a signal
+# are still two operations, in the app binary; the binary does each entry's
+# lookup right before that entry's signal, never all lookups first.
 #
 # --force: treat the session as expired even if endsAt is in the future
 # (used by install.sh / uninstall.sh to end a stale session deliberately).
@@ -174,6 +176,7 @@ LOCKF=/usr/bin/lockf
 PS=/bin/ps
 KILL=/bin/kill
 SYSCTL=/usr/sbin/sysctl
+ID=/usr/bin/id
 CHMOD=/bin/chmod
 DEFAULTS=/usr/bin/defaults
 DATE=/bin/date
@@ -193,6 +196,13 @@ STAT=/usr/bin/stat
 # bundle here, copying the binary before Info.plist.
 INSOMNIA_BIN="${HOME:-}/Applications/Insomnia.app/Contents/MacOS/Insomnia"
 INSOMNIA_INFO="${HOME:-}/Applications/Insomnia.app/Contents/Info.plist"
+# The same real uid install.sh grants. From PATH or effective uid here, a
+# wrong value could misjudge a frozen process and leave it stopped.
+UID_NUM="$("$ID" -ru)"
+if [[ ! "$UID_NUM" =~ ^[0-9]+$ ]]; then
+  printf 'backstop: could not read a numeric uid from %s -ru; nothing was changed\n' "$ID" >&2
+  exit 1
+fi
 # The copy sealed in a bundle uses that bundle's binary and Info.plist
 # instead. Everything that runs that copy (the LaunchAgent, install.sh,
 # uninstall.sh) verifies the whole bundle first, and the app pins the bundle
@@ -1275,7 +1285,7 @@ resume_via_app() {
 }
 if (( frozen_count > 0 )); then
   boot_now="$("$SYSCTL" -n kern.bootsessionuuid 2>/dev/null || true)"
-  uid_now="$(id -u)"
+  uid_now="$UID_NUM"
   i=0
   while (( i < frozen_count )); do
     pid="$(extract "$STATE" "frozenProcesses.$i.pid" || true)"
@@ -1327,12 +1337,13 @@ if (( frozen_count > 0 )); then
           elif [[ "$p_stat" != T* ]]; then
             log info "pid $pid is running (stat $p_stat); cleared without signal"
             changed=1
-          elif "$KILL" -CONT "$pid" 2>/dev/null; then
-            log info "SIGCONT sent to pid $pid"
-            changed=1
           else
-            log error "SIGCONT to pid $pid failed; keeping journal entry for retry"
-            failures+=("pid $pid is still stopped: SIGCONT failed")
+            # A second-resolution start time cannot rule out a pid reused
+            # within that second. Never signal on that alone: keep the entry
+            # and let the user resume it from the app, which never signals
+            # an entry without a microsecond identity either.
+            log error "pid $pid has only a one-second identity; not signaled, kept for the app"
+            failures+=("pid $pid has only a one-second identity and was not resumed")
             keep_entry "$i"
           fi ;;
       esac
