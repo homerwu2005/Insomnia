@@ -45,9 +45,10 @@ starts; the loop logs it and tries again each minute. Run one loop at a
 time, since each pass deletes every clone the loop names.
 
 `.github/scripts/mini-base.sh` makes the base VM from Cirrus Labs'
-`macos-golden-gate-xcode:27` image. It adds the GitHub Actions runner
-(pinned version and sha256), tmux, and a packet filter. The base VM holds no
-credentials.
+`macos-golden-gate-xcode` pinned by digest (the `:27` tag is mutable and is
+not used). It adds the GitHub Actions runner (pinned version and sha256),
+tmux, and a packet filter. The base VM holds no credentials. The script
+refuses an override that is not `name@sha256:digest`.
 
 ## What a job can reach
 

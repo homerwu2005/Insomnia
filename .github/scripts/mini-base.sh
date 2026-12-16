@@ -10,7 +10,15 @@
 set -eu
 
 TART=${TART:-$HOME/.local/bin/tart}
-IMAGE=${INSOMNIA_MINI_IMAGE:-ghcr.io/cirruslabs/macos-golden-gate-xcode:27}
+# Pinned by digest. The :27 tag is mutable: an upstream tag move could
+# replace the runner's Xcode and toolchain without any change here. The
+# digest is the one :27 resolved to when this pin was written; update both
+# parts together when moving to a newer image.
+IMAGE=${INSOMNIA_MINI_IMAGE:-ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:324ea5656dee8ab9b0a0df70fda2cfed8912051ad0eca3b1b883bf6ddac88fab}
+case "$IMAGE" in
+  *@sha256:*) ;;
+  *) echo "refusing an unpinned CI image '$IMAGE'; set INSOMNIA_MINI_IMAGE to name@sha256:digest" >&2; exit 1 ;;
+esac
 BASE=${INSOMNIA_MINI_BASE:-insomnia-ci-base}
 RUNNER_VERSION=2.338.0
 # sha256 of actions-runner-osx-arm64-2.338.0.tar.gz, as the release lists it.
