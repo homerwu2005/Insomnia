@@ -39,6 +39,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         var showCompactDropdown: @MainActor (CompactDropdownController, NSView) -> Void = { dropdown, anchor in
             dropdown.show(relativeTo: anchor)
         }
+        /// Whether the dropdown's window counts as key. Production asks AppKit;
+        /// tests can pin it because the test process cannot activate a window.
+        var compactWindowIsKey: @MainActor (NSWindow?) -> Bool = { $0?.isKeyWindow == true }
         var makeKeyCatcher: @MainActor () -> KeyCatcherPanel = { KeyCatcherPanel() }
     }
 
@@ -324,7 +327,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             onSubmit: { [weak self] in self?.compactSubmit() },
             onEnd: { [weak self] in self?.compactEnd() },
             onDismiss: { [weak self] in self?.closeCompactDropdown() },
-            onContentSizeChange: { [weak self] size in self?.compactDropdown?.updateContentSize(size) }
+            onContentSizeChange: { [weak self] size in self?.compactDropdown?.updateContentSize(size) },
+            windowIsKey: presentation.compactWindowIsKey
         )
         let menu = CompactStatusMenu(
             manager: manager, status: status,

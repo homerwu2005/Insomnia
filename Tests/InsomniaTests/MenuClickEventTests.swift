@@ -123,10 +123,14 @@ final class MenuClickEventTests: XCTestCase {
     /// Sends `down` and, unless it is nil, `up`. A nil `up` is a release
     /// the open menu's own tracking took, as it does in the menu bar.
     @MainActor
-    private func click(_ down: NSEvent.EventType, _ up: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags = [], _ rig: Rig) async {
+    private func click(
+        _ down: NSEvent.EventType, _ up: NSEvent.EventType?,
+        modifiers: NSEvent.ModifierFlags = [], upModifiers: NSEvent.ModifierFlags? = nil, _ rig: Rig
+    ) async {
         for (number, type) in [down, up].compactMap({ $0 }).enumerated() {
+            let flags = type == down ? modifiers : (upModifiers ?? modifiers)
             let event = NSEvent.mouseEvent(
-                with: type, location: rig.middle, modifierFlags: modifiers,
+                with: type, location: rig.middle, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: rig.window.windowNumber,
                 context: nil, eventNumber: number + 1, clickCount: 1, pressure: type == down ? 1 : 0
             )!
@@ -306,8 +310,7 @@ final class MenuClickEventTests: XCTestCase {
                 let label = "\(mode), macOS \(os)"
                 var controlsOpen: Bool { self.controlsOpen(mode, rig) }
                 for (press, release) in [(NSEvent.ModifierFlags.option, NSEvent.ModifierFlags()), ([], .option)] {
-                    await click(.leftMouseDown, nil, modifiers: press, rig)
-                    await click(.leftMouseUp, nil, modifiers: release, rig)
+                    await click(.leftMouseDown, .leftMouseUp, modifiers: press, upModifiers: release, rig)
                     XCTAssertTrue(controlsOpen, "\(label), press \(press.rawValue), release \(release.rawValue)")
                     rig.controller.collapse(returnFocus: false)
                     rig.controller.closeCompactDropdown(returnFocus: false)

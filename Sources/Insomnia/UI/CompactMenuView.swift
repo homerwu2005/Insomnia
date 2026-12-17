@@ -94,6 +94,9 @@ struct CompactMenuView: View {
     let onEnd: () -> Void
     let onDismiss: () -> Void
     var onContentSizeChange: (CGSize) -> Void = { _ in }
+    /// How the panel's key state is read. Tests pin it when they cannot
+    /// activate a window.
+    var windowIsKey: @MainActor (NSWindow?) -> Bool = { $0?.isKeyWindow == true }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotionEnv
     @State private var inputWidth: CGFloat = 184
@@ -162,6 +165,7 @@ struct CompactMenuView: View {
         .background {
             DurationInputKeyResponder(
                 active: model.isPresented && showsInputs, focusRequest: model.focusRequest,
+                windowIsKey: windowIsKey,
                 onPresentationChange: model.setPresented,
                 onKey: { event in
                     model.handleKey(

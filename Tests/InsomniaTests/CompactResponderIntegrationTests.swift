@@ -48,7 +48,7 @@ final class CompactResponderIntegrationTests: XCTestCase {
             // could coalesce false/true and never exercise focus reacquisition.
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            return !dropdown.isShown && !window.isVisible && !window.isKeyWindow &&
+            return !dropdown.isShown && !window.isVisible &&
                 !initialReceiver.acceptsFirstResponder &&
                 !(window.firstResponder is DurationInputKeyResponder.Receiver)
         }
@@ -89,7 +89,7 @@ final class CompactResponderIntegrationTests: XCTestCase {
             // deferred focus request. Never call makeFirstResponder here.
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            return window.isVisible && window.isKeyWindow &&
+            return window.isVisible && TestUIPresentation.value.compactWindowIsKey(window) &&
                 window.firstResponder is DurationInputKeyResponder.Receiver
         }
         XCTAssertTrue(ready, "\(action) the panel must install its duration receiver as first responder")

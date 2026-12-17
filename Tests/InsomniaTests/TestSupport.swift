@@ -132,6 +132,7 @@ enum TestUIPresentation {
             dropdown.window.alphaValue = 0
             dropdown.show(relativeTo: anchor)
         }
+        presentation.compactWindowIsKey = { $0 != nil }
         presentation.makeKeyCatcher = {
             let panel = KeyCatcherPanel()
             panel.alphaValue = 0

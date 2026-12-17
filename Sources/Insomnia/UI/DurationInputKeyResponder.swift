@@ -6,6 +6,7 @@ import SwiftUI
 struct DurationInputKeyResponder: NSViewRepresentable {
     let active: Bool
     let focusRequest: Int
+    let windowIsKey: @MainActor (NSWindow?) -> Bool
     let onPresentationChange: (Bool) -> Void
     let onKey: (NSEvent) -> Bool
 
@@ -14,6 +15,7 @@ struct DurationInputKeyResponder: NSViewRepresentable {
     func updateNSView(_ view: Receiver, context: Context) {
         view.onKey = onKey
         view.onPresentationChange = onPresentationChange
+        view.windowIsKey = windowIsKey
         view.update(active: active, focusRequest: focusRequest)
     }
 
@@ -27,6 +29,7 @@ struct DurationInputKeyResponder: NSViewRepresentable {
     final class Receiver: NSView {
         var onKey: ((NSEvent) -> Bool)?
         var onPresentationChange: ((Bool) -> Void)?
+        var windowIsKey: @MainActor (NSWindow?) -> Bool = { $0?.isKeyWindow == true }
         private var active = false
         private var focusRequest = 0
         private var focusGeneration = 0
@@ -50,7 +53,7 @@ struct DurationInputKeyResponder: NSViewRepresentable {
             // Defer state updates until SwiftUI has finished attaching its view.
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, self.window === window else { return }
-                self.onPresentationChange?(window?.isVisible == true && window?.isKeyWindow == true)
+                self.onPresentationChange?(window?.isVisible == true && self.windowIsKey(window))
             }
             requestFocus()
         }
@@ -84,7 +87,7 @@ struct DurationInputKeyResponder: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak expectedWindow] in
                 guard let self, let expectedWindow, self.active,
                       self.focusGeneration == generation, self.window === expectedWindow,
-                      expectedWindow.isVisible, expectedWindow.isKeyWindow else { return }
+                      expectedWindow.isVisible, self.windowIsKey(expectedWindow) else { return }
                 expectedWindow.makeFirstResponder(self)
             }
         }
