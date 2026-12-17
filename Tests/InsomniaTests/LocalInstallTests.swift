@@ -81,6 +81,29 @@ final class LocalInstallTests: XCTestCase {
         XCTAssertTrue(skill.contains("docs/install.md"), "the install skill follows docs/install.md")
     }
 
+    /// RecoveryScriptTests patches tool paths to fakes, so a wrong absolute
+    /// path in a production script would pass every behavioural test and
+    /// fail only on a real Mac. Check that every fixed tool a script calls
+    /// exists on this machine.
+    func testFixedToolPathsExistOnThisMac() throws {
+        let fm = FileManager.default
+        for path in ["scripts/install.sh", "scripts/uninstall.sh", "scripts/backstop.sh", "scripts/build-app.sh"] {
+            let script = try text(path)
+            for line in script.split(separator: "\n") {
+                let assignment = line.trimmingCharacters(in: .whitespaces)
+                guard assignment.hasPrefix("/") == false,
+                      let equal = assignment.firstIndex(of: "=") else { continue }
+                let name = String(assignment[..<equal])
+                let value = String(assignment[assignment.index(after: equal)...])
+                let toolDirectories = ["/bin/", "/usr/bin/", "/usr/sbin/", "/sbin/"]
+                guard name.allSatisfy({ $0.isUppercase || $0 == "_" }),
+                      toolDirectories.contains(where: value.hasPrefix),
+                      !value.contains(" ") else { continue }
+                XCTAssertTrue(fm.isExecutableFile(atPath: value), "\(path): \(name)=\(value) does not exist or is not executable")
+            }
+        }
+    }
+
     /// The scripts take sibling scripts from their own folder only; a path
     /// built from the parent of the script's folder would run whatever
     /// another account put there. RecoveryScriptTests runs both from a zip
