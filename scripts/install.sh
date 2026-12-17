@@ -73,6 +73,9 @@ LOCK_TIMEOUT_SECONDS=10
 # run holds the recovery lock (and for the sudoers check before it); see
 # bounded() below.
 CALL_TIMEOUT_SECONDS=30
+# The whole --force recovery step gets its own ceiling, independent of how
+# many journal entries it has to examine.
+TOTAL_RECOVERY_TIMEOUT_SECONDS=120
 
 # What a prebuilt bundle (--app) must be.
 BUNDLE_ID=com.kgarg.insomnia
@@ -214,6 +217,40 @@ supervise() { # base command args...
   fi
   wait "$cpid" || rc=$?
   echo "$rc" > "$base.rc"
+}
+# The --force recovery step is one call with many internal bounded calls.
+# Give the step a ceiling without SIGKILL: backstop.sh's supervisors hold
+# fd 9 until their own commands end, so killing one could lose the lock.
+recovery_supervise() { # base command args...
+  local base="$1" cpid rc=0 deadline
+  shift
+  "$@" </dev/null >"$base.out" 2>&1 &
+  cpid=$!
+  echo "$cpid" > "$base.pid"
+  deadline=$(( SECONDS + TOTAL_RECOVERY_TIMEOUT_SECONDS ))
+  while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
+    sleep 0.01
+  done
+  if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
+    kill -TERM %1 2>/dev/null || true
+    echo 124 > "$base.rc"
+    return
+  fi
+  wait "$cpid" || rc=$?
+  echo "$rc" > "$base.rc"
+}
+bounded_recovery() { # command args...
+  local base supervisor rc
+  base="$("$MKTEMP" "$WORK/call.XXXXXX")"
+  BOUNDED_OUTPUT=""
+  recovery_supervise "$base" "$@" </dev/null >/dev/null 2>&1 &
+  supervisor=$!
+  wait "$supervisor" 2>/dev/null || true
+  rc=124
+  if [[ -s "$base.rc" ]]; then read -r rc < "$base.rc"; fi
+  IFS= read -r -d '' BOUNDED_OUTPUT < "$base.out" || true
+  BOUNDED_OUTPUT="${BOUNDED_OUTPUT%$'\n'}"
+  return "$rc"
 }
 # How a bounded call's exit status reads in a message.
 call_result() { # status
@@ -732,7 +769,7 @@ did not answer within ${CALL_TIMEOUT_SECONDS}s."
 
 step "Ending any stale session and checking the recovery journal"
 recovery_rc=0
-/bin/bash "$BACKSTOP" --force || recovery_rc=$?
+bounded_recovery /bin/bash "$BACKSTOP" --force || recovery_rc=$?
 
 if (( recovery_rc != 0 )); then
   held="$(loaded_state)"

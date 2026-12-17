@@ -185,6 +185,12 @@ RM=/bin/rm
 MV=/bin/mv
 CP=/bin/cp
 MKTEMP=/usr/bin/mktemp
+WC=/usr/bin/wc
+# A journal is small by design. Refuse an oversized file or an array with too
+# many entries before any per-entry fork, so a local file cannot keep the
+# recovery lock for an unbounded amount of work.
+MAX_STATE_BYTES=1048576
+MAX_JOURNAL_ENTRIES=256
 # BSD stat: GNU coreutils stat, first on PATH in many Homebrew setups, reads
 # -f as --file-system, so `-f %i` and `-f %z` print no inode or size.
 STAT=/usr/bin/stat
@@ -739,6 +745,17 @@ journal_shape_problems() { # file
     echo "state.json is not a JSON object"
     return 0
   fi
+  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
+    [[ "$(type_of "$f" "$key")" == array ]] || continue
+    i=0
+    while [[ -n "$(type_of "$f" "$key.$i")" ]]; do
+      i=$((i + 1))
+      if (( i > MAX_JOURNAL_ENTRIES )); then
+        echo "$key has more than $MAX_JOURNAL_ENTRIES entries"
+        break
+      fi
+    done
+  done
   for key in sleepDisabledByUs lowPowerSetByUs dockerFrozen savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
@@ -954,6 +971,9 @@ elif [[ ! -f "$STATE" ]]; then
   # Never opened, for the same reason as session.json above.
   journal_state=malformed
   shape_problems="not a regular file"
+elif (( $("$WC" -c < "$STATE") > MAX_STATE_BYTES )); then
+  journal_state=malformed
+  shape_problems="journal exceeds $MAX_STATE_BYTES bytes"
 elif ! "$PLUTIL" -convert json -o /dev/null "$STATE" >/dev/null 2>&1; then
   journal_state=malformed
   shape_problems="not valid JSON"

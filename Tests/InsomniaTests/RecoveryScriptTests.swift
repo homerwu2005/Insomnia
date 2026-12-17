@@ -2482,6 +2482,39 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
+    func testOversizedJournalIsRejectedBeforeCommands() throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        try f.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
+        let json = #"{"sleepDisabledByUs":true,"padding":""# + String(repeating: "x", count: 1_100_000) + #""}"#
+        try f.writeState(json)
+
+        let r = try f.run(f.backstop)
+
+        XCTAssertNotEqual(r.status, 0, r.stderr + f.log())
+        XCTAssertEqual(f.calls(), [])
+        XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json)
+        XCTAssertTrue(f.exists(f.session))
+        XCTAssertTrue(f.log().contains("malformed"), f.log())
+    }
+
+    func testTooManyJournalEntriesAreRejectedBeforeCommands() throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        try f.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
+        let entries = (0..<257).map { #"{"pid":\#($0)}"# }.joined(separator: ",")
+        let json = #"{"sleepDisabledByUs":false,"frozenProcesses":["# + entries + #"],"dockerFrozen":false}"#
+        try f.writeState(json)
+
+        let r = try f.run(f.backstop)
+
+        XCTAssertNotEqual(r.status, 0, r.stderr + f.log())
+        XCTAssertEqual(f.calls(), [])
+        XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json)
+        XCTAssertTrue(f.exists(f.session))
+        XCTAssertTrue(f.log().contains("malformed"), f.log())
+    }
+
     /// Output device entries the app's decoder refuses too (StoreTests
     /// checks that side).
     static let corruptOutputJournals = [
@@ -7002,6 +7035,7 @@ private final class ScriptFixture {
             "LOCK_TIMEOUT_SECONDS": "1",
             "QUIT_WAIT_SECONDS": "1",
             "CALL_TIMEOUT_SECONDS": "5",
+            "TOTAL_RECOVERY_TIMEOUT_SECONDS": "10",
         ]).write(to: uninstall, atomically: true, encoding: .utf8)
 
         // build-app.sh (run by install.sh from $ROOT/scripts): build and
@@ -7048,6 +7082,7 @@ private final class ScriptFixture {
             "CHMOD": bin.appendingPathComponent("chmod").path,
             "LOCK_TIMEOUT_SECONDS": "1",
             "CALL_TIMEOUT_SECONDS": "5",
+            "TOTAL_RECOVERY_TIMEOUT_SECONDS": "10",
         ].merging(extraConstants) { $1 })
         try patchedInstall.write(to: install, atomically: true, encoding: .utf8)
         // The redirected copy runs past the INSOMNIA_HOME refusal: that
