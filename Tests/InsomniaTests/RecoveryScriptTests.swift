@@ -6343,6 +6343,17 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(r.stdout.contains("==>"), "no step ran: \(r.stdout)")
     }
 
+    func testUninstallRefusesRelocatedHomeWithoutHarnessMarker() throws {
+        try fx.installMachinery()
+        let r = try fx.run(fx.uninstall, [], extraEnvironment: ["INSOMNIA_HOME": fx.home.path, "INSOMNIA_RELOCATED_HOME": ""])
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("INSOMNIA_HOME"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("Nothing was changed"), r.stderr)
+        XCTAssertEqual(fx.calls(), [])
+        XCTAssertTrue(fx.exists(fx.app), "the real app is not removed after a cross-tree refusal")
+    }
+
     /// Same regression as LaunchdBackstopTests: launchctl refuses a path
     /// without a `.plist` suffix (EIO) for bootstrap and bootout alike, and
     /// login's directory-level load ignores subdirectories. The installer's
@@ -8020,6 +8031,7 @@ private final class ScriptFixture {
         [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "INSOMNIA_HOME": home.path,
+            "INSOMNIA_RELOCATED_HOME": "1",
         ]
     }
 

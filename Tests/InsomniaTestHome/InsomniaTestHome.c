@@ -1,8 +1,9 @@
 // Test-only. Linked into the test bundle, so this constructor runs when the
 // bundle loads, before XCTest discovers a single test and whatever filter
 // the run uses. Log.append and SessionManager.live resolve INSOMNIA_HOME
-// at call time and fall back to the real ~/Library when it is unset; with
-// the variable set here, no test, filtered or not, can write there.
+// at call time and fall back to the real ~/Library when it is unset or when
+// the INSOMNIA_RELOCATED_HOME=1 harness marker is absent; with both set
+// here, no test, filtered or not, can write there.
 // The directory is removed when the process exits normally.
 
 #include "InsomniaTestHome.h"
@@ -14,6 +15,7 @@
 #include <unistd.h>
 
 static const char *const kKey = "INSOMNIA_HOME";
+static const char *const kRelocatedKey = "INSOMNIA_RELOCATED_HOME";
 static char g_root[1024];
 static int g_have_root = 0;
 static pid_t g_owner = 0;
@@ -45,7 +47,7 @@ static void insomnia_test_home_install(void) {
         fprintf(stderr, "InsomniaTestHome: refusing to run tests against the real ~/Library\n");
         abort();
     }
-    if (setenv(kKey, g_root, 1) != 0) {
+    if (setenv(kKey, g_root, 1) != 0 || setenv(kRelocatedKey, "1", 1) != 0) {
         perror("InsomniaTestHome: setenv");
         abort();
     }

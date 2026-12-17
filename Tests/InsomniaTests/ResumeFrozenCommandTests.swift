@@ -278,7 +278,7 @@ final class ResumeFrozenCommandTests: XCTestCase {
         let p = Process()
         p.executableURL = builtBinary
         p.arguments = arguments
-        p.environment = ["INSOMNIA_HOME": home.root.path, "PATH": "/usr/bin:/bin"]
+        p.environment = ["INSOMNIA_HOME": home.root.path, "INSOMNIA_RELOCATED_HOME": "1", "PATH": "/usr/bin:/bin"]
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = stderr
@@ -443,7 +443,7 @@ final class ResumeFrozenCommandTests: XCTestCase {
             ? ["/bin/bash", "-c", #"trap '' ALRM; exec "$0" "$@""#, binary, "--resume-frozen", lifetime]
             : [binary, "--resume-frozen", lifetime]
         let argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
-        let environment = ["INSOMNIA_HOME=\(home.root.path)", "PATH=/usr/bin:/bin"]
+        let environment = ["INSOMNIA_HOME=\(home.root.path)", "INSOMNIA_RELOCATED_HOME=1", "PATH=/usr/bin:/bin"]
         let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup($0) } + [nil]
         defer { (argv + envp).forEach { free($0) } }
 

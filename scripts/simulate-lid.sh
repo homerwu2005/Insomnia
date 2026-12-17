@@ -19,8 +19,13 @@
 # while a session is active; otherwise the file is consumed and ignored at
 # the next session start, so run this only during a session.
 #
-# Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift).
+# Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift),
+# but only for an explicitly marked test harness.
 set -euo pipefail
+if [[ -n "${INSOMNIA_HOME:-}" && "${INSOMNIA_RELOCATED_HOME:-}" != 1 ]]; then
+  echo "INSOMNIA_HOME is set ($INSOMNIA_HOME) without INSOMNIA_RELOCATED_HOME=1; refusing to write to a relocated tree." >&2
+  exit 1
+fi
 
 APP_SUPPORT="${INSOMNIA_HOME:-$HOME/Library/Application Support/Insomnia}"
 TRIGGER="$APP_SUPPORT/simulate-lid"
@@ -32,7 +37,8 @@ usage() {
 usage: $(basename "$0") closed|open
 
 Writes the lid event to "$TRIGGER" for a running Insomnia
-session to act on. Set INSOMNIA_HOME to target a relocated support dir.
+session to act on. Only a marked test harness (INSOMNIA_RELOCATED_HOME=1) may
+set INSOMNIA_HOME to target a relocated support dir.
 
 Only a build with the watcher compiled in reads it: a debug build, or a
 release build installed with INSOMNIA_LID_SIMULATION=1 ./scripts/install.sh.

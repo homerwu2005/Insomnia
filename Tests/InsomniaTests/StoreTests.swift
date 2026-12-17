@@ -589,8 +589,10 @@ final class StoreTests: XCTestCase {
     }
 
     func testPathsFromEnvironment() {
-        let p = Paths.fromEnvironment(["INSOMNIA_HOME": "/tmp/x"])
+        let p = Paths.fromEnvironment(["INSOMNIA_HOME": "/tmp/x", "INSOMNIA_RELOCATED_HOME": "1"])
         XCTAssertEqual(p.sessionFile.path, "/tmp/x/session.json")
+        let unflagged = Paths.fromEnvironment(["INSOMNIA_HOME": "/tmp/x"])
+        XCTAssertTrue(unflagged.sessionFile.path.hasSuffix("/Library/Application Support/Insomnia/session.json"), "production ignores a lone environment override")
         XCTAssertEqual(p.recoveryLock.path, "/tmp/x/.recovery.lock")
         XCTAssertEqual(p.logFile.path, "/tmp/x/Logs/insomnia.log")
         XCTAssertEqual(p.backstopPlist.path, "/tmp/x/LaunchAgents/com.insomnia.backstop.plist")

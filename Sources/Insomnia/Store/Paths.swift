@@ -1,8 +1,10 @@
 import Foundation
 
 /// Every on-disk location Insomnia uses. The whole tree can be relocated with
-/// the `INSOMNIA_HOME` environment variable (tests, and `backstop.sh` honours
-/// the same variable with the same layout).
+/// `INSOMNIA_HOME`, but only when `INSOMNIA_RELOCATED_HOME=1` marks an
+/// explicit test harness: a production app ignores that variable, so a
+/// caller-controlled environment cannot point it at another tree. `backstop.sh`
+/// honours the same two variables with the same layout.
 ///
 /// Default layout:
 ///   ~/Applications/Insomnia.app/Contents/Resources/backstop.sh
@@ -17,6 +19,8 @@ import Foundation
 ///   /x/LaunchAgents/com.insomnia.backstop.plist
 struct Paths: Sendable, Equatable {
     static let environmentKey = "INSOMNIA_HOME"
+    /// Explicit test-harness opt-in for a relocated tree.
+    static let relocatedEnvironmentKey = "INSOMNIA_RELOCATED_HOME"
     static let backstopLabel = "com.insomnia.backstop"
     static let bundleIdentifier = "com.kgarg.insomnia"
 
@@ -55,12 +59,15 @@ struct Paths: Sendable, Equatable {
         )
     }
 
-    /// `INSOMNIA_HOME` if set, else `standard`.
+    /// `INSOMNIA_HOME` when the test harness has explicitly opted in, else
+    /// `standard`. A production process must not be redirected by an
+    /// environment variable alone.
     static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Paths {
-        if let root = env[environmentKey], !root.isEmpty {
-            return Paths(root: URL(fileURLWithPath: root, isDirectory: true))
+        guard env[relocatedEnvironmentKey] == "1",
+              let root = env[environmentKey], !root.isEmpty else {
+            return .standard
         }
-        return .standard
+        return Paths(root: URL(fileURLWithPath: root, isDirectory: true))
     }
 
     var sessionFile: URL { appSupport.appendingPathComponent("session.json") }

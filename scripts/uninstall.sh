@@ -41,7 +41,8 @@
 # matched by the exact names install.sh gives them, and the agent plist goes
 # with the candidate plists install.sh and the app stage it from.
 #
-# Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift).
+# Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift),
+# but only for an explicitly marked test harness.
 set -euo pipefail
 
 PURGE=0
@@ -100,6 +101,14 @@ SUDOERS=/etc/sudoers.d/insomnia
 # (see step 3).
 RESUME_FROZEN_VERSION=1
 
+# A lone INSOMNIA_HOME must not make recovery check one tree while this
+# script removes the real app and sudoers rule. Only the test harness, which
+# sets the explicit marker, uses a fully relocated layout.
+if [[ -n "${INSOMNIA_HOME:-}" && "${INSOMNIA_RELOCATED_HOME:-}" != 1 ]]; then
+  echo "INSOMNIA_HOME is set ($INSOMNIA_HOME). uninstall.sh only supports the standard layout under ~/Library;" >&2
+  echo "unset INSOMNIA_HOME and rerun. Nothing was changed." >&2
+  exit 1
+fi
 if [[ -n "${INSOMNIA_HOME:-}" ]]; then
   APP_SUPPORT="$INSOMNIA_HOME"
   LOG_DIR="$INSOMNIA_HOME/Logs"

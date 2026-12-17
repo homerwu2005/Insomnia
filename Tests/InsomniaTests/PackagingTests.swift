@@ -169,7 +169,7 @@ final class PackagingTests: XCTestCase {
         switch launcher {
         case .native:
             return try run(bundle.appendingPathComponent("Contents/MacOS/\(bundle.deletingPathExtension().lastPathComponent)").path,
-                           ["--backstop", requirement], environment: ["HOME": home.path, "INSOMNIA_HOME": home.path, "PATH": "/usr/bin:/bin"])
+                           ["--backstop", requirement], environment: ["HOME": home.path, "INSOMNIA_HOME": home.path, "INSOMNIA_RELOCATED_HOME": "1", "PATH": "/usr/bin:/bin"])
         case .shell:
             let plist = LaunchdBackstop.plistDictionary(label: Paths.backstopLabel, target: BackstopTarget(bundle: bundle, requirement: requirement))
             let arguments = try XCTUnwrap(plist["ProgramArguments"] as? [String])
