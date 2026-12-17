@@ -395,6 +395,17 @@ run_bounded() { # command args...
   if (( bounded_calls == 1 && ! lock_shared )); then
     "$RM" -f "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc
   fi
+  # O_EXCL through noclobber, owner-only permissions, and no symlink: the
+  # supervisor writes its status only into files this run created.
+  if [[ -L "$base.pid" || -L "$base.rc" ]]; then
+    log error "the bounded call's status path for '$*' is a symlink; refusing to write it"
+    return 1
+  fi
+  if ! ( set -C; umask 077; : > "$base.pid"; : > "$base.rc" ); then
+    "$RM" -f "$base.pid" "$base.rc" 2>/dev/null || true
+    log error "could not create owner-only status files for '$*'; refusing to run it"
+    return 1
+  fi
   supervise_command "$base" "$@" </dev/null >/dev/null 2>&1 &
   supervisor=$!
   # Each of the supervisor's two waits can end up to a second after its
@@ -1103,9 +1114,9 @@ fi
 # on its way back for the level the user set. A journal with no record, or a
 # null one, gets none.
 #
-# A private copy for either state.json edit: mktemp picks an unpredictable
-# name and opens it 0600. Refuse a symlink before cp writes through it.
-state_tmp() { # template
+# A private file for this run: mktemp picks an unpredictable name and opens
+# it O_EXCL 0600. Refuse a symlink before anything writes through it.
+private_tmp() { # template
   local path
   path="$("$MKTEMP" "$1")" || return 1
   if [[ ! -f "$path" || -L "$path" ]]; then
@@ -1122,7 +1133,7 @@ prepare_low_power_off() {
   boot="$("$SYSCTL" -n kern.bootsessionuuid 2>/dev/null || true)"
   recorded="$(extract "$STATE" keptDisplayUnderLowPowerBoot || true)"
   [[ "$recorded" == "$boot" ]] && return 0
-  tmp="$(state_tmp "$APP_SUPPORT/.state.json.backstop-boot.XXXXXX")" || return 1
+  tmp="$(private_tmp "$APP_SUPPORT/.state.json.backstop-boot.XXXXXX")" || return 1
   "$CP" "$STATE" "$tmp" || ok=0
   if (( ok == 1 )); then
     "$PLUTIL" -replace keptDisplayUnderLowPowerBoot -string "$boot" "$tmp" >/dev/null 2>&1 || ok=0
@@ -1437,7 +1448,7 @@ if (( app_nap_count > 0 )); then
         changed=1
       else
         if (( command_alive )); then stop_transaction "defaults delete $bundle NSAppSleepDisabled"; fi
-        probe="$APP_SUPPORT/.backstop.$$.read"
+        probe="$(private_tmp "$APP_SUPPORT/.backstop.XXXXXX")" || stop_transaction "defaults read $bundle NSAppSleepDisabled"
         bounded_output="$probe"
         read_rc=0
         run_bounded "$DEFAULTS" read "$bundle" NSAppSleepDisabled || read_rc=$?
@@ -1478,7 +1489,7 @@ fi
 # Edit a private copy, verify it, then rename it over state.json so readers
 # only ever see a complete journal. Keys we do not own survive untouched.
 if (( changed == 1 )); then
-  tmp="$(state_tmp "$APP_SUPPORT/.state.json.backstop.XXXXXX")" || {
+  tmp="$(private_tmp "$APP_SUPPORT/.state.json.backstop.XXXXXX")" || {
     log error "could not make a private journal copy; previous journal kept, will retry"
     exit 1
   }

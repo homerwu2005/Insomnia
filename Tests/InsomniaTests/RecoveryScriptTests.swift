@@ -7231,6 +7231,7 @@ private final class ScriptFixture {
                   done
                   [[ -n "$base" ]] || exit 0
                   cat "\(r)/sentinel.pid" > "$base.pid"
+                  /bin/rm -f "$base.rc"
                   /usr/bin/mkfifo "$base.rc"
                   printf 'sudo STATUS-DELAYED\\n' >> "\(calls)"
                   exit 0 ;;

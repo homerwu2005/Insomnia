@@ -945,7 +945,6 @@ fi
 #    bundle at $APP it pins are only replaced once nothing is left to retry.
 step "Installing LaunchAgent $LABEL"
 CANDIDATE_DIR="$LAUNCH_AGENTS/.$LABEL.staging"
-CANDIDATE="$CANDIDATE_DIR/$LABEL.candidate-$$.plist"
 "$MKDIR" -p "$CANDIDATE_DIR"
 # Leftovers of earlier attempts, including an older build's candidates in
 # $LAUNCH_AGENTS itself (those make launchd's login load report an error).
@@ -991,7 +990,20 @@ case "$EXECUTABLE_NAME" in
      fi ;;
 esac
 xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
-cat > "$CANDIDATE" <<PLIST
+# mktemp supplies the unpredictable name with O_EXCL and 0600; the .plist
+# path is then created with noclobber, so a symlink left by another process
+# cannot redirect the candidate write.
+random_name="$("$MKTEMP" "$CANDIDATE_DIR/$LABEL.candidate-XXXXXX")" || {
+  echo "could not make a private name for the LaunchAgent candidate. Nothing was changed." >&2
+  exit 1
+}
+CANDIDATE="$random_name.plist"
+"$RM" -f "$random_name"
+if [[ -e "$CANDIDATE" || -L "$CANDIDATE" ]]; then
+  echo "a file named $CANDIDATE already exists; refusing to write the LaunchAgent candidate. Nothing was changed." >&2
+  exit 1
+fi
+if ! ( set -C; umask 077; cat > "$CANDIDATE" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1015,6 +1027,14 @@ done)
 </dict>
 </plist>
 PLIST
+); then
+  echo "could not write the LaunchAgent candidate at $CANDIDATE. Nothing was changed." >&2
+  exit 1
+fi
+if [[ ! -f "$CANDIDATE" || -L "$CANDIDATE" ]]; then
+  echo "the LaunchAgent candidate at $CANDIDATE is not a regular file; refusing to continue. Nothing was changed." >&2
+  exit 1
+fi
 if ! "$PLUTIL" -lint "$CANDIDATE" >/dev/null; then
   cat >&2 <<FAIL
 

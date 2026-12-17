@@ -24,6 +24,8 @@ set -euo pipefail
 
 APP_SUPPORT="${INSOMNIA_HOME:-$HOME/Library/Application Support/Insomnia}"
 TRIGGER="$APP_SUPPORT/simulate-lid"
+MKTEMP=/usr/bin/mktemp
+MV=/bin/mv
 
 usage() {
   cat >&2 <<USAGE
@@ -48,9 +50,17 @@ esac
 [[ -d "$APP_SUPPORT" ]] || { echo "no support directory at $APP_SUPPORT; is Insomnia installed?" >&2; exit 1; }
 
 # Write next to the target and rename, so the watcher never reads a
-# half-written or empty file.
-tmp="$APP_SUPPORT/.simulate-lid.tmp.$$"
+# half-written or empty file. mktemp creates the private path with O_EXCL and
+# 0600; refuse a symlink in its place before writing through it.
+tmp="$("$MKTEMP" "$APP_SUPPORT/.simulate-lid.tmp.XXXXXX")" || {
+  echo "could not make a private trigger file in $APP_SUPPORT" >&2
+  exit 1
+}
+if [[ ! -f "$tmp" || -L "$tmp" ]]; then
+  echo "the private trigger path $tmp is not a regular file" >&2
+  exit 1
+fi
 printf '%s\n' "$event" > "$tmp"
-mv -f "$tmp" "$TRIGGER"
+"$MV" -f "$tmp" "$TRIGGER"
 echo "lid $event: trigger written to $TRIGGER"
 echo "note: only a build with the watcher compiled in acts on it (INSOMNIA_LID_SIMULATION=1 install, or a debug build); a normal install ignores the file"
