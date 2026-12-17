@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Insomnia
 
@@ -361,6 +362,31 @@ final class SessionCommandTests: XCTestCase {
         app.answer = SessionCommandReply(error: SessionCommand.alreadyRunning)
 
         XCTAssertEqual(commandLine(["start", "60"], app: app), .init(lines: [SessionCommand.alreadyRunning], status: 1))
+    }
+
+    /// The request is private before the app reads it, even when the
+    /// command line starts under a umask that would make a plain write
+    /// world-readable. rename preserves the mode, so the mode seen at the
+    /// first wait is the one the temp file had.
+    func testThePublishedRequestIsOwnerOnlyUnderAWideUmask() {
+        let previous = umask(0)
+        defer { _ = umask(previous) }
+        let app = FakeRunningApp()
+        let request = h.home.paths.sessionCommandRequest(app.id)
+        var mode: mode_t?
+        let output = SessionCommandLine.run(
+            ["--session", "end"], paths: h.home.paths, now: { h.clock.now }, timeZone: utc,
+            id: app.id, runningApp: { .none }
+        ) { _ in
+            if mode == nil {
+                let attributes = try? FileManager.default.attributesOfItem(atPath: request.path)
+                mode = (attributes?[.posixPermissions] as? NSNumber).map { mode_t($0.uint16Value) }
+            }
+            app.wait(paths: h.home.paths)
+        }
+
+        XCTAssertEqual(output?.status, 0)
+        XCTAssertEqual(mode, OwnerOnly.fileMode)
     }
 
     func testNothingTakingTheRequestMeansTheAppIsNotRunningAndTheRequestIsTakenBack() throws {

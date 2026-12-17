@@ -385,11 +385,17 @@ enum SessionCommandLine {
         Output(lines: [line], status: 1)
     }
 
-    /// Writes the request under a private name and renames it into place,
-    /// so the app never reads half a request.
+    /// Writes the request under a private, owner-only name and renames it
+    /// into place, so the app never reads half a request or a file whose
+    /// permissions came from a wide umask.
     private static func publish(_ text: String, at request: URL) throws {
-        let tmp = request.appendingPathExtension("tmp")
-        try Data(text.utf8).write(to: tmp)
+        let tmp = request.appendingPathExtension("tmp-\(UUID().uuidString)")
+        do {
+            try OwnerOnly.createFile(at: tmp, contents: Data(text.utf8))
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
         guard rename(tmp.path, request.path) == 0 else {
             let code = errno
             unlink(tmp.path)
