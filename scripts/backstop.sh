@@ -1102,6 +1102,19 @@ fi
 # since switched off with the old boot on disk, the app could take the panel
 # on its way back for the level the user set. A journal with no record, or a
 # null one, gets none.
+#
+# A private copy for either state.json edit: mktemp picks an unpredictable
+# name and opens it 0600. Refuse a symlink before cp writes through it.
+state_tmp() { # template
+  local path
+  path="$("$MKTEMP" "$1")" || return 1
+  if [[ ! -f "$path" || -L "$path" ]]; then
+    "$RM" -f "$path" 2>/dev/null || true
+    return 1
+  fi
+  printf '%s\n' "$path"
+}
+
 prepare_low_power_off() {
   local t boot recorded tmp ok=1
   t="$(type_of "$STATE" keptDisplayUnderLowPower)"
@@ -1109,7 +1122,7 @@ prepare_low_power_off() {
   boot="$("$SYSCTL" -n kern.bootsessionuuid 2>/dev/null || true)"
   recorded="$(extract "$STATE" keptDisplayUnderLowPowerBoot || true)"
   [[ "$recorded" == "$boot" ]] && return 0
-  tmp="$APP_SUPPORT/.state.json.backstop-boot.$$"
+  tmp="$(state_tmp "$APP_SUPPORT/.state.json.backstop-boot.XXXXXX")" || return 1
   "$CP" "$STATE" "$tmp" || ok=0
   if (( ok == 1 )); then
     "$PLUTIL" -replace keptDisplayUnderLowPowerBoot -string "$boot" "$tmp" >/dev/null 2>&1 || ok=0
@@ -1465,7 +1478,10 @@ fi
 # Edit a private copy, verify it, then rename it over state.json so readers
 # only ever see a complete journal. Keys we do not own survive untouched.
 if (( changed == 1 )); then
-  tmp="$APP_SUPPORT/.state.json.backstop.$$"
+  tmp="$(state_tmp "$APP_SUPPORT/.state.json.backstop.XXXXXX")" || {
+    log error "could not make a private journal copy; previous journal kept, will retry"
+    exit 1
+  }
   publish_ok=1
   "$CP" "$STATE" "$tmp" || publish_ok=0
   if (( publish_ok == 1 )) && [[ "$new_sleep" != "$sleep_held" ]]; then
