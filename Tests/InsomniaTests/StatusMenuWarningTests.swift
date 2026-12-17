@@ -25,7 +25,7 @@ final class StatusMenuWarningTests: XCTestCase {
     }
 
     func testStatusTextDropsControlCharactersAndCapsLength() {
-        let raw = "wifi\u{1B}[31m\u{202E}" + String(repeating: "x", count: 300)
+        let raw = "wifi\u{1B}[31m\u{202E}" + String(repeating: "x", count: StatusMenu.maxTitleLength + 50)
         let cleaned = StatusMenu.displayText(raw)
 
         XCTAssertEqual(cleaned.count, StatusMenu.maxTitleLength)

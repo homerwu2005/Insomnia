@@ -16,7 +16,9 @@ enum StatusMenu {
     /// Status text can contain an SSID, browser name or an error reason from
     /// a user-writable config/journal. Drop control and direction marks and
     /// cap its length before it becomes a menu row or a popover line.
-    static let maxTitleLength = 200
+    static let maxTitleLength = 512
+    /// Width of the drawn label, independent of how long its string is.
+    static let maxLabelWidth: CGFloat = 420
     static func displayText(_ text: String) -> String {
         var result = ""
         for scalar in text.unicodeScalars {
@@ -355,8 +357,9 @@ final class StatusMenuLabel: NSView {
         label.lineBreakMode = .byClipping
         label.sizeToFit()
         let size = label.frame.size
-        super.init(frame: NSRect(x: 0, y: 0, width: ceil(size.width) + 32, height: ceil(size.height) + 10))
-        label.frame.origin = NSPoint(x: 16, y: 5)
+        let width = min(ceil(size.width), StatusMenu.maxLabelWidth)
+        super.init(frame: NSRect(x: 0, y: 0, width: width + 32, height: ceil(size.height) + 10))
+        label.frame = NSRect(x: 16, y: 5, width: width, height: ceil(size.height))
         addSubview(label)
         setAccessibilityElement(false)
     }
