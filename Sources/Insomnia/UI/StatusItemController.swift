@@ -21,6 +21,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// Builds the width writer over `apply` (which sets the item's length);
     /// tests inject one that records every write.
     typealias WidthWriterFactory = @MainActor (_ apply: @escaping (CGFloat) -> Void) -> StatusWidthWriter
+    /// Where the item comes from and how it is presented. Production uses
+    /// the real status bar; tests pass a hidden item and their own defaults.
+    typealias StatusItemFactory = @MainActor () -> NSStatusItem
+    typealias StatusItemConfigurator = @MainActor (NSStatusItem) -> Void
 
     let manager: SessionManager
     let status: any StatusSource
@@ -185,7 +189,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         appFocus: CompactDropdownController.AppFocus = CompactDropdownController.AppFocus(),
         heldModifiers: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
         readLid: @escaping @MainActor () -> Bool? = { LidObserver.readClamshellState() },
-        playSessionSound: @escaping @MainActor (SessionSoundCue) -> Void = { _ in }
+        playSessionSound: @escaping @MainActor (SessionSoundCue) -> Void = { _ in },
+        makeStatusItem: StatusItemFactory = { NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) },
+        configureStatusItem: StatusItemConfigurator = { item in
+            item.autosaveName = StatusItemController.autosaveName
+            item.behavior = [.terminationOnRemoval]
+            item.isVisible = true
+        },
+        defaults: UserDefaults = .standard
     ) {
         self.manager = manager
         self.secrets = secrets
@@ -198,12 +209,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         self.clock = clock
         self.playSessionSound = playSessionSound
         self.readLid = readLid
-        Self.seedPreferredPositionIfNeeded()
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.autosaveName = Self.autosaveName
-        statusItem.behavior = [.terminationOnRemoval]
+        Self.seedPreferredPositionIfNeeded(defaults: defaults)
+        statusItem = makeStatusItem()
+        configureStatusItem(statusItem)
         super.init()
-        statusItem.isVisible = true
         installHostingView()
         observeManager()
         observeCountdownStyle()
