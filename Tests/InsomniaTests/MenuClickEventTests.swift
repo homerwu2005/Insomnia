@@ -348,7 +348,7 @@ final class MenuClickEventTests: XCTestCase {
     /// starts, in Pills and Compact. On macOS 27 the left release is held
     /// back until the button comes up, after the right press. The events
     /// go out back to back: with a pause after each, the press lasted long
-    /// enough on hosted CI that SwiftUI made no tap at all.
+    /// enough on an earlier test host that SwiftUI made no tap at all.
     @MainActor
     func testARightClickKeepsTheKeysOfALeftClickStillUnderway() async {
         for mode in [Config.MenuBarMode.pills, .compact] {

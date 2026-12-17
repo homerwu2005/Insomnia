@@ -2458,8 +2458,8 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
     /// `mouseDown` runs, so with only `mouseDown` sending a Control-click
     /// to the menu, the eye's tap still fired on the release. On macOS 27
     /// the tap also fired for a right press and release sent with
-    /// `NSApp.sendEvent` (MenuClickEventTests, on hosted CI and in a 27.0.1
-    /// VM), so the right button is taken the same way. The press opens the
+    /// `NSApp.sendEvent` (MenuClickEventTests, on an earlier test host and
+    /// in a 27.0.1 VM), so the right button is taken the same way. The press opens the
     /// menu here, before dispatch, with the event as it came, and its
     /// button's drags and release go nowhere. Taken out of dispatch, the
     /// press never reaches `mouseDown` or `rightMouseDown`, which open the
