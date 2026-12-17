@@ -1,0 +1,95 @@
+import Foundation
+import XCTest
+
+/// Static checks on the local source-build path. Insomnia has no hosted CI
+/// and no release channels: the scripts ad-hoc sign a build from this
+/// checkout, and the README, install page and install skill describe that
+/// one path. RecoveryScriptTests covers what the scripts do.
+final class LocalInstallTests: XCTestCase {
+    private var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    private func text(_ relative: String) throws -> String {
+        try String(contentsOf: repoRoot.appendingPathComponent(relative), encoding: .utf8)
+    }
+
+    private func normalized(_ relative: String) throws -> String {
+        try text(relative).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private func readmeInstallSection() throws -> String {
+        let readme = try text("README.md")
+        let install = try XCTUnwrap(readme.range(of: "\n## Install\n"), "README has no Install section")
+        let end = readme.range(of: "\n## ", range: install.upperBound..<readme.endIndex)?.lowerBound ?? readme.endIndex
+        return String(readme[install.upperBound..<end])
+    }
+
+    /// Local builds are ad-hoc signed and not notarized. build-app.sh has no
+    /// Developer ID path (no signing identity from the environment, no
+    /// hardened runtime, no timestamp), and install.sh has no Developer ID
+    /// origin check that could let a prebuilt bundle skip
+    /// --allow-unverified-origin. RecoveryScriptTests checks the behaviour.
+    func testBuildAndInstallScriptsOnlyAdHocSign() throws {
+        let build = try text("scripts/build-app.sh")
+        for absent in ["INSOMNIA_SIGN_IDENTITY", "--options", "--timestamp"] {
+            XCTAssertFalse(build.contains(absent), "build-app.sh contains \(absent)")
+        }
+        XCTAssertTrue(build.contains(#""$CODESIGN" --force --sign - "$APP""#), "build-app.sh signs ad-hoc")
+        let install = try text("scripts/install.sh")
+        for absent in ["spctl", "SPCTL", "EXPECTED_TEAM_ID", "TeamIdentifier"] {
+            XCTAssertFalse(install.contains(absent), "install.sh contains \(absent)")
+        }
+    }
+
+    /// Builds are arm64 only, so the README's Install section says a build
+    /// needs an Apple Silicon Mac. RecoveryScriptTests checks that install.sh
+    /// --app stops on any other Mac.
+    func testTheReadmeStatesTheAppleSiliconRequirement() throws {
+        XCTAssertTrue(try readmeInstallSection().contains("Apple Silicon"), "the README's Install section")
+    }
+
+    /// The README's Install section gives the source-build steps in full, so
+    /// a coding agent need not fetch instructions from a branch, and sends
+    /// the reader to docs/install.md rather than a release page.
+    func testTheReadmeDescribesOnlyTheSourceBuild() throws {
+        let install = try readmeInstallSection().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        for phrase in ["no release archives or nightly builds",
+                       "git clone https://github.com/krishhgg/Insomnia.git",
+                       "./scripts/install.sh", "](docs/install.md)"] {
+            XCTAssertTrue(install.contains(phrase), "the README's Install section lacks: \(phrase)")
+        }
+        XCTAssertFalse(install.contains("gh release download"), "the README still describes a release download")
+        XCTAssertFalse(install.contains("attestation"), "the README still describes an attestation check")
+    }
+
+    /// docs/install.md and the install skill use the same checkout-only path:
+    /// no channels, no downloaded zip, no checksum or attestation step.
+    func testTheInstallDocsAndSkillDescribeOnlyTheSourceBuild() throws {
+        let guide = try normalized("docs/install.md")
+        for phrase in ["Install from source", "git clone https://github.com/krishhgg/Insomnia.git",
+                       "./scripts/install.sh", "There are no release archives, nightly builds or channels"] {
+            XCTAssertTrue(guide.contains(phrase), "docs/install.md lacks: \(phrase)")
+        }
+        for absent in ["gh release download", "SHA256SUMS", "attestation", "nightly-<"] {
+            XCTAssertFalse(guide.contains(absent), "docs/install.md still contains: \(absent)")
+        }
+        let skill = try normalized("skills/install-insomnia/SKILL.md")
+        XCTAssertTrue(skill.contains("from source"), "the install skill is source-only")
+        XCTAssertFalse(skill.contains("Pick the channel"), "the install skill still offers channels")
+        XCTAssertTrue(skill.contains("docs/install.md"), "the install skill follows docs/install.md")
+    }
+
+    /// The scripts take sibling scripts from their own folder only; a path
+    /// built from the parent of the script's folder would run whatever
+    /// another account put there. RecoveryScriptTests runs both from a zip
+    /// layout.
+    func testScriptsTakeNothingFromTheFolderAboveTheirOwn() throws {
+        for path in ["scripts/install.sh", "scripts/uninstall.sh"] {
+            let script = try text(path)
+            XCTAssertFalse(script.contains(#"BASH_SOURCE[0]}")/.."#), "\(path) resolves a path from the parent of its folder")
+            XCTAssertTrue(script.contains(#"SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)""#), "\(path) has no SCRIPT_DIR")
+        }
+    }
+}
