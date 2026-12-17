@@ -26,6 +26,22 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     typealias StatusItemFactory = @MainActor () -> NSStatusItem
     typealias StatusItemConfigurator = @MainActor (NSStatusItem) -> Void
 
+    /// The places that put UI on screen. Production uses AppKit; tests keep
+    /// the real controls and their state but make them invisible.
+    struct Presentation {
+        var popUpMenu: @MainActor (NSMenu, NSEvent, NSView) -> Void = { menu, event, view in
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+        }
+        var showPopover: @MainActor (NSPopover, NSRect, NSView, NSRectEdge) -> Void = { popover, rect, anchor, edge in
+            popover.show(relativeTo: rect, of: anchor, preferredEdge: edge)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+        var showCompactDropdown: @MainActor (CompactDropdownController, NSView) -> Void = { dropdown, anchor in
+            dropdown.show(relativeTo: anchor)
+        }
+        var makeKeyCatcher: @MainActor () -> KeyCatcherPanel = { KeyCatcherPanel() }
+    }
+
     let manager: SessionManager
     let status: any StatusSource
     let model = MenuBarModel()
@@ -51,6 +67,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// manager's fake clock so the text does not depend on when the tick
     /// happens to run.
     private let clock: @Sendable () -> Date
+    private let presentation: Presentation
 
     private let statusItem: NSStatusItem
     /// Stable identity across all modes, including Compact.
@@ -196,7 +213,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             item.behavior = [.terminationOnRemoval]
             item.isVisible = true
         },
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        presentation: Presentation = Presentation()
     ) {
         self.manager = manager
         self.secrets = secrets
@@ -209,6 +227,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         self.clock = clock
         self.playSessionSound = playSessionSound
         self.readLid = readLid
+        self.presentation = presentation
         Self.seedPreferredPositionIfNeeded(defaults: defaults)
         statusItem = makeStatusItem()
         configureStatusItem(statusItem)
@@ -911,7 +930,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard !dropdown.isShown else { return }
         compactModel.focusDefaultFieldIfUntouched(manager.config.defaultFocusField)
         compactModel.setPresented(true)
-        dropdown.show(relativeTo: button)
+        presentation.showCompactDropdown(dropdown, button)
         button.highlight(dropdown.isShown)
     }
 
@@ -1011,8 +1030,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
         if asksForFocus { awaitActivation() }
         button?.highlight(true)
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        presentation.showPopover(popover, anchor.bounds, anchor, .minY)
         watchForDismissal()
     }
 
@@ -1257,7 +1275,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private func followItem() {
         guard model.popoverShown, let popover, popover.isShown,
               let anchor = popoverAnchor ?? button, anchor.window != nil else { return }
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        presentation.showPopover(popover, anchor.bounds, anchor, .minY)
     }
 
     private func stopWatchingForDismissal() {
@@ -2055,7 +2073,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // Pass the original event so AppKit chooses contextual-menu chrome
         // and placement, including Control-click and mirrored menu bars.
         // The status item stays free to handle its ordinary primary click.
-        NSMenu.popUpContextMenu(menu, with: event, for: button)
+        presentation.popUpMenu(menu, event, button)
     }
 
     /// Refresh both menu presentations through the same path, including
@@ -2230,7 +2248,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private func installMonitors() {
         removeMonitors()
         // Local monitors only receive keys routed to our own key window.
-        let panel = KeyCatcherPanel()
+        let panel = presentation.makeKeyCatcher()
         if let button { panel.move(toStatusButton: button) }
         keyCatcher = panel
         panel.onFocusLost = { [weak self, weak panel] in
