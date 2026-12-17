@@ -955,6 +955,25 @@ ends owe nothing.
   for a save, need the prompt, which is allowed only there.
   `kSecAttrAccessible` is not set: the file-based keychain drops it, and
   the data protection keychain needs an access-group entitlement.
+- The password is a `String` only where an API requires one: the Settings
+  `SecureField` and CoreWLAN's `associate(to:password:)`. `KeychainStore`
+  holds the keychain bytes as `Data` and converts at those edges; carrying
+  `Data` through the store and join protocols instead would still leave a
+  `String` at both ends, and Swift `String` copies share one buffer until
+  edited, so passing the value between the field, the store and the join
+  does not make another copy of the bytes. The menu's password check keeps
+  only whether the item read as non-empty, not its value. No log, config
+  file or process argument holds the password. The number of `String`
+  references alone is therefore not a reason to change those protocols.
+- The process-wide prompt switch (`SecKeychainSetUserInteractionAllowed`)
+  is touched only by `LegacyKeychain.withPrompts`, from `KeychainStore`
+  calls the app makes on `KeychainQueue`. In production the failover and
+  Settings share that queue, and every body run with the switch changed
+  is synchronous, so two calls cannot set it at once. A switch whose
+  previous setting cannot be read or written stops the call before it
+  runs, and the previous setting is put back on every path. No other code
+  in the process changes the switch, so there is no second caller to
+  serialize.
 - Every keychain call the app makes, the failover's reads and the saves
   and clears in Settings, runs on one serial dispatch queue
   (`KeychainQueue`), never on the main actor. A save can wait on a
