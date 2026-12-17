@@ -407,16 +407,18 @@ final class ReleaseWorkflowTests: XCTestCase {
         XCTAssertTrue(try readmeInstallSection().contains("Apple Silicon"), "the README's Install section")
     }
 
-    /// The README's Install section gives the coding agent prompt for either
+    /// The README's Install section gives the coding agent the steps in
+    /// full, so the agent need not fetch a mutable skill file, offers either
     /// channel and points at docs/install.md, which lets a reader choose a
     /// channel and sends v0.1.0, which no workflow built, to its own release
     /// notes.
     func testTheReadmeOffersBothChannelsAndSetsV010Apart() throws {
         let install = try readmeInstallSection().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        for phrase in ["Install the latest stable Insomnia release by following https://github.com/krishhgg/Insomnia/blob/main/skills/install-insomnia/SKILL.md",
-                       "the newest Insomnia nightly prerelease", "](docs/install.md)"] {
+        for phrase in ["Install the latest stable Insomnia release on this Mac.",
+                       "the newest nightly", "](docs/install.md)"] {
             XCTAssertTrue(install.contains(phrase), "the README's Install section lacks: \(phrase)")
         }
+        XCTAssertFalse(install.contains("skills/install-insomnia/SKILL.md"), "the prompt must not send the agent to a mutable branch")
         let skill = try String(contentsOf: repoRoot.appendingPathComponent("skills/install-insomnia/SKILL.md"), encoding: .utf8)
         XCTAssertTrue(skill.contains("docs/install.md"), "the install skill follows docs/install.md")
         let guide = try String(contentsOf: repoRoot.appendingPathComponent("docs/install.md"), encoding: .utf8)
