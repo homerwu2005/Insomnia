@@ -51,7 +51,7 @@ final class DisplaySleepTests: XCTestCase {
         _ = NSApplication.shared
         let m = h.makeManager()
         let clock = h.clock
-        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let gate = AsyncGate()
         h.backstop.armGate = gate
         controller.expand(mode: .start)

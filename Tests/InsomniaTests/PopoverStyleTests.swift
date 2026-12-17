@@ -35,7 +35,8 @@ final class PopoverStyleTests: XCTestCase {
                 manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, appFocus: focus,
                 makeStatusItem: TestStatusItem.make,
                 configureStatusItem: TestStatusItem.configure,
-                defaults: TestStatusItem.defaults
+                defaults: TestStatusItem.defaults,
+                presentation: TestUIPresentation.value
             )
         }
 

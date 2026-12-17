@@ -13,7 +13,7 @@ final class PillFeedbackTests: XCTestCase {
         init(mode: MenuBarModel.Mode = .start) {
             _ = NSApplication.shared
             h = Harness()
-            controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+            controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
             controller.expand(mode: mode)
         }
 

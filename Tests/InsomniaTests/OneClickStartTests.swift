@@ -50,7 +50,8 @@ final class OneClickStartTests: XCTestCase {
                 heldModifiers: { keys.flags },
                 makeStatusItem: TestStatusItem.make,
                 configureStatusItem: TestStatusItem.configure,
-                defaults: TestStatusItem.defaults
+                defaults: TestStatusItem.defaults,
+                presentation: TestUIPresentation.value
             )
         }
 

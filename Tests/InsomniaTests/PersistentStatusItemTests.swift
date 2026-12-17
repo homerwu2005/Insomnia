@@ -20,7 +20,8 @@ final class PersistentStatusItemTests: XCTestCase {
             controller = StatusItemController(
                 manager: manager, status: PlaceholderStatus(), showSettings: {},
                 clock: { clock.now },
-                defaults: TestStatusItem.defaults
+                defaults: TestStatusItem.defaults,
+                presentation: TestUIPresentation.value
             )
         }
 

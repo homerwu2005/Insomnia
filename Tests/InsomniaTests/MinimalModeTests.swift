@@ -32,7 +32,8 @@ final class MinimalModeTests: XCTestCase {
                 clock: { clock.now },
                 makeStatusItem: TestStatusItem.make,
                 configureStatusItem: TestStatusItem.configure,
-                defaults: TestStatusItem.defaults
+                defaults: TestStatusItem.defaults,
+                presentation: TestUIPresentation.value
             )
         }
 

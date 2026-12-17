@@ -70,6 +70,7 @@ final class CompactDropdownPanelTests: XCTestCase {
         _ = NSApplication.shared
         var dismissals = 0
         let controller = CompactDropdownController(content: AnyView(Text("Timer"))) { dismissals += 1 }
+        controller.window.alphaValue = 0
         XCTAssertFalse(controller.isShown)
         XCTAssertFalse(controller.window.isVisible)
         XCTAssertTrue(controller.window.styleMask.contains(.nonactivatingPanel))
@@ -100,6 +101,7 @@ final class CompactDropdownPanelTests: XCTestCase {
         let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 24))
         anchorWindow.contentView = anchor
         let controller = CompactDropdownController(content: AnyView(Text("Timer")), focus: recorder.focus) {}
+        controller.window.alphaValue = 0
         defer { controller.close(returnFocus: false) }
 
         // Escape or a second click on the eye.

@@ -12,7 +12,7 @@ final class StatusItemWidthMotionTests: XCTestCase {
             let h = Harness()
             defer { h.home.destroy() }
             let manager = h.makeManager()
-            let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+            let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
             let motion = try XCTUnwrap(controller.model.widthMotion)
             controller.expand(mode: .start)
             try? await Task.sleep(for: .milliseconds(150))

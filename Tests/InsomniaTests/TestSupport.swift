@@ -114,6 +114,33 @@ enum TestStatusItem {
     }
 }
 
+/// UI presentation for tests: the real controls keep their state, frame and
+/// focus behaviour, but nothing is drawn on the user's screen.
+@MainActor
+enum TestUIPresentation {
+    static let value: StatusItemController.Presentation = {
+        var presentation = StatusItemController.Presentation()
+        presentation.popUpMenu = { _, _, _ in
+            // A context menu would block the main actor and flash on screen.
+        }
+        presentation.showPopover = { popover, rect, anchor, edge in
+            popover.show(relativeTo: rect, of: anchor, preferredEdge: edge)
+            popover.contentViewController?.view.window?.alphaValue = 0
+            popover.contentViewController?.view.window?.makeKey()
+        }
+        presentation.showCompactDropdown = { dropdown, anchor in
+            dropdown.window.alphaValue = 0
+            dropdown.show(relativeTo: anchor)
+        }
+        presentation.makeKeyCatcher = {
+            let panel = KeyCatcherPanel()
+            panel.alphaValue = 0
+            return panel
+        }
+        return presentation
+    }()
+}
+
 /// Creates a temp INSOMNIA_HOME and points the process environment at it.
 /// `destroy()` hands the variable back to `ProcessTestHome` rather than
 /// unsetting it, so nothing falls through to the real ~/Library afterwards.

@@ -26,7 +26,8 @@ final class CompactMenuIntegrationTests: XCTestCase {
             },
             makeStatusItem: TestStatusItem.make,
             configureStatusItem: TestStatusItem.configure,
-            defaults: TestStatusItem.defaults
+            defaults: TestStatusItem.defaults,
+            presentation: TestUIPresentation.value
         )
         let action = StatusMenu.Item.Kind.relaunchBrowser(browser)
 
@@ -52,7 +53,7 @@ final class CompactMenuIntegrationTests: XCTestCase {
         let manager = h.makeManager()
         manager.config.compactMode = true
         await manager.reconcile()
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let action = try XCTUnwrap(controller.menuItems().first { $0.kind == .stopWaitingForOutput(headset) })
         XCTAssertEqual(manager.outputsWaitingForRestore, [headset, display])
 
@@ -79,7 +80,7 @@ final class CompactMenuIntegrationTests: XCTestCase {
         let source = RecordingStatusSource()
         source.wifiSSID = "Example Network"
         source.relaunchProblems = ["Chrome did not quit within 10 s, so nothing was relaunched."]
-        let controller = StatusItemController(manager: manager, status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let before = controller.menuItems()
         XCTAssertEqual(before, StatusItemController.menuItems(manager: manager, status: source))
         XCTAssertTrue(before.contains { $0.kind == .info && $0.title == "Wi-Fi: Example Network" })

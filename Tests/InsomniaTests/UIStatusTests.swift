@@ -714,7 +714,8 @@ final class UIStatusTests: XCTestCase {
             },
             makeStatusItem: TestStatusItem.make,
             configureStatusItem: TestStatusItem.configure,
-            defaults: TestStatusItem.defaults
+            defaults: TestStatusItem.defaults,
+            presentation: TestUIPresentation.value
         )
 
         controller.relaunchBrowser(Self.chrome)
@@ -863,7 +864,8 @@ final class UIStatusTests: XCTestCase {
                 makeWidthWriter: { apply in probe.make(apply: apply) },
                 makeStatusItem: TestStatusItem.make,
                 configureStatusItem: TestStatusItem.configure,
-                defaults: TestStatusItem.defaults
+                defaults: TestStatusItem.defaults,
+                presentation: TestUIPresentation.value
             )
             self.controller = controller
             probe.isFolding = { [weak controller] in controller?.model.pillsCollapsing ?? false }
@@ -1484,7 +1486,7 @@ final class UIStatusTests: XCTestCase {
         // the same second, so a runner that delays or bunches ticks cannot
         // skip a value.
         let clock = h.clock
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let gate = AsyncGate()
         h.backstop.armGate = gate
         controller.expand(mode: .start)
@@ -1639,7 +1641,7 @@ final class UIStatusTests: XCTestCase {
             let manager = h.makeManager()
             manager.config.countdownStyle = style
             let clock = h.clock
-            let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+            let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
             let gate = AsyncGate()
             h.backstop.armGate = gate
             controller.expand(mode: .start)
@@ -1709,7 +1711,7 @@ final class UIStatusTests: XCTestCase {
         _ = NSApplication.shared
         let h = Harness()
         defer { h.home.destroy() }
-        let controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         XCTAssertFalse(NSApp.windows.contains { $0 is KeyCatcherPanel && $0.isVisible })
 
         controller.expand(mode: .start)
@@ -1728,7 +1730,7 @@ final class UIStatusTests: XCTestCase {
         _ = NSApplication.shared
         let h = Harness()
         defer { h.home.destroy() }
-        let controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         // Off the item. On it, a lost focus waits out the press instead
         // (RefocusWait), which PillRefocusTests covers.
         controller.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
@@ -1800,7 +1802,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = h.makeManager()
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let button = try! XCTUnwrap(controller.nativeStatusItem.button)
         let host = try! XCTUnwrap(button.subviews.compactMap { $0 as? StatusHostingView }.first)
         func routed() -> Bool { button.action != nil || button.target != nil || host.passesClicksThrough }
@@ -2148,7 +2150,7 @@ final class UIStatusTests: XCTestCase {
         defer { h.home.destroy() }
         let source = CountingStatusSource()
         source.watts = -6.5
-        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.openPopover()
         XCTAssertEqual(controller.model.popoverPower?.watts, -6.5)
         let reads = source.powerReads
@@ -2182,7 +2184,7 @@ final class UIStatusTests: XCTestCase {
         defer { h.home.destroy() }
         let source = CountingStatusSource()
         source.watts = -6.5
-        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.popoverPowerInterval = 0.05
         controller.openPopover()
         XCTAssertEqual(controller.model.popoverPower?.watts, -6.5)
@@ -2209,7 +2211,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let source = CountingStatusSource()
-        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let view = controller.makePopoverView()
         var thermalRows: [String] { view.items().map(\.title).filter { $0.hasPrefix("Thermal") } }
         controller.openPopover()
@@ -2247,7 +2249,7 @@ final class UIStatusTests: XCTestCase {
         weak var released: StatusItemController?
         var timer: Timer?
         do {
-            let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+            let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
             controller.popoverPowerInterval = 0.05
             controller.openPopover()
             timer = controller.popoverPowerTick
@@ -2272,7 +2274,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let source = CountingStatusSource()
-        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.model.texts = [.hours: "3"]
         XCTAssertNil(controller.popover, "built on first open")
 
@@ -2309,7 +2311,8 @@ final class UIStatusTests: XCTestCase {
             manager: popoverManager(h), status: PlaceholderStatus(), showSettings: {}, appFocus: Self.quietFocus,
             makeStatusItem: TestStatusItem.make,
             configureStatusItem: TestStatusItem.configure,
-            defaults: TestStatusItem.defaults
+            defaults: TestStatusItem.defaults,
+            presentation: TestUIPresentation.value
         )
         controller.popoverAnchor = window.contentView
         return (controller, window)
@@ -2421,7 +2424,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let source = RecordingStatusSource()
-        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         func size() -> NSSize {
             NSHostingView(rootView: controller.makePopoverView()).fittingSize
         }
@@ -2443,7 +2446,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let source = RecordingStatusSource()
-        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: source, showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         func size(cap: CGFloat) -> NSSize {
             var view = controller.makePopoverView()
             view.maxScrollHeight = cap
@@ -2475,7 +2478,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = popoverManager(h)
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         func size() -> NSSize { NSHostingView(rootView: controller.makePopoverView()).fittingSize }
         manager.config.presets = [1800, 3600]
         let two = size()
@@ -2501,7 +2504,7 @@ final class UIStatusTests: XCTestCase {
         defer { h.home.destroy() }
         let manager = popoverManager(h)
         manager.config.presets = [1800, 3600, 7200, 4 * 3600]
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         func size() -> NSSize { NSHostingView(rootView: controller.makePopoverView()).fittingSize }
         controller.openPopover()
         XCTAssertFalse(controller.model.customShown, "the buttons by default")
@@ -2523,7 +2526,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = popoverManager(h)
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         func size() -> NSSize { NSHostingView(rootView: controller.makePopoverView()).fittingSize }
         manager.config.presets = [1800]
         let one = size()
@@ -2570,7 +2573,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let opened = Locked(0)
-        let controller = StatusItemController(manager: popoverManager(h), status: PlaceholderStatus(), showSettings: { opened.value += 1 }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: PlaceholderStatus(), showSettings: { opened.value += 1 }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.openPopover()
         controller.openSettingsFromPopover()
         XCTAssertFalse(controller.model.popoverShown)
@@ -2604,7 +2607,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = popoverManager(h)
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.model.texts = [.hours: "99"]
         controller.commit()
         XCTAssertEqual(controller.model.rejectBounce, 1)
@@ -2624,7 +2627,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = popoverManager(h)
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.extendBy(3600)
         await settleQueuedRequests()
         XCTAssertFalse(manager.isActive, "nothing to extend")
@@ -2652,7 +2655,7 @@ final class UIStatusTests: XCTestCase {
         _ = NSApplication.shared
         let h = Harness()
         defer { h.home.destroy() }
-        let controller = StatusItemController(manager: popoverManager(h), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: popoverManager(h), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         controller.openPopover()
         controller.model.customShown = true
         controller.model.texts = [.minutes: "45"]
@@ -2672,7 +2675,7 @@ final class UIStatusTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = popoverManager(h)
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         await manager.start(duration: 3600)
         let running = await waitUntil { controller.model.phase == .running }
         XCTAssertTrue(running)
@@ -2720,7 +2723,8 @@ final class UIStatusTests: XCTestCase {
             makeWidthWriter: { apply in probe.make(apply: apply) },
             makeStatusItem: TestStatusItem.make,
             configureStatusItem: TestStatusItem.configure,
-            defaults: TestStatusItem.defaults
+            defaults: TestStatusItem.defaults,
+            presentation: TestUIPresentation.value
         )
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(controller.widthTargetChangeCount, 1, "installing the host sets the idle width")
@@ -2787,7 +2791,7 @@ final class UIStatusTests: XCTestCase {
         // the same second, so a runner that delays or bunches ticks cannot
         // skip a value.
         let clock = h.clock
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let gate = AsyncGate()
         h.backstop.armGate = gate
         controller.model.texts = [.hours: "2"]
