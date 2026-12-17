@@ -27,8 +27,10 @@ without `--purge` they stay.
 **Recovery is not "everything always gets undone."** The backstop does not
 monitor battery or temperature. Saved audio needs the app to reopen, and
 unconfirmed process freezes may need manual inspection. If a warning remains,
-resolve it before leaving the Mac unattended. The real-Mac crash, reboot and
-installation checks are listed in [Contributing](../CONTRIBUTING.md).
+resolve it before leaving the Mac unattended. A Wi-Fi association made for
+hotspot failover is not journaled or undone by the backstop; choose another
+network yourself if the Mac remains on the hotspot. The real-Mac crash, reboot
+and installation checks are listed in [Contributing](../CONTRIBUTING.md).
 
 ## Recovery limits and manual attention
 

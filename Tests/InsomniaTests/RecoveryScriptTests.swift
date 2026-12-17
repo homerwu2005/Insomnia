@@ -1941,6 +1941,41 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.bin), "nothing outside the Insomnia tree is deleted")
     }
 
+    func testUninstallPurgeRemovesScriptScratchFiles() throws {
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        let names = [
+            "simulate-lid", ".simulate-lid.tmp.4242",
+            "session-command.4242-17.request", "session-command.4242-17.reply",
+            ".backstop.4242.1.pid", ".backstop.4242.1.rc", ".backstop.4242.read",
+            ".backstop-resume.4242", ".state.json.backstop.4242",
+        ]
+        for name in names {
+            try "scratch".write(to: fx.home.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+
+        let r = try fx.run(fx.uninstall, ["--purge"])
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        for name in names {
+            XCTAssertFalse(fx.exists(fx.home.appendingPathComponent(name)), name)
+        }
+        XCTAssertEqual(try fx.contents(of: fx.home), [".recovery.lock"])
+    }
+
+    func testUninstallPurgeRemovesHotspotKeychainItemAndNotesAssociation() throws {
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try #"{"hotspotSSID":"Test Hotspot"}"#.write(to: fx.config, atomically: true, encoding: .utf8)
+
+        let r = try fx.run(fx.uninstall, ["--purge"])
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertTrue(fx.calls().contains("security delete-generic-password -s insomnia-hotspot -a Test Hotspot"), "\(fx.calls())")
+        XCTAssertTrue(r.stdout.contains("Wi-Fi association is not journaled or undone"), r.stdout)
+        XCTAssertFalse(fx.exists(fx.config))
+    }
+
     func testUninstallPurgeNeverDeletesFilesItDidNotCreate() throws {
         // INSOMNIA_HOME pointing at a directory that also holds other things:
         // the exact owned files go, everything else and the directories stay.
@@ -7047,6 +7082,7 @@ private final class ScriptFixture {
             "QUIT_WAIT_SECONDS": "1",
             "CALL_TIMEOUT_SECONDS": "5",
             "TOTAL_RECOVERY_TIMEOUT_SECONDS": "10",
+            "SECURITY": bin.appendingPathComponent("security").path,
         ]).write(to: uninstall, atomically: true, encoding: .utf8)
 
         // build-app.sh (run by install.sh from $ROOT/scripts): build and
@@ -7370,6 +7406,11 @@ private final class ScriptFixture {
             exec \(real) "$@"
             """)
         }
+        // security: only the hotspot password deletion on --purge.
+        try writeFake("security", """
+        printf 'security%s\\n' "${*:+ $*}" >> "\(calls)"
+        exit 0
+        """)
         try writeFake("csrutil", """
         mode="$(cat "\(r)/csrutil.mode" 2>/dev/null || echo enabled)"
         case "$mode" in

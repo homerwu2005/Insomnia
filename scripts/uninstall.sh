@@ -82,6 +82,7 @@ MKDIR=/bin/mkdir
 RM=/bin/rm
 RMDIR=/bin/rmdir
 MKTEMP=/usr/bin/mktemp
+SECURITY=/usr/bin/security
 LOCK_TIMEOUT_SECONDS=10
 # How long to wait for the app to exit after asking it to quit.
 QUIT_WAIT_SECONDS=10
@@ -1118,6 +1119,7 @@ done
 # current one went with the bundle.
 if (( PURGE == 1 )); then
   step "Purging Insomnia's files in $APP_SUPPORT and $LOG_DIR"
+  hotspot_ssid="$(extract "$APP_SUPPORT/config.json" hotspotSSID 2>/dev/null || true)"
   remove_owned "$SESSION" "$APP_SUPPORT/config.json" "$APP_SUPPORT/backstop.sh" \
         "$APP_SUPPORT/unfinished-command.json" \
         "$LOG_DIR/insomnia.log" "$LOG_DIR/insomnia.log.1" \
@@ -1131,6 +1133,26 @@ if (( PURGE == 1 )); then
     for f in "${NOT_MOVED_ASIDE[@]}"; do
       echo "Left $f: it is named like a moved-aside session.json but is not a regular file, so purge does not remove it. Remove it yourself if you do not need it."
     done
+  fi
+  # Scratch files from the trigger, session command and backstop scripts.
+  # Only the exact prefixes this project writes; remove_owned refuses
+  # directories and symlinks, as it does for every other owned file.
+  for f in "$APP_SUPPORT"/simulate-lid "$APP_SUPPORT"/.simulate-lid.tmp.* \
+           "$APP_SUPPORT"/session-command.*.request "$APP_SUPPORT"/session-command.*.reply \
+           "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc \
+           "$APP_SUPPORT"/.backstop.*.read "$APP_SUPPORT"/.backstop-resume.* \
+           "$APP_SUPPORT"/.state.json.backstop*; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    remove_owned "$f"
+  done
+  if [[ -n "$hotspot_ssid" ]]; then
+    hotspot_label="$(printf '%q' "$hotspot_ssid")"
+    if "$SECURITY" delete-generic-password -s insomnia-hotspot -a "$hotspot_ssid" >/dev/null 2>&1; then
+      echo "Removed the hotspot password for $hotspot_label from the login Keychain."
+    else
+      echo "Could not remove the hotspot password for $hotspot_label; check Keychain Access if it remains."
+    fi
+    echo "Wi-Fi association is not journaled or undone: if this Mac is still on $hotspot_label, choose another network yourself."
   fi
   # The lock file itself is kept, even on purge: this process still holds
   # it, and anything that opened it a moment ago (a queued agent run, an app

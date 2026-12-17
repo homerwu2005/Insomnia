@@ -43,7 +43,11 @@ signing identity (Developer ID) would let the access list name every build
 signed with it. And the item lives in the file-based login Keychain, which
 ignores the data-protection accessibility classes (this device only, when
 unlocked); using that Keychain needs an access-group entitlement, which needs
-a team id. Builds are ad-hoc signed, so both limits stay.
+a team id. Builds are ad-hoc signed, so both limits stay. `uninstall.sh --purge`
+best-effort deletes the `insomnia-hotspot` item for the configured SSID; a
+failed deletion is reported, so it can be removed in Keychain Access. Insomnia
+does not journal or undo a CoreWLAN hotspot association: after a crash or
+uninstall, choose another network yourself if the Mac is still associated.
 
 In builds of the current source, the recovery LaunchAgent runs only the
 `backstop.sh` sealed inside the
