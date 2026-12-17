@@ -5,158 +5,32 @@ step and what each one checks. A coding agent can follow
 [skills/install-insomnia](../skills/install-insomnia/SKILL.md), which uses the
 steps on this page.
 
-Requires **macOS 26 or later on an Apple Silicon Mac**.
+Requires **macOS 26 or later on an Apple Silicon Mac**, and Xcode with Swift
+6.2 or later. Insomnia is installed from a checkout of this repository. There
+are no release archives, nightly builds or channels: `scripts/install.sh`
+builds the app from the source beside it and ad-hoc signs it.
 
-## Channels
-
-Insomnia is published on two channels on the
-[releases page](https://github.com/krishhgg/Insomnia/releases):
-
-- Stable: the release GitHub marks Latest, tagged `v<version>`. Use this one
-  unless you want to try changes that are not in a stable release yet.
-- Nightly: prereleases tagged `nightly-<date>-<commit>`, built automatically
-  from `main` once a day when it has new commits. Newest code, experimental,
-  and possibly broken. A nightly is never marked Latest.
-
-## v0.1.0 is different
-
-Each release's notes give the exact commands for that release. One release
-differs from the steps below: `v0.1.0`, the first stable release, was packaged
-by hand from the maintainer's installed app, not by the Release workflow. It
-has no attestation, and its zip installs with
-`./scripts/install.sh --app ./Insomnia.app`. If the release you picked is
-`v0.1.0` (its zip is `Insomnia-0.1.0-macos-arm64.zip`), follow the install
-steps in its release notes instead of steps 2 and 3.
-
-The rest of this page describes releases built by the Release workflow and
-builds of the current source, not `v0.1.0`. The `README.md` in the `v0.1.0`
-zip describes what that release installs, how its recovery works and its
-limits. In particular, the installer's version check, the recovery script
-sealed inside the app and the code requirement the recovery agent pins,
-described below, are not in `v0.1.0`.
-
-## Install a release yourself
-
-You need `gh`, the [GitHub CLI](https://cli.github.com).
-
-1. Download the zip and `SHA256SUMS` of the release you chose into an empty
-   folder, from the releases page or with `gh`. For the stable release, the
-   one marked Latest:
-
-   ```bash
-   gh release download --repo krishhgg/Insomnia --pattern '*.zip' --pattern SHA256SUMS
-   ```
-
-   For the newest nightly, paste this whole block. It reads every page of
-   the release list and picks the most recently published nightly. It
-   downloads nothing, and returns an error, when it cannot read the list,
-   when no nightly has been published yet, or when the tag it picked is not
-   in the `nightly-<YYYYMMDD>-<12-character commit>` form. It never falls
-   back to the stable release.
-
-   ```bash
-   insomnia_nightly() {
-     local list tag
-     list="$(gh api --paginate 'repos/krishhgg/Insomnia/releases?per_page=100' \
-       --jq '.[] | select(.prerelease and (.draft | not) and (.tag_name | startswith("nightly-")))
-         | "\(.published_at) \(.tag_name)"')" ||
-       { echo "Could not read the release list. Nothing was downloaded." >&2; return 1; }
-     tag="$(printf '%s\n' "$list" | sort | tail -n 1)"
-     tag="${tag#* }"
-     if [ -z "$tag" ]; then
-       echo "No nightly has been published yet. Nothing was downloaded." >&2
-       echo "Wait for the next daily build, or build from source." >&2
-       return 1
-     fi
-     if ! printf '%s\n' "$tag" | grep -Eqx 'nightly-[0-9]{8}-[0-9a-f]{12}'; then
-       printf 'Unexpected nightly tag: %s. Nothing was downloaded.\n' "$tag" >&2
-       return 1
-     fi
-     gh release download "$tag" --repo krishhgg/Insomnia --pattern '*.zip' --pattern SHA256SUMS
-   }
-   insomnia_nightly
-   ```
-
-   If the releases page has no release yet, build from source (below).
-2. Verify the download. `<zip>` is the zip's file name. `<ref>` is
-   `refs/tags/v<version>` for a stable release or `refs/heads/main` for a
-   nightly. `<commit>` is the full 40-character commit the release was built
-   from: its release notes name it after "Built from" and carry this command
-   filled in. A nightly's tag ends with the first 12 characters of it.
-
-   ```bash
-   shasum -a 256 -c SHA256SUMS
-   gh attestation verify <zip> -R krishhgg/Insomnia \
-     --signer-workflow krishhgg/Insomnia/.github/workflows/release.yml \
-     --source-ref <ref> --source-digest <commit>
-   ```
-
-   The first command checks the zip against the `SHA256SUMS` downloaded with
-   it. The second checks that this repository's Release workflow built this
-   exact zip from that commit for that ref, so a nightly cannot pass for a
-   stable release. Every nightly is built for `refs/heads/main`, so only
-   `--source-digest` keeps another nightly's zip from passing: do not leave
-   it out, and do not shorten the commit to the 12 characters in the tag.
-
-3. Unzip and run the installer that comes in the zip:
-
-   ```bash
-   ditto -x -k <zip> .
-   cd <the zip's name without .zip>
-   ./install.sh --allow-unverified-origin --app ./Insomnia.app
-   open "$HOME/Applications/Insomnia.app"
-   ```
-
-   Never add `--allow-unverified-origin` until **both** checks in step 2 have
-   succeeded. The flag is your statement that you verified the zip; it is not
-   a verification performed by the installer. `install.sh` does not contact
-   GitHub, does not read the attestation, and an ad-hoc signature only proves
-   the bundle was not changed after someone signed it — anyone can sign a
-   bundle with this identifier. If you cannot complete the checks, build from
-   source instead, which needs no origin flag.
-
-   Releases are ad-hoc signed and not notarized. The installer can check that
-   the bundle is intact but not who made it, so it refuses to install without
-   `--allow-unverified-origin`, which says you ran the two commands in step 2.
-   macOS blocks the first launch of a downloaded copy until you allow it in
-   System Settings > Privacy & Security.
-
-Run the installer as the desktop user, not with `sudo` or `su`: it installs
-into that user's home and GUI launch domain, and asks for a password itself
-only for the sudoers step. The installer checks the bundle's signature,
-identifier and version before it asks for anything (the `v0.1.0` installer
-checks the signature and identifier, not the version). It then installs the app and a background recovery agent,
-and asks for administrator access to install a narrowly scoped sudoers rule. It grants
-**your user account**, not just Insomnia, passwordless access to four
-power-setting commands. The rule names that account by the numeric uid read
-from the OS, not by the inherited `USER` variable. Review that permission
-before installing.
-
-Release zips are built for arm64 only, and their `install.sh --app` stops on
-an Intel Mac. On Intel, building from source (below) is the only option, and
-it is untested there.
-
-## Build from source
-
-Requires **Xcode with Swift 6.2 or later**. Clone the latest stable tag, or a
-nightly tag for the newest code, rather than `main`. If the releases page has
-no release yet, leave out `--branch v<version>` to build `main`:
+## Install from source
 
 ```bash
-git clone --branch v<version> --depth 1 https://github.com/krishhgg/Insomnia.git
+git clone https://github.com/krishhgg/Insomnia.git
 cd Insomnia
 ./scripts/install.sh
 open "$HOME/Applications/Insomnia.app"
 ```
 
-`scripts/install.sh` builds the same bundle the release workflow builds
-(`scripts/build-app.sh`), ad-hoc signed, and installs it the same way. It
-builds only when it runs from a checkout's `scripts` folder, with
-`Package.swift` one level up, and then runs the `build-app.sh` beside it. The
-`install.sh` from a release zip stops and asks for `--app` instead, even when
-a `build-app.sh` was added to its folder after unpacking. A checkout of
-`v0.1.0` has the installer of that release; its README describes it.
-[docs/releasing.md](releasing.md) describes the release pipeline.
+`scripts/install.sh` builds only when it runs from a checkout's `scripts`
+folder, with `Package.swift` one level up. It then runs the `build-app.sh`
+beside it. Read the installer before running it.
+
+Run the installer as the desktop user, not with `sudo` or `su`: it installs
+into that user's home and GUI launch domain, and asks for a password itself
+only for the sudoers step. It checks the bundle's signature, identifier and
+version before it asks for anything, then installs the app and a background
+recovery agent, and asks for administrator access to install a narrowly
+scoped sudoers rule. It grants **your user account**, not just Insomnia,
+passwordless access to four power-setting commands. Review that permission
+before installing.
 
 If the build stops in `Package.swift` with "reference to member 'v26' cannot
 be resolved" or "has no member 'swiftLanguageMode'" although `swift --version`
@@ -168,16 +42,6 @@ and prints the `sudo rm` command that deletes exactly those files; reinstalling
 the Command Line Tools or Xcode removes them too.
 
 ## What gets installed
-
-This describes releases built by the Release workflow and builds of the
-current source. `v0.1.0` installs an older layout. Its app has no
-`backstop.sh` inside it: its installer copies `backstop.sh` into
-`~/Library/Application Support/Insomnia/`, and its recovery agent runs that
-copy with `/bin/bash` without checking any code signature. The sealed script,
-the pinned code requirement and the refusal of an edited or re-signed bundle
-described below do not apply to it, and neither does the upgrade procedure.
-Its sudoers rule grants the same four commands. The `README.md` in its zip
-describes what it installs and its limits.
 
 | Location | Purpose |
 | --- | --- |
@@ -240,12 +104,8 @@ four `pmset` commands itself.
 
 ## Upgrades
 
-Settings > General shows the installed version. "Check for updates" there asks
-GitHub once, when you click, for the release marked Latest and for the
-newest nightly, and tells you both tags and whether a newer stable release
-exists. It installs nothing; an upgrade is the steps above run again.
-
-An upgrade asks the running app to quit and stops if it refuses. The new
+An upgrade is a new checkout of the source with `./scripts/install.sh` run
+again. It asks the running app to quit and stops if it refuses. The new
 bundle is built in a staging directory next to the app and moved into place in
 the same step that replaces the recovery agent. That step starts only after
 `launchctl print` confirms the previous agent is unloaded; otherwise nothing is
@@ -289,19 +149,6 @@ From your checkout:
 # Also remove Insomnia-owned configuration and logs:
 ./scripts/uninstall.sh --purge
 ```
-
-From the unpacked release zip, run `./uninstall.sh` (or `./uninstall.sh
---purge`) in its folder (`Insomnia-<version>-macos`, or the nightly name). A
-checkout's uninstaller (in `scripts`, with `Package.swift` one level up) runs
-the `backstop.sh` beside it. Anywhere else, such as the zip's folder, the
-uninstaller runs only the copy sealed in the installed app, after `codesign
---verify --strict` passes on the app, and stops without removing anything
-when there is none. The zip has no `backstop.sh`, so one added beside its
-uninstaller is not run. Neither looks in the folder above its own.
-
-The `v0.1.0` zip is different: run `./scripts/uninstall.sh` in its unpacked
-`Insomnia-0.1.0-macos-arm64` folder, as its release notes say. That older
-uninstaller runs the `scripts/backstop.sh` in the same folder.
 
 The uninstaller requests cleanup before removing the app, agent, and sudoers
 rule. If recovery is incomplete or the app refuses to quit, it stops; resolve

@@ -8,7 +8,7 @@ import Observation
 /// A nightly carries the version Info.plist has on main at that commit,
 /// the same string as the stable release it follows or the one it
 /// precedes, so the version alone does not tell a nightly apart. The
-/// nightly's tag and zip name do (docs/releasing.md).
+/// nightly's tag and zip name do.
 struct AppBuild: Equatable, Sendable {
     var version: String?
     var build: String?

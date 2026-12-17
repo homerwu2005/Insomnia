@@ -421,11 +421,10 @@ if [[ -n "$PREBUILT" ]]; then
   # Origin. The checks above show the bundle is intact, not where it came
   # from. A signature shows the bundle has not changed since it was signed,
   # and anyone can sign a bundle with this identifier, so this script does
-  # not read who signed it. Releases are ad-hoc signed and not notarized
-  # (docs/releasing.md). What ties a zip to this repository's Release
-  # workflow is the checksum and the attestation, which only the user can
-  # check, so every prebuilt bundle needs --allow-unverified-origin, the flag
-  # that says they did.
+  # not read who signed it. Local builds are ad-hoc signed and not notarized.
+  # A prebuilt bundle's origin can only be established by whoever handles it,
+  # so every prebuilt bundle needs --allow-unverified-origin, the flag that
+  # says they did.
   if (( ALLOW_UNVERIFIED_ORIGIN )); then
     echo "WARNING: the origin of Insomnia $PREBUILT_VERSION is not verified. Its signature shows the bundle is intact, not who made it."
     echo "--allow-unverified-origin: installing it anyway. Its backstop.sh will run as you at login and every 60 s."

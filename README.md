@@ -33,7 +33,7 @@
 > **Use a stable, well-ventilated surface, not a closed bag.** Insomnia is
 > experimental. Recovery can fail, and a running timer is not a safety
 > guarantee.
-> [Validation status](docs/release-validation.md) · [Apple's ventilation guidance](https://support.apple.com/en-us/102336)
+> [Apple's ventilation guidance](https://support.apple.com/en-us/102336)
 
 <p align="center">
   <img src="docs/assets/session-flow.svg" alt="Illustrated menu-bar controls: enter Days, Hours, and Minutes, watch the countdown, and hold the end control to finish early. Click the eye or countdown to add time. Closing the lid is optional, and incomplete recovery needs attention." width="880">
@@ -41,52 +41,23 @@
 
 ## Install
 
-Requires macOS 26 or later on an Apple Silicon Mac.
-
-Paste this into your coding agent. The steps are written here on purpose, so
-the agent does not have to fetch instructions from a mutable branch:
-
-```text
-Install the latest stable Insomnia release on this Mac. Requirements: macOS 26 or later on Apple Silicon. Use the GitHub CLI and work in an empty folder.
-
-1. Read the release notes with `gh release view --repo krishhgg/Insomnia`. Get the version tag and the full 40-character commit after "Built from".
-2. Download the zip and SHA256SUMS:
-   gh release download --repo krishhgg/Insomnia --pattern '*.zip' --pattern SHA256SUMS
-3. Verify BEFORE installing:
-   shasum -a 256 -c SHA256SUMS
-   gh attestation verify <zip> -R krishhgg/Insomnia --signer-workflow krishhgg/Insomnia/.github/workflows/release.yml --source-ref refs/tags/<version> --source-digest <full-commit>
-   If either check fails, stop. Do not download a different file. Do not use --allow-unverified-origin.
-4. Unzip and read `install.sh` before running it:
-   ditto -x -k <zip> .
-   cd <the extracted folder>
-5. Never run sudo yourself and never ask me for a password in chat. Give me the exact Terminal command to run and wait for me to confirm:
-   ./install.sh --allow-unverified-origin --app ./Insomnia.app
-6. After I confirm, check `launchctl print gui/$(id -u)/com.insomnia.backstop`. If macOS blocks the first launch, tell me to allow it in System Settings > Privacy & Security.
-```
-
-For the newest nightly, say "the newest nightly" in place of "the latest
-stable release" and follow the nightly tag rules in
-[docs/install.md](docs/install.md). Nightlies are built from `main` on each
-day it has new commits; they have the newest code and may be broken. Do not
-let the agent guess a tag by shape alone.
-
-To install a release yourself, follow [docs/install.md](docs/install.md). It
-covers both channels, how to check the download, and `v0.1.0`, which installs
-differently. Settings > General shows the installed version, and "Check for
-updates" there tells you whether a newer release exists without installing
-anything.
-
-### Build from source
-
-Needs Xcode with Swift 6.2 or later. Replace `v<version>` with the latest
-stable tag, or a nightly tag for the newest code:
+Requires macOS 26 or later on an Apple Silicon Mac, and Xcode with Swift 6.2
+or later. Insomnia is installed from a checkout of this repository: there are
+no release archives or nightly builds, and `scripts/install.sh` builds the app
+from the source beside it.
 
 ```bash
-git clone --branch v<version> --depth 1 https://github.com/krishhgg/Insomnia.git
+git clone https://github.com/krishhgg/Insomnia.git
 cd Insomnia
 ./scripts/install.sh
 open "$HOME/Applications/Insomnia.app"
 ```
+
+Run the installer as the desktop user, not with `sudo`. It asks for the
+administrator password itself, only for the sudoers step. Read
+[docs/install.md](docs/install.md) for the full steps and the files it changes.
+To update, pull the new source and run `./scripts/install.sh` again. To remove
+the app, run `./scripts/uninstall.sh` from the checkout.
 
 <details>
 <summary><strong>What the installer changes on your Mac</strong></summary>
@@ -328,8 +299,7 @@ From your checkout:
 ./scripts/uninstall.sh --purge  # also removes settings and logs
 ```
 
-From an unpacked release zip, run `./uninstall.sh` in its folder instead. The
-uninstaller undoes any open session first and stops if it can't.
+The uninstaller undoes any open session first and stops if it can't.
 [docs/install.md](docs/install.md#uninstall) has the details.
 
 ## Development
@@ -340,8 +310,8 @@ swift test
 ```
 
 The tests use fakes and temporary folders, so they never change your power
-settings. See [Contributing](CONTRIBUTING.md), [Security reporting](SECURITY.md),
-[Release validation](docs/release-validation.md) and [Design notes](docs/spec.md).
+settings. See [Contributing](CONTRIBUTING.md), [Security reporting](SECURITY.md)
+and [Design notes](docs/spec.md).
 
 ## Star history
 

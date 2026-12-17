@@ -1,17 +1,16 @@
 #!/bin/bash
-# Build Insomnia and assemble an ad-hoc signed Insomnia.app. install.sh runs this for
-# source installs, and .github/workflows/release.yml runs it for the
-# downloadable package, so both produce the same bundle.
+# Build Insomnia and assemble an ad-hoc signed Insomnia.app. install.sh runs
+# this for a source install.
 #
 # Usage: scripts/build-app.sh --output DIR
 #   Writes DIR/Insomnia.app, replacing a bundle already at that path. DIR is
 #   created if needed. Prints the bundle path last.
 #
-# The signature is always ad-hoc (`codesign --sign -`): releases are ad-hoc
-# signed and not notarized (docs/releasing.md). It identifies only this build
-# (its cdhash), and macOS blocks the first launch of a downloaded copy until
-# the user allows it. The bundle has no nested code, so there is no --deep;
-# backstop.sh under Contents/Resources is sealed as a resource.
+# The signature is always ad-hoc (`codesign --sign -`): local builds are
+# ad-hoc signed and not notarized. It identifies only this build (its
+# cdhash), and macOS can block the first launch until the user allows it.
+# The bundle has no nested code, so there is no --deep; backstop.sh under
+# Contents/Resources is sealed as a resource.
 set -euo pipefail
 
 # Fixed tool paths: never taken from PATH. Tests patch these lines in a

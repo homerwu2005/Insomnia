@@ -1,12 +1,10 @@
 # Insomnia — keep the Mac awake and working with the lid closed
 
-These are design notes, not a release certification. The
-[README](../README.md) describes supported use and recovery limits; the
-[release validation record](release-validation.md) records the real-Mac
-checks each release passed, and
-[Releasing](releasing.md#real-mac-checks-before-a-release) lists the checks
-to run before the next one. Historical model sketches and UI proposals below
-are not exhaustive descriptions of the current code.
+These are design notes, not a certification. The
+[README](../README.md) describes supported use and recovery limits, and
+[Contributing](../CONTRIBUTING.md) lists the real-Mac checks to run for a
+change. Historical model sketches and UI proposals below are not exhaustive
+descriptions of the current code.
 
 ## Purpose
 
@@ -38,19 +36,16 @@ closed bag. Its design goals are to:
 - `build-app.sh` assembles a minimal `Insomnia.app` bundle (`LSUIElement =
   true`, no Dock icon) with `backstop.sh` sealed under `Contents/Resources`
   and signs it ad-hoc.
-  `install.sh` installs that build, or a prebuilt bundle passed with
-  `--app` after verifying its integrity (only with
+  `install.sh` installs that build from a checkout, or a prebuilt bundle
+  passed with `--app` after verifying its integrity (only with
   `--allow-unverified-origin`, since it cannot verify where a bundle came
-  from), to `~/Applications`. The Release workflow
-  packages the same bundle (`docs/releasing.md`), built for arm64 only;
+  from), to `~/Applications`. Builds are ad-hoc signed and arm64 only;
   `install.sh --app` stops unless `sysctl -n hw.optional.arm64` reads 1
   (true on Apple Silicon, also under Rosetta). `install.sh` and
   `uninstall.sh` take sibling scripts (`build-app.sh`, `backstop.sh`) only
   from a source checkout's `scripts/` folder, with `Package.swift` one level
-  up, and never from the folder above their own: the release zip carries
-  both scripts at its top level, unpacked wherever the user chose, such as
-  `/tmp`, where another account may have created that folder first and
-  added files to it. Anywhere else, `install.sh` without `--app` stops and
+  up, and never from a folder above their own or any other directory someone
+  may have prepared. Anywhere else, `install.sh` without `--app` stops and
   runs no `build-app.sh` it finds, and `uninstall.sh` runs only the verified
   bundle's sealed `backstop.sh`, or stops when the bundle has none. The
   staged copy of the bundle loses group and other write permission and
@@ -469,7 +464,7 @@ the saved level, and keeps state.json, even with `--purge`, so a later
 install that can make the call restores it.
 
 The guards narrow the risk of calling a private function whose shape
-changed; they do not replace the real-Mac checks in docs/releasing.md.
+changed; they do not replace the real-Mac checks in CONTRIBUTING.md.
 An output device that is not connected when its entry is restored keeps the
 entry, and the restore of everything else goes on. Each restore decides
 again whether a device is connected: only a device CoreAudio reports as not
@@ -572,8 +567,8 @@ Freeze scope rules:
   via the responsible-pid relationship, so no helper keeps spinning.
 
 Display and keyboard backlight are handled by Insomnia, not by the hardware.
-The September 16, 2026 audit (docs/release-validation.md) found that the
-sleep guard (`pmset -a disablesleep 1`) removes the only path by which macOS
+A September 16, 2026 audit found that the sleep guard
+(`pmset -a disablesleep 1`) removes the only path by which macOS
 turns the built-in panel and keyboard backlight off on clamshell close: that
 happens on the system-sleep path, which the guard disables. The earlier claim
 here that both are "already off by hardware" was wrong under the guard, so
@@ -1342,7 +1337,7 @@ Backstop, independent of the app:
   fails any other way keeps the entry.
 - The agent is a recovery mechanism, not a guarantee of crash/reboot behavior
   or a replacement for battery/thermal observers. Their real-Mac checks are
-  in docs/releasing.md.
+  listed in CONTRIBUTING.md.
 
 ### 9. Notifications
 
@@ -1460,24 +1455,20 @@ older build is tightened when the app reads it:
   `CFBundleShortVersionString` and `CFBundleVersion` from the running
   bundle's Info.plist, and the launch log line carries the same, so a bug
   report can name the build. A binary from `swift run` has no Info.plist
-  and says so. "Check for updates" sends two unauthenticated GETs to
+  and says so. "Check for updates" still sends two unauthenticated GETs to
   `api.github.com` when clicked, with the installed version as their user
   agent and nothing else about the Mac, and never on its own:
   `repos/krishhgg/Insomnia/releases/latest` for the release GitHub marks
-  Latest, the stable channel as docs/install.md defines it (a 404 means
-  none), and the first page of `repos/krishhgg/Insomnia/releases` for the
-  newest nightly, the prerelease there with the latest
-  `nightly-<date>-<commit>` tag. The stable release has its own request
-  because the list is paged newest first and a nightly is published on
-  each day main has new commits, so the stable release can sit behind any
-  number of nightlies. The app compares the installed version with the
-  stable one (newer available, up to date, ahead of it, or no version to
-  compare) and shows both under the button; a failure shows its reason.
-  The result and the failure are logged. "Open releases page" opens the
-  fixed releases URL, never a URL from the answer. Nothing is installed:
-  the upgrade is the installer run again (docs/install.md, Upgrades),
-  because the recovery agent pins the installed build's code requirement
-  and the installer needs the administrator password.
+  Latest (a 404 means none), and the first page of
+  `repos/krishhgg/Insomnia/releases` for the prerelease with the latest
+  `nightly-<date>-<commit>` tag. The app compares the installed version with
+  the stable one and shows both under the button; a failure shows its
+  reason. The result and the failure are logged. "Open releases page" opens
+  the fixed releases URL, never a URL from the answer. This repository no
+  longer publishes releases, so the check normally reports none. Nothing is
+  installed: the upgrade is the installer run again (docs/install.md,
+  Upgrades), because the recovery agent pins the installed build's code
+  requirement and the installer needs the administrator password.
 
 ### 11. Menu bar UI: inline time entry
 
@@ -2106,10 +2097,10 @@ validation record.
     reads; install.sh refuses it with `--app`; it logs "Lid
     simulation build" at launch). A normal install ignores the trigger:
     the watcher is compiled out so a file written by any other program
-    running as the user cannot replay the lid actions. CI proves that on
-    the binaries: `scripts/check-lid-simulation-gate.sh` builds the release
-    both ways and checks the watcher class and its log lines are absent
-    from the plain binary and present with the define. A binary nm or
+    running as the user cannot replay the lid actions. Verify that locally
+    with `scripts/check-lid-simulation-gate.sh`, which builds both ways and
+    checks the watcher class and its log lines are absent from the plain
+    binary and present with the define. A binary nm or
     strings cannot read fails the check rather than counting as absent.
     Quit while closed → both restored. Force-quit while closed, reopen the app
     → restored at reconcile, and `backstop.sh` alone leaves both keys in place.
