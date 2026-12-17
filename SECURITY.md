@@ -88,6 +88,26 @@ the code is free of defects. Builds are ad-hoc signed and not notarized, so
 macOS can block the first launch until you allow it in System Settings >
 Privacy & Security.
 
+## Before distributing to others
+
+The current model is one user building from a local checkout: no release
+artifacts, no remote package dependencies, no hosted CI and no signing
+identity. These gates are not implemented because they need distribution
+infrastructure and an Apple Developer account. If that changes, add them
+before anyone installs a build they did not compile:
+
+- Pin the exact source commit in the install instructions and verify its
+  commit signature (`git verify-commit`) before running `install.sh`; do not
+  install from a mutable branch head.
+- Sign with a Developer ID Application identity, enable the hardened runtime,
+  notarize and staple the ticket. Recheck that the Keychain access list can
+  trust every build from that identity.
+- Publish immutable checksums and build provenance for each artifact, and
+  require the installer to verify them rather than relying on a user
+  declaration such as `--allow-unverified-origin`.
+- Re-run this audit with distribution and multi-user hosts in the threat
+  model; the same-user trust boundary above is not sufficient there.
+
 Passing automated checks or a secret scan does not establish the absence of
 vulnerabilities. Do not probe recovery by disrupting someone else's processes,
 power settings, network, or data.

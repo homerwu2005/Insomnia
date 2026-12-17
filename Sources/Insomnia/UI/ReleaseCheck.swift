@@ -252,6 +252,10 @@ struct GitHubReleaseFetcher: ReleaseFetching {
     static let latestEndpoint = URL(string: "https://api.github.com/repos/krishhgg/Insomnia/releases/latest")!
     static let listEndpoint = URL(string: "https://api.github.com/repos/krishhgg/Insomnia/releases?per_page=30")!
     static let timeout: TimeInterval = 15
+    /// Bound what an endpoint may hand to the JSON decoder. This is a
+    /// fixed-endpoint, click-triggered check; a releases answer larger than
+    /// this is not a plausible payload.
+    static let maxResponseBytes = 1 << 20
 
     /// The session's configuration, made fresh for each request. Tests pass
     /// one whose `protocolClasses` answer without a network.
@@ -286,6 +290,7 @@ struct GitHubReleaseFetcher: ReleaseFetching {
         guard let http = response as? HTTPURLResponse else { throw ReleaseCheckError.notHTTP }
         if http.statusCode == 404, noneOn404 { return nil }
         guard http.statusCode == 200 else { throw ReleaseCheckError.status(http.statusCode) }
+        guard data.count <= Self.maxResponseBytes else { throw ReleaseCheckError.unexpectedAnswer }
         return data
     }
 }

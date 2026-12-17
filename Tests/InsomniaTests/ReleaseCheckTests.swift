@@ -394,6 +394,18 @@ final class ReleaseCheckTests: XCTestCase {
         requests = await fake.requests
         XCTAssertEqual(requests, 4)
     }
+
+    func testAnOversizedGitHubResponseIsRejected() async throws {
+        RedirectStub.script.reset(mode: .oversized)
+        let fetcher = GitHubReleaseFetcher(configuration: RedirectStub.configuration)
+
+        do {
+            _ = try await fetcher.releases()
+            XCTFail("an oversized response reached the decoder")
+        } catch let error as ReleaseCheckError {
+            XCTAssertEqual(error, .unexpectedAnswer)
+        }
+    }
 }
 
 
@@ -403,7 +415,7 @@ final class ReleaseCheckTests: XCTestCase {
 /// endpoint gets `listBody` and the latest endpoint a 404. Every request
 /// is recorded in the order received.
 private final class RedirectStub: URLProtocol {
-    enum Mode { case redirect, direct }
+    enum Mode { case redirect, direct, oversized }
 
     final class Script: @unchecked Sendable {
         private let lock = NSLock()
@@ -461,6 +473,9 @@ private final class RedirectStub: URLProtocol {
         } else if url == GitHubReleaseFetcher.latestEndpoint {
             body = Data("{\"message\": \"Not Found\"}".utf8)
             status = 404
+        } else if Self.script.mode == .oversized {
+            body = Data(repeating: 0x20, count: GitHubReleaseFetcher.maxResponseBytes + 1)
+            status = 200
         } else {
             body = Self.listBody
             status = 200

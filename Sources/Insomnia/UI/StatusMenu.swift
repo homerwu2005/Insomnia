@@ -13,6 +13,23 @@ import AppKit
 /// tested without a menu bar; the menu builder is the only part that
 /// touches AppKit, and `StatusPopoverView` only draws the popover's rows.
 enum StatusMenu {
+    /// Status text can contain an SSID, browser name or an error reason from
+    /// a user-writable config/journal. Drop control and direction marks and
+    /// cap its length before it becomes a menu row or a popover line.
+    static let maxTitleLength = 200
+    static func displayText(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if value < 0x20 || (0x7F...0x9F).contains(value)
+                || (0x202A...0x202E).contains(value)
+                || (0x2066...0x2069).contains(value) { continue }
+            result.unicodeScalars.append(scalar)
+            if result.count == maxTitleLength { break }
+        }
+        return result
+    }
+
     struct Item: Equatable {
         enum Kind: Equatable {
             /// A fact about the machine or the session.
@@ -53,10 +70,10 @@ enum StatusMenu {
         var help: String?
 
         init(title: String, kind: Kind, symbol: String? = nil, help: String? = nil) {
-            self.title = title
+            self.title = StatusMenu.displayText(title)
             self.kind = kind
             self.symbol = symbol
-            self.help = help
+            self.help = help.map(StatusMenu.displayText)
         }
     }
 
@@ -331,7 +348,7 @@ final class StatusMenuLabel: NSView {
     let label: NSTextField
 
     init(title: String, warning: Bool) {
-        label = NSTextField(labelWithString: title)
+        label = NSTextField(labelWithString: StatusMenu.displayText(title))
         label.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
         label.textColor = warning ? .systemOrange : .disabledControlTextColor
         label.maximumNumberOfLines = 1

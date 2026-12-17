@@ -24,6 +24,16 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(items[1].title, "\u{26A0} \(SessionManager.foreignSleepLine)")
     }
 
+    func testStatusTextDropsControlCharactersAndCapsLength() {
+        let raw = "wifi\u{1B}[31m\u{202E}" + String(repeating: "x", count: 300)
+        let cleaned = StatusMenu.displayText(raw)
+
+        XCTAssertEqual(cleaned.count, StatusMenu.maxTitleLength)
+        XCTAssertTrue(cleaned.hasPrefix("wifi[31m"), cleaned)
+        XCTAssertFalse(cleaned.unicodeScalars.contains { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) })
+        XCTAssertEqual(StatusMenu.Item(title: raw, kind: .warning).title, cleaned)
+    }
+
     func testForeignSleepLineAloneIsAWarning() {
         let items = StatusMenu.items(
             sessionActive: false,
