@@ -9,7 +9,7 @@ final class EndSessionMenuTests: XCTestCase {
     private func controller(_ h: Harness, _ manager: SessionManager) -> StatusItemController {
         _ = NSApplication.shared
         let clock = h.clock
-        return StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now })
+        return StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
     }
 
     private func menu(_ controller: StatusItemController) -> NSMenu {

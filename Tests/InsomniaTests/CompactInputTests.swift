@@ -40,7 +40,7 @@ final class CompactInputTests: XCTestCase {
     func testCompactAndInlinePillsApplyTheSameEditingSequence() {
         _ = NSApplication.shared
         let harness = Harness()
-        let controller = StatusItemController(manager: harness.makeManager(), status: PlaceholderStatus(), showSettings: {})
+        let controller = StatusItemController(manager: harness.makeManager(), status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         controller.expand(mode: .start)
         let compact = CompactMenuModel()
         compact.isPresented = true

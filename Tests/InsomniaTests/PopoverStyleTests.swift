@@ -32,7 +32,10 @@ final class PopoverStyleTests: XCTestCase {
             manager.config.menuBarMode = mode
             let clock = h.clock
             controller = StatusItemController(
-                manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, appFocus: focus
+                manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, appFocus: focus,
+                makeStatusItem: TestStatusItem.make,
+                configureStatusItem: TestStatusItem.configure,
+                defaults: TestStatusItem.defaults
             )
         }
 

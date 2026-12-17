@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import IOKit
 import Security
@@ -82,6 +83,34 @@ enum ProcessTestHome {
     static var current: String? {
         guard let value = getenv(Paths.environmentKey) else { return nil }
         return String(cString: value)
+    }
+}
+
+/// Keeps UI tests off the user's real menu bar and defaults. The item is
+/// still a real `NSStatusItem`, so its button and window exist for geometry
+/// and popover tests, but it is hidden and has no autosave name.
+@MainActor
+enum TestStatusItem {
+    private static let suiteName = "insomnia.tests.status-item"
+
+    static let defaults: UserDefaults = {
+        let store = UserDefaults(suiteName: suiteName)!
+        store.removePersistentDomain(forName: suiteName)
+        atexit {
+            UserDefaults(suiteName: "insomnia.tests.status-item")?
+                .removePersistentDomain(forName: "insomnia.tests.status-item")
+        }
+        return store
+    }()
+
+    static let make: StatusItemController.StatusItemFactory = {
+        NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    }
+
+    static let configure: StatusItemController.StatusItemConfigurator = { item in
+        item.autosaveName = nil
+        item.behavior = []
+        item.isVisible = false
     }
 }
 
@@ -1223,5 +1252,19 @@ enum TestACL {
             which = ACL_NEXT_ENTRY.rawValue
         }
         return count
+    }
+}
+
+/// The UI test item must stay off the real menu bar while keeping the
+/// button that geometry and popover tests read.
+@MainActor
+final class TestStatusItemTests: XCTestCase {
+    func testTheTestStatusItemIsHiddenAndKeepsItsButton() {
+        let item = TestStatusItem.make()
+        TestStatusItem.configure(item)
+
+        XCTAssertFalse(item.isVisible)
+        XCTAssertNotEqual(item.autosaveName, StatusItemController.autosaveName)
+        XCTAssertNotNil(item.button)
     }
 }

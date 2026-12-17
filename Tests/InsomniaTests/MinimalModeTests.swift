@@ -29,7 +29,10 @@ final class MinimalModeTests: XCTestCase {
             let clock = h.clock
             controller = StatusItemController(
                 manager: manager, status: PlaceholderStatus(), showSettings: {},
-                clock: { clock.now }
+                clock: { clock.now },
+                makeStatusItem: TestStatusItem.make,
+                configureStatusItem: TestStatusItem.configure,
+                defaults: TestStatusItem.defaults
             )
         }
 

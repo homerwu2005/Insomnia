@@ -47,7 +47,10 @@ final class OneClickStartTests: XCTestCase {
             controller = StatusItemController(
                 manager: manager, status: PlaceholderStatus(), showSettings: {},
                 clock: { clock.now }, appFocus: UIStatusTests.quietFocus,
-                heldModifiers: { keys.flags }
+                heldModifiers: { keys.flags },
+                makeStatusItem: TestStatusItem.make,
+                configureStatusItem: TestStatusItem.configure,
+                defaults: TestStatusItem.defaults
             )
         }
 

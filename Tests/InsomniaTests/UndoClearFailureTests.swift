@@ -84,7 +84,7 @@ final class UndoClearFailureTests: XCTestCase {
             _ = await m.end(reason: .user)
             try lockJournal(false)
             try assertShown(m, "sleep restored")
-            let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {})
+            let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
 
             try h.store.saveState(.clean)
             if popover {
@@ -108,7 +108,7 @@ final class UndoClearFailureTests: XCTestCase {
         _ = NSApplication.shared
         let m = h.makeManager()
         m.config.menuBarMode = .popover
-        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {})
+        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         let gate = AsyncGate()
         h.guardFake.sleepGate = gate
         h.guardFake.throwAfterEffect = ["disablesleep 1"]

@@ -77,7 +77,10 @@ final class MenuClickEventTests: XCTestCase {
         manager.config.oneClickStart = true
         manager.config.menuBarMode = mode
         let controller = StatusItemController(
-            manager: manager, status: PlaceholderStatus(), showSettings: {}, appFocus: UIStatusTests.quietFocus
+            manager: manager, status: PlaceholderStatus(), showSettings: {}, appFocus: UIStatusTests.quietFocus,
+            makeStatusItem: TestStatusItem.make,
+            configureStatusItem: TestStatusItem.configure,
+            defaults: TestStatusItem.defaults
         )
         let counts = Counts()
         // The item's own view over the controller's model, in a window the
@@ -267,7 +270,10 @@ final class MenuClickEventTests: XCTestCase {
         let counts = Counts()
         let controller = StatusItemController(
             manager: manager, status: PlaceholderStatus(), showSettings: {},
-            appFocus: UIStatusTests.quietFocus, heldModifiers: { counts.held }
+            appFocus: UIStatusTests.quietFocus, heldModifiers: { counts.held },
+            makeStatusItem: TestStatusItem.make,
+            configureStatusItem: TestStatusItem.configure,
+            defaults: TestStatusItem.defaults
         )
         let host = controller.nativeStatusItem.button!.subviews.compactMap { $0 as? StatusHostingView }.first!
         host.removeFromSuperview()

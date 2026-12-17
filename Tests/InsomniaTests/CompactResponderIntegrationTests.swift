@@ -14,7 +14,10 @@ final class CompactResponderIntegrationTests: XCTestCase {
         let clock = h.clock
         let controller = StatusItemController(
             manager: manager, status: PlaceholderStatus(), showSettings: {},
-            clock: { clock.now }
+            clock: { clock.now },
+            makeStatusItem: TestStatusItem.make,
+            configureStatusItem: TestStatusItem.configure,
+            defaults: TestStatusItem.defaults
         )
         defer {
             controller.closeCompactDropdown()

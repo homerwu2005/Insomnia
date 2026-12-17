@@ -26,7 +26,7 @@ final class CompactModeTests: XCTestCase {
             h = Harness()
             manager = h.makeManager()
             manager.config.compactMode = compact
-            controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {})
+            controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         }
 
         var model: MenuBarModel { controller.model }

@@ -19,7 +19,8 @@ final class PersistentStatusItemTests: XCTestCase {
             let clock = h.clock
             controller = StatusItemController(
                 manager: manager, status: PlaceholderStatus(), showSettings: {},
-                clock: { clock.now }
+                clock: { clock.now },
+                defaults: TestStatusItem.defaults
             )
         }
 

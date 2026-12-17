@@ -35,7 +35,7 @@ final class UIStartupTests: XCTestCase {
             // The manager's fake clock, so the projected countdown reads the
             // same second however late a test reads it.
             let clock = h.clock
-            controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now })
+            controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         }
 
         var model: MenuBarModel { controller.model }
@@ -571,7 +571,7 @@ final class PopoverStartupTests: XCTestCase {
             let clock = h.clock
             // The popover is Popover style's only.
             manager.config.menuBarMode = .popover
-            controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now })
+            controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         }
 
         var model: MenuBarModel { controller.model }

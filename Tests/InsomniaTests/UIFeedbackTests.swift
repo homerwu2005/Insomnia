@@ -28,7 +28,7 @@ final class UIFeedbackTests: XCTestCase {
         manager.config.sessionSounds = true
         manager.config.oneClickStart = true
         var cues: [SessionSoundCue] = []
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, readLid: { nil }, playSessionSound: { cues.append($0) })
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, readLid: { nil }, playSessionSound: { cues.append($0) }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         let gate = AsyncGate()
         harness.backstop.armGate = gate
         controller.iconTapped(modifiers: [])
@@ -59,7 +59,7 @@ final class UIFeedbackTests: XCTestCase {
         manager.config.sessionSounds = true
         manager.config.oneClickStart = true
         var cues: [SessionSoundCue] = []
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, readLid: { nil }, playSessionSound: { cues.append($0) })
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, readLid: { nil }, playSessionSound: { cues.append($0) }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         controller.iconTapped(modifiers: [])
         await settle { cues == [.activated] }
         harness.guardFake.throwOn = ["disablesleep 0"]
@@ -80,7 +80,7 @@ final class UIFeedbackTests: XCTestCase {
         manager.config.sessionSounds = true
         manager.config.oneClickStart = true
         var cues: [SessionSoundCue] = []
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, readLid: { nil }, playSessionSound: { cues.append($0) })
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, readLid: { nil }, playSessionSound: { cues.append($0) }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         controller.iconTapped(modifiers: [])
         await settle { controller.model.phase != .starting }
         XCTAssertFalse(manager.isActive)
@@ -292,7 +292,10 @@ final class UIFeedbackTests: XCTestCase {
                     self?.lidReads += 1
                     return self?.lid
                 },
-                playSessionSound: { [weak self] in self?.cues.append($0) }
+                playSessionSound: { [weak self] in self?.cues.append($0) },
+                makeStatusItem: TestStatusItem.make,
+                configureStatusItem: TestStatusItem.configure,
+                defaults: TestStatusItem.defaults
             )
         }
     }

@@ -161,7 +161,7 @@ final class MenuBarCountdownOptionTests: XCTestCase {
         defer { h.home.destroy() }
         let manager = h.makeManager()
         let clock = h.clock
-        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now })
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults)
         func measuredWidth() -> CGFloat {
             let root = StatusRootView(
                 model: controller.model,
