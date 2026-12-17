@@ -106,6 +106,47 @@ final class ConfigTests: XCTestCase {
         }
     }
 
+    /// Every field Settings or a hand edit can change must survive a save
+    /// and load. Non-default values keep this from passing on defaults
+    /// alone, and the nested notice is checked as part of `Config`.
+    func testEveryFieldSurvivesACodableRoundTrip() throws {
+        var config = Config()
+        config.menuBarMode = .minimal
+        config.oneClickStart = true
+        config.presets = [15, 75.5, 12345]
+        config.defaultPreset = 75.5
+        config.defaultFocusField = .minutes
+        config.countdownStyle = .endTime
+        config.maxDuration = 123_456
+        config.keepScreenAwake = true
+        config.freezeList = ["com.example.freeze"]
+        config.freezeAllApps = true
+        config.dockerRule = true
+        config.muteOnLidClose = false
+        config.darkenDisplayOnLidClose = false
+        config.lockScreenOnLidClose = true
+        config.lowPowerOnLidClose = false
+        config.agentList = ["com.example.agent"]
+        config.disableAppNapForAgents = true
+        config.lowPowerFloor = 77
+        config.endFloor = 33
+        config.thermalRules = false
+        config.thermalHoldUntilNominal = false
+        config.hotspotSSID = "Studio 5G"
+        config.nudgeThreshold = 321
+        config.tmuxTargets = ["agents:0.0", "work:1.2"]
+        config.tmuxNudgePressesEnter = true
+        config.showMenuBarCountdown = false
+        config.sessionSounds = true
+        config.launchAtLogin = true
+        config.launchAtLoginInstall = "hash|/Applications/Insomnia.app|12345"
+        config.lidCloseDefaultsApplied = true
+        config.lidCloseDefaultsNotice = LidCloseDefaultsChange(turnedOffFreezeAll: true, turnedOnMute: false)
+
+        let data = try Store.makeEncoder().encode(config)
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), config)
+    }
+
     // MARK: App rules
 
     /// Edit Apps shows one row per app: a rule puts the app on exactly one

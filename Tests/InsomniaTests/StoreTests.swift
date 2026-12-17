@@ -39,6 +39,41 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try store.loadState(), st)
     }
 
+    /// Every journal field, including the flat identity, audio and App Nap
+    /// entries, must survive a save and load. All values are non-default so
+    /// the test cannot pass by leaving a field out and taking its default.
+    func testEveryStateFieldSurvivesACodableRoundTrip() throws {
+        var st = RuntimeState()
+        st.sleepDisabledByUs = true
+        st.lowPowerSetByUs = true
+        st.frozenProcesses = [
+            FrozenProcess(pid: 12, identity: ProcessIdentity(startedAt: 1_700_000_000, startedAtMicros: 123_456, bootSession: "boot-A")),
+            FrozenProcess(pid: 34, identity: nil),
+        ]
+        st.dockerFrozen = true
+        st.savedAudioOutputs = [
+            SavedAudioOutput(deviceUID: "usb-headset", name: "USB Headset", volume: 0.25, muted: false, saveID: "save-1"),
+            SavedAudioOutput(deviceUID: "LG-HDMI", name: nil, volume: nil, muted: true, saveID: nil),
+        ]
+        st.savedOutputVolume = 0.6
+        st.savedMuted = true
+        st.savedDisplayBrightness = 0.75
+        st.savedKeyboardBrightness = 0.25
+        st.displayRestoredUnderLowPower = 0.5
+        st.displayRestoreRefused = true
+        st.keyboardRestoreRefused = true
+        st.keptDisplayUnderLowPower = 0.8
+        st.keptDisplayUnderLowPowerBoot = "boot-B"
+        st.keptDisplayReadLit = 0.9
+        st.appNapOverrides = [
+            AppNapOverride(bundleId: "com.example.agent", previous: true),
+            AppNapOverride(bundleId: "com.example.other", previous: nil),
+        ]
+
+        let data = try Store.makeEncoder().encode(st)
+        XCTAssertEqual(try Store.makeDecoder().decode(RuntimeState.self, from: data), st)
+    }
+
     /// backstop.sh reads the display and keyboard entries by these flat keys
     /// and must see plain numbers; absent means nothing saved.
     func testStateWritesSavedBrightnessAsFlatNumbersForTheBackstop() throws {
