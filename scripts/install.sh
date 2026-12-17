@@ -14,8 +14,7 @@
 #                                             (scripts/build-app.sh, ad-hoc
 #                                             signed); only from a checkout's
 #                                             scripts/ folder (in_checkout)
-#   ./install.sh --app /path/to/Insomnia.app  installs a prebuilt bundle, such
-#                                             as the one in a release zip
+#   ./install.sh --app /path/to/Insomnia.app  installs a prebuilt bundle
 #                                             (arm64 only, so this stops on a
 #                                             Mac without Apple Silicon), after
 #                                             checking its signature, bundle
@@ -23,15 +22,15 @@
 #                                             show the bundle is intact, not
 #                                             who made it, so it is refused
 #                                             unless --allow-unverified-origin
-#                                             is given as well: releases are
-#                                             ad-hoc signed and not notarized,
-#                                             and the checksum and attestation
-#                                             the user checks are what tie a
-#                                             zip to this repository. Nothing
-#                                             of this checkout is needed then;
-#                                             the zip carries this script.
+#                                             is given as well: that flag is
+#                                             the user's statement that they
+#                                             checked the bundle's origin.
+#                                             This repository publishes no
+#                                             release archives, checksums or
+#                                             attestations; the source build
+#                                             above is the supported path.
 # Either way the bundle is checked before the password prompt, so a bad build
-# or download changes nothing.
+# or bundle changes nothing.
 set -euo pipefail
 
 # Installation always uses the standard per-user layout. A relocated
@@ -401,7 +400,7 @@ if [[ -n "$PREBUILT" ]]; then
   # nested code should a later build add any.
   if ! "$CODESIGN" --verify --strict --deep "$CHECKED_APP"; then
     echo "$PREBUILT fails 'codesign --verify --strict --deep': the download is damaged or was modified. Nothing was changed." >&2
-    echo "Check the zip against SHA256SUMS and 'gh attestation verify' (README, Install) and download it again." >&2
+    echo "Get another copy and check its origin yourself; this repository publishes no release archives, checksums or attestations." >&2
     exit 1
   fi
   PREBUILT_ID="$("$PLUTIL" -extract CFBundleIdentifier raw -o - "$INFO_PLIST" 2>/dev/null || true)"
@@ -428,15 +427,15 @@ if [[ -n "$PREBUILT" ]]; then
   if (( ALLOW_UNVERIFIED_ORIGIN )); then
     echo "WARNING: the origin of Insomnia $PREBUILT_VERSION is not verified. Its signature shows the bundle is intact, not who made it."
     echo "--allow-unverified-origin: installing it anyway. Its backstop.sh will run as you at login and every 60 s."
-    echo "Continue only if you checked the zip yourself with SHA256SUMS and 'gh attestation verify' (README, Install)."
+    echo "Continue only if you checked where this bundle came from yourself; this repository publishes no release archives, checksums or attestations."
     echo "Releases are not notarized, so macOS blocks the first launch of a downloaded one until you allow it in System Settings > Privacy & Security."
   else
     cat >&2 <<REFUSE
 The origin of Insomnia $PREBUILT_VERSION at $PREBUILT is not verified. Its signature shows the bundle is
 intact, not who made it: anyone can sign a bundle with this identifier, and this install.sh cannot tell
 where it came from. Installing it would run its backstop.sh as you at login and every 60 s. Nothing was changed.
-Verify the zip yourself first ('shasum -a 256 -c SHA256SUMS' and 'gh attestation verify' with --signer-workflow,
-see the README), then rerun with the flag that says so:
+Check where the bundle came from yourself first, then rerun with the flag that
+states you did (this repository publishes no release archives, checksums or attestations):
   $(command_line "$0" --allow-unverified-origin --app "$PREBUILT")
 REFUSE
     exit 1
@@ -763,9 +762,10 @@ $pins_unknown_note"
 so they still match each other; the new build was discarded."
   fi
   # How to run the recovery again. A checkout has backstop.sh under scripts/.
-  # A zip has it only inside the bundle at $PREBUILT, and the checked private
-  # copy is deleted when this script exits; the original may have changed
-  # since the check, so the step is this script again, which checks a new copy.
+  # A prebuilt bundle has it only inside the bundle at $PREBUILT, and the
+  # checked private copy is deleted when this script exits; the original may
+  # have changed since the check, so the step is this script again, which
+  # checks a new copy.
   if [[ -n "$PREBUILT" ]]; then
     manual_step="Or rerun this script. It checks a new private
 copy of the bundle and runs that copy's recovery before it replaces the app
