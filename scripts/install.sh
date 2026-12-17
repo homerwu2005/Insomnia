@@ -18,7 +18,9 @@
 #                                             (arm64 only, so this stops on a
 #                                             Mac without Apple Silicon), after
 #                                             checking its signature, bundle
-#                                             identifier and version. Those
+#                                             identifier, version, sealed
+#                                             script and native backstop
+#                                             interface. Those
 #                                             show the bundle is intact, not
 #                                             who made it, so it is refused
 #                                             unless --allow-unverified-origin
@@ -79,6 +81,7 @@ TOTAL_RECOVERY_TIMEOUT_SECONDS=120
 
 # What a prebuilt bundle (--app) must be.
 BUNDLE_ID=com.kgarg.insomnia
+RESUME_FROZEN_VERSION=1
 
 # The folder this script is in. build-app.sh and backstop.sh are taken from
 # there, and only when it is the scripts/ folder of a source checkout, with
@@ -450,8 +453,18 @@ if [[ -n "$PREBUILT" ]]; then
     echo "$PREBUILT has no usable CFBundleShortVersionString ('${PREBUILT_VERSION:-<none>}'). Nothing was changed." >&2
     exit 1
   fi
-  if [[ ! -f "$CHECKED_APP/Contents/Resources/backstop.sh" ]]; then
-    echo "$PREBUILT has no Contents/Resources/backstop.sh; the recovery agent needs the sealed copy. Nothing was changed." >&2
+  if [[ ! -f "$CHECKED_APP/Contents/Resources/backstop.sh" || -L "$CHECKED_APP/Contents/Resources/backstop.sh" ]]; then
+    echo "$PREBUILT has no sealed Contents/Resources/backstop.sh (missing or a symlink); the recovery agent needs the sealed copy. Nothing was changed." >&2
+    exit 1
+  fi
+  PREBUILT_BACKSTOP="$("$PLUTIL" -extract InsomniaBackstopCommand raw -o - "$INFO_PLIST" 2>/dev/null || true)"
+  if [[ "$PREBUILT_BACKSTOP" != --backstop ]]; then
+    echo "$PREBUILT does not declare InsomniaBackstopCommand --backstop; the recovery agent needs the native backstop mode. Nothing was changed." >&2
+    exit 1
+  fi
+  PREBUILT_RESUME_VERSION="$("$PLUTIL" -extract InsomniaResumeFrozenVersion raw -o - "$INFO_PLIST" 2>/dev/null || true)"
+  if [[ "$PREBUILT_RESUME_VERSION" != "$RESUME_FROZEN_VERSION" ]]; then
+    echo "$PREBUILT does not declare InsomniaResumeFrozenVersion $RESUME_FROZEN_VERSION; its backstop cannot verify frozen process identities. Nothing was changed." >&2
     exit 1
   fi
   # Origin. The checks above show the bundle is intact, not where it came

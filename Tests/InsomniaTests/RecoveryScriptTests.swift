@@ -1744,7 +1744,7 @@ final class RecoveryScriptTests: XCTestCase {
         let info = scripts.deletingLastPathComponent().appendingPathComponent("Resources/Info.plist")
         let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any])
         XCTAssertEqual(plist["InsomniaResumeFrozenVersion"] as? Int, ResumeFrozenCommand.version)
-        for name in ["backstop.sh", "uninstall.sh"] {
+        for name in ["backstop.sh", "uninstall.sh", "install.sh"] {
             let text = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
             let lines = text.split(separator: "\n").filter { $0.hasPrefix("RESUME_FROZEN_VERSION=") }
             XCTAssertEqual(lines, ["RESUME_FROZEN_VERSION=\(ResumeFrozenCommand.version)"], name)
@@ -4636,7 +4636,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stdout.contains("Uninstall:"), r.stdout)
     }
 
-    func testInstallKeepsTheShellLauncherForABundleWithoutTheBackstopMode() throws {
+    func testInstallRefusesABundleWithoutTheBackstopMode() throws {
         try fx.prepareInstall()
         let prebuilt = try fx.writePrebuiltApp()
         let info = prebuilt.appendingPathComponent("Contents/Info.plist")
@@ -4647,10 +4647,10 @@ final class RecoveryScriptTests: XCTestCase {
 
         let result = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
 
-        XCTAssertEqual(result.status, 0, result.stderr + result.stdout)
-        let plist = try fx.plistOnDisk()
-        XCTAssertEqual(plist["ProgramArguments"] as? [String], ["/bin/sh", "-c", LaunchdBackstop.agentProgram, "sh", fx.requirement, fx.app.path])
-        XCTAssertNil(plist["AssociatedBundleIdentifiers"], "a system shell cannot be attributed to our signer")
+        XCTAssertEqual(result.status, 1, result.stderr + result.stdout)
+        XCTAssertTrue(result.stderr.contains("does not declare InsomniaBackstopCommand --backstop"), result.stderr)
+        XCTAssertTrue(result.stderr.contains("Nothing was changed"), result.stderr)
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo") }, "no shell launcher is installed: \(fx.calls())")
     }
 
     func testInstallKeepsTheExternalVerifierUnlessSIPIsKnownEnabled() throws {
@@ -4982,7 +4982,24 @@ final class RecoveryScriptTests: XCTestCase {
         let cases: [(String, String, (ScriptFixture) throws -> URL)] = [
             ("identifier", "has bundle identifier 'com.example.other', not com.kgarg.insomnia", { try $0.writePrebuiltApp(bundleID: "com.example.other") }),
             ("version", "has no usable CFBundleShortVersionString ('dev')", { try $0.writePrebuiltApp(version: "dev") }),
-            ("backstop", "has no Contents/Resources/backstop.sh", { try $0.writePrebuiltApp(withBackstop: false) }),
+            ("backstop", "has no sealed Contents/Resources/backstop.sh", { try $0.writePrebuiltApp(withBackstop: false) }),
+            ("backstop symlink", "has no sealed Contents/Resources/backstop.sh", { f in
+                let app = try f.writePrebuiltApp()
+                let script = app.appendingPathComponent("Contents/Resources/backstop.sh")
+                let outside = f.root.appendingPathComponent("outside-backstop.sh")
+                try "not sealed".write(to: outside, atomically: true, encoding: .utf8)
+                try FileManager.default.removeItem(at: script)
+                try FileManager.default.createSymbolicLink(at: script, withDestinationURL: outside)
+                return app
+            }),
+            ("resume version", "does not declare InsomniaResumeFrozenVersion 1", { f in
+                let app = try f.writePrebuiltApp()
+                let info = app.appendingPathComponent("Contents/Info.plist")
+                let text = try String(contentsOf: info, encoding: .utf8)
+                try text.replacingOccurrences(of: "<key>InsomniaResumeFrozenVersion</key><integer>1</integer>", with: "")
+                    .write(to: info, atomically: true, encoding: .utf8)
+                return app
+            }),
         ]
         for (name, reason, make) in cases {
             let bundle = try make(fx)
@@ -7158,6 +7175,7 @@ private final class ScriptFixture {
         <key>CFBundlePackageType</key><string>APPL</string>
         <key>CFBundleShortVersionString</key><string>\(version)</string>
         <key>InsomniaBackstopCommand</key><string>--backstop</string>
+        <key>InsomniaResumeFrozenVersion</key><integer>\(ResumeFrozenCommand.version)</integer>
         </dict></plist>
         """.write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
         if machO {
