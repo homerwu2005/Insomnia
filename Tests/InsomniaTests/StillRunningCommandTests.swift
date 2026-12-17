@@ -788,6 +788,34 @@ final class StillRunningCommandTests: XCTestCase {
         XCTAssertFalse(m.lidEventDeferred)
     }
 
+    /// An external holder of the recovery lock also defers a lid event. The
+    /// settle retry waits for that holder, then replays for the lid's latest
+    /// state; nothing is journaled or signaled while the lock is busy.
+    func testLidEventRefusedByABusyLockIsDeferredAndReplayed() async throws {
+        let m = h.makeManager(retryDelay: 0.2)
+        let actions = makeLidActions(m)
+        await m.start(duration: 3600)
+        let replays = Locked<[Bool]>([])
+        m.resyncAfterCommand = { replay in
+            replays.value.append(replay)
+            if replay { Task { @MainActor in await actions.onClose() } }
+        }
+        let other = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+
+        await actions.onClose()
+
+        XCTAssertTrue(m.lidEventDeferred)
+        XCTAssertEqual(h.audio.mutes, 0, "muted without the lock")
+        XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs, [])
+
+        other.release()
+        await waitUntil("refused lid close never replayed") { self.h.audio.mutes == 1 }
+        XCTAssertEqual(replays.value, [true])
+        XCTAssertFalse(m.lidEventDeferred)
+        XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs.first?.volume, 0.6)
+        XCTAssertFalse(try lockIsHeld())
+    }
+
     /// A reconnect refused while the command runs is not something the
     /// command's exit replays, and CoreAudio sends no second event: the
     /// in-process audio retry gives the headset its volume back once the

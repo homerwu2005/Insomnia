@@ -611,9 +611,10 @@ final class SessionManager {
     /// That line while it is up, or nil. It says why a clear is owed, not
     /// why a start was refused, so the popover doesn't copy it as one.
     var unclearedEntryLine: String? { uncleared?.message }
-    /// A lid close or open refused while `unfinishedCommand` ran. Replayed
-    /// for the lid's latest state once it has exited; cleared then, or by
-    /// a session end, which undoes every lid action in the journal.
+    /// A lid close or open refused while `unfinishedCommand` ran or while
+    /// another holder kept the recovery lock busy. Replayed for the lid's
+    /// latest state once the holder is gone; cleared then, or by a session
+    /// end, which undoes every lid action in the journal.
     @ObservationIgnored private(set) var lidEventDeferred = false
     /// The settle pass waiting to run again after a busy lock.
     @ObservationIgnored private var settleRetry: Task<Void, Never>?
@@ -945,6 +946,14 @@ final class SessionManager {
             } catch {
                 let line = "\(what) skipped, nothing changed: \(error.localizedDescription)\(self.recordedLockHolder(error))"
                 self.fail(line)
+                // Another process holds the lock. The next settle pass can
+                // replay a lid event for the lid's latest state; without
+                // this flag the event would be dropped instead. An end is
+                // already retried by end() when it sees .locked.
+                if case .lidEvent? = deferred {
+                    self.lidEventDeferred = true
+                    self.scheduleSettleRetry()
+                }
                 return .failure(.lockBusy(line))
             }
             var lockHandedOver = false
