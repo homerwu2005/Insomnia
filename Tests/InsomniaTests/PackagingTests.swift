@@ -152,8 +152,12 @@ final class PackagingTests: XCTestCase {
 
         var log: String { self == .native ? "Logs/insomnia.log" : "Library/Logs/Insomnia/insomnia.log" }
         var refusal: String { self == .native ? "[error] insomnia: backstop agent: " : "[error] backstop agent: " }
-        var editedScriptReason: String { self == .native ? securityMessage(errSecCSBadResource) : "sealed resource" }
-        var wrongBuildReason: String { self == .native ? securityMessage(errSecCSReqFailed) : "failed to satisfy specified code requirement" }
+        // Both launchers print from a child process: the app's Log and
+        // codesign answer in English whatever language the test runner
+        // uses. Compare with their literal wording, not securityMessage's
+        // localized text (see TestSupport.swift).
+        var editedScriptReason: String { self == .native ? "a sealed resource is missing or invalid" : "sealed resource" }
+        var wrongBuildReason: String { self == .native ? "code failed to satisfy specified code requirement(s)" : "failed to satisfy specified code requirement" }
     }
 
     /// Runs the agent's command line exactly as launchd would, with HOME in
