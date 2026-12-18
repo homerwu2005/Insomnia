@@ -2,9 +2,9 @@
 # Proves on the built binaries, not on the compilation condition, that the
 # scripts/simulate-lid.sh watcher is compiled out of a plain release build
 # and in only with -DINSOMNIA_LID_SIMULATION (what build-app.sh adds
-# for INSOMNIA_LID_SIMULATION=1). CI runs this after its release build step,
-# with the same flags, so the plain build here is that binary rather than
-# a rebuild; it can be run locally the same way. It builds into .build
+# for INSOMNIA_LID_SIMULATION=1). Run it after a local release build with
+# the same flags, so the plain build here is that binary rather than a
+# rebuild. It builds into .build
 # only and installs nothing. The opt-in build uses its own scratch path so
 # the plain release binary is left as built.
 set -euo pipefail
@@ -22,7 +22,7 @@ SIM_SCRATCH=.build/lid-simulation
 # its log lines and the build marker shown in the status menu and Settings.
 SYMBOL='13LidSimulationC'
 TEXTS=("lid SIMULATED" "Lid simulation build:")
-# The flags of CI's "Build release" step; a warning in either build fails.
+# The flags of a plain release build (as in build-app.sh); a warning in either build fails.
 RELEASE_FLAGS=(-c release -Xswiftc -warnings-as-errors)
 
 "$SWIFT" build "${RELEASE_FLAGS[@]}"

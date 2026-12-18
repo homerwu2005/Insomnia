@@ -21,8 +21,8 @@ otherwise.
 <!--
 Needed unless the pull request only changes docs/, Tests/, .github/,
 .greptile/, README.md, CONTRIBUTING.md, SECURITY.md, LICENSE or .gitignore.
-After your last push, post a report for that exact commit as a comment:
-the real-Mac checks listed in CONTRIBUTING.md that the change can affect,
-with raw output. That section lists what to include. A later push, by you
-or a maintainer, needs a new report.
+Post a report with raw output for the revision you want reviewed: the
+real-Mac checks in CONTRIBUTING.md ('A useful real-Mac report contains:')
+that the change can affect. If you change the code afterwards, add a report
+for the new revision.
 -->

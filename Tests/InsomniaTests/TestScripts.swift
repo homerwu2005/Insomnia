@@ -5,7 +5,7 @@ import Foundation
 /// backstops and app binaries, wrappers. A broken fake makes a test fail, or
 /// pass, for the wrong reason (a fake gh that used `$10`, which bash reads
 /// as `${1}0`, faked 16 failures on #51), so every one goes through here
-/// and CI runs ShellCheck over them.
+/// and ShellCheck is run over them locally.
 ///
 /// When INSOMNIA_TEST_SCRIPT_DUMP names a folder, each script is also copied
 /// there, once per distinct text. UUIDs (the per-test temp folders) are

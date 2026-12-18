@@ -57,7 +57,7 @@
       "id": "scripts-run-under-bash-3-2",
       "severity": "high",
       "scope": ["scripts/**/*.sh"],
-      "rule": "The scripts run under macOS /bin/bash 3.2 (the LaunchAgent runs backstop.sh with it; install.sh and uninstall.sh run under it) and must parse with /bin/bash -n there. Do not use bash 4 or 5 features: mapfile or readarray, declare -A, ${var,,}, ${var^^}, ${var@Q}, negative array subscripts, wait -n, coproc, or |&. ShellCheck in CI runs on Linux and does not catch these."
+      "rule": "The scripts run under macOS /bin/bash 3.2 (the LaunchAgent runs backstop.sh with it; install.sh and uninstall.sh run under it) and must parse with /bin/bash -n there. Do not use bash 4 or 5 features: mapfile or readarray, declare -A, ${var,,}, ${var^^}, ${var@Q}, negative array subscripts, wait -n, coproc, or |&. ShellCheck runs locally over the scripts and does not catch these."
     },
     {
       "id": "scripts-call-tools-through-fixed-path-variables",
@@ -92,8 +92,8 @@
     {
       "id": "real-mac-checks-need-hardware-evidence",
       "severity": "high",
-      "scope": ["docs/release-validation.md", "docs/releasing.md"],
-      "rule": "New behavior that needs a check on a real Mac adds an item to the 'Real-Mac checks before a release' list in docs/releasing.md. A release's results in docs/release-validation.md name the tested commit, the Mac, the macOS version, the date and the result of each check. Passing tests, a source review or a green CI run are never recorded as a real-Mac result."
+      "scope": ["CONTRIBUTING.md"],
+      "rule": "New behavior that needs a real-Mac check follows the real-Mac section of CONTRIBUTING.md. A result recorded for a change names the exact revision, the Mac, the macOS version, the date and the outcome of each check. Passing tests, a source review or an automated lint are never recorded as a real-Mac result."
     },
     {
       "id": "writing-style",

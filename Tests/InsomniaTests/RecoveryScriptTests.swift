@@ -2272,7 +2272,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// from bash's SECONDS clock, so the call is still stopped within three
     /// seconds of its 5 s limit: SIGTERM once the limit has passed, SIGKILL
     /// one to two seconds later. Limits counted in polls (100 a second) took
-    /// minutes here, and up to 36 s on a loaded CI runner.
+    /// minutes here, and up to 36 s on a loaded test host.
     func testUninstallStopsAHungCallOnTimeWhenEveryPollIsSlow() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
