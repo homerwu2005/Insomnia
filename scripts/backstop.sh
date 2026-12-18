@@ -191,6 +191,10 @@ MV=/bin/mv
 CP=/bin/cp
 MKTEMP=/usr/bin/mktemp
 WC=/usr/bin/wc
+CAT=/bin/cat
+GREP=/usr/bin/grep
+HEAD=/usr/bin/head
+TR=/usr/bin/tr
 # A journal is small by design. Refuse an oversized file or an array with too
 # many entries before any per-entry fork, so a local file cannot keep the
 # recovery lock for an unbounded amount of work.
@@ -746,7 +750,7 @@ record_text_problems() { # file
 # the same as an absent optional (Swift decodeIfPresent).
 journal_shape_problems() { # file
   local f="$1" key t i n
-  if [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | head -c 1)" != "{" ]]; then
+  if [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]]; then
     echo "state.json is not a JSON object"
     return 0
   fi
@@ -904,8 +908,8 @@ session_shape_problems() { # file
   local f="$1" key t i
   # plutil also reads XML and binary property lists, which the app's
   # JSONDecoder refuses, so the file itself must start with "{" too.
-  if [[ "$(LC_ALL=C tr -d ' \t\r\n' < "$f" 2>/dev/null | head -c 1)" != "{" ]] \
-     || [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | head -c 1)" != "{" ]]; then
+  if [[ "$(LC_ALL=C "$TR" -d ' \t\r\n' < "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]] \
+     || [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]]; then
     echo "session.json is not a JSON object"
     return 0
   fi
@@ -946,7 +950,7 @@ if [[ -e "$SESSION" ]]; then
   if [[ ! -f "$SESSION" ]]; then
     session_state=unreadable
     unreadable_why="it is not a regular file, so it is not opened"
-  elif ! cat "$SESSION" >/dev/null 2>&1; then
+  elif ! "$CAT" "$SESSION" >/dev/null 2>&1; then
     session_state=unreadable
     unreadable_why="permissions or I/O"
   else
@@ -1164,7 +1168,7 @@ prepare_low_power_off() {
     "$PLUTIL" -replace keptDisplayUnderLowPowerBoot -string "$boot" "$tmp" >/dev/null 2>&1 || ok=0
   fi
   if (( ok == 1 )); then
-    [[ "$("$PLUTIL" -convert json -o - "$tmp" 2>/dev/null | head -c 1)" == "{" ]] || ok=0
+    [[ "$("$PLUTIL" -convert json -o - "$tmp" 2>/dev/null | "$HEAD" -c 1)" == "{" ]] || ok=0
     [[ "$(head -c 1 "$tmp")" == "{" ]] || ok=0
   fi
   if (( ok == 1 )); then
@@ -1281,7 +1285,7 @@ resume_via_app() {
   else
     answer="$app_answer_dir/out"
     size="$("$STAT" -f %z "$answer" 2>/dev/null || echo 0)"
-    excerpt="$(head -c 200 "$answer" | tr -c '[:print:]' ' ')"
+    excerpt="$("$HEAD" -c 200 "$answer" | "$TR" -c '[:print:]' ' ')"
     # A valid line is at most 24 bytes ("<10-digit pid> unverifiable\n").
     if (( size > n * 32 )); then
       valid=0
@@ -1483,7 +1487,7 @@ if (( app_nap_count > 0 )); then
           log error "defaults delete $bundle NSAppSleepDisabled failed and the key is still set; keeping journal entry for retry"
           failures+=("App Nap is still off for $bundle: defaults delete failed")
           keep_app_nap_entry "$i"
-        elif grep -qE "does not exist|Could not find key 'NSAppSleepDisabled' in domain '|Domain '[^']*' not found\." "$probe" 2>/dev/null; then
+        elif "$GREP" -qE "does not exist|Could not find key 'NSAppSleepDisabled' in domain '|Domain '[^']*' not found\." "$probe" 2>/dev/null; then
           log info "defaults delete $bundle NSAppSleepDisabled: the key is already absent"
           changed=1
         else
@@ -1537,7 +1541,7 @@ if (( changed == 1 )); then
   fi
   if (( publish_ok == 1 )); then
     # plutil keeps JSON files as JSON; make sure the result is still one.
-    [[ "$("$PLUTIL" -convert json -o - "$tmp" 2>/dev/null | head -c 1)" == "{" ]] || publish_ok=0
+    [[ "$("$PLUTIL" -convert json -o - "$tmp" 2>/dev/null | "$HEAD" -c 1)" == "{" ]] || publish_ok=0
     [[ "$(head -c 1 "$tmp")" == "{" ]] || publish_ok=0
   fi
   if (( publish_ok == 1 )); then

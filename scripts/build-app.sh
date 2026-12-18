@@ -22,8 +22,12 @@ RM=/bin/rm
 MKDIR=/bin/mkdir
 CP=/bin/cp
 CHMOD=/bin/chmod
+DIRNAME=/usr/bin/dirname
+CAT=/bin/cat
+GREP=/usr/bin/grep
+SED=/usr/bin/sed
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() { echo "usage: $0 --output DIR" >&2; }
 OUTPUT=""
@@ -45,7 +49,7 @@ step() { printf '\n==> %s\n' "$*"; }
 # The Swift that wrote a .swiftinterface, from its first header line.
 interface_compiler() {
   local line
-  line="$(grep -m 1 '^// swift-compiler-version: ' "$1" 2>/dev/null)" || return 0
+  line="$("$GREP" -m 1 '^// swift-compiler-version: ' "$1" 2>/dev/null)" || return 0
   printf '%s\n' "${line#// swift-compiler-version: }"
 }
 
@@ -58,7 +62,7 @@ interface_compiler() {
 # after a failed build, in the toolchain this script's swift reports.
 stale_package_interfaces() {
   local resources f
-  resources="$("$SWIFT" -print-target-info 2>/dev/null | sed -n 's|^ *"runtimeResourcePath": "\(.*\)",*$|\1|p')" || return 0
+  resources="$("$SWIFT" -print-target-info 2>/dev/null | "$SED" -n 's|^ *"runtimeResourcePath": "\(.*\)",*$|\1|p')" || return 0
   [[ -n "$resources" ]] || return 0
   for f in "$resources"/pm/*/*.swiftmodule/*.private.swiftinterface; do
     [[ -f "$f" && -f "${f%.private.swiftinterface}.swiftinterface" ]] || continue
@@ -94,7 +98,7 @@ if (( build_rc != 0 )); then
       listed+="  $f"$'\n'"    written by $(interface_compiler "$f")"$'\n'
       remove+=" $(printf '%q' "$f")"
     done <<< "$stale"
-    cat >&2 <<STALE
+    "$CAT" >&2 <<STALE
 
 The build failed. The Swift toolchain it used also holds package interfaces
 written by an older Swift than the ones beside them:
@@ -132,5 +136,5 @@ step "Assembling $APP"
 step "Signing ad-hoc (this build is identified only by its cdhash)"
 "$CODESIGN" --force --sign - "$APP"
 "$CODESIGN" --verify --strict "$APP"
-"$CODESIGN" -dvv "$APP" 2>&1 | grep -E '^(Identifier|Signature|Authority|TeamIdentifier|CDHash)=' || true
+"$CODESIGN" -dvv "$APP" 2>&1 | "$GREP" -E '^(Identifier|Signature|Authority|TeamIdentifier|CDHash)=' || true
 echo "$APP"

@@ -31,9 +31,10 @@ APP_SUPPORT="${INSOMNIA_HOME:-$HOME/Library/Application Support/Insomnia}"
 TRIGGER="$APP_SUPPORT/simulate-lid"
 MKTEMP=/usr/bin/mktemp
 MV=/bin/mv
+CAT=/bin/cat
 
 usage() {
-  cat >&2 <<USAGE
+  "$CAT" >&2 <<USAGE
 usage: $(basename "$0") closed|open
 
 Writes the lid event to "$TRIGGER" for a running Insomnia

@@ -62,7 +62,7 @@ done
 # /tmp beforehand. Never the folder above either: a zip unpacked at
 # /tmp/Insomnia-<version> would make that /tmp, where any account can create
 # scripts/backstop.sh.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
 in_checkout() { [[ "${SCRIPT_DIR##*/}" == scripts && -f "${SCRIPT_DIR%/*}/Package.swift" ]]; }
 
 # Fixed tool paths: never taken from PATH or the environment. Tests patch
@@ -83,6 +83,12 @@ RM=/bin/rm
 RMDIR=/bin/rmdir
 MKTEMP=/usr/bin/mktemp
 SECURITY=/usr/bin/security
+DIRNAME=/usr/bin/dirname
+CAT=/bin/cat
+BASENAME=/usr/bin/basename
+HEAD=/usr/bin/head
+TR=/usr/bin/tr
+AWK=/usr/bin/awk
 LOCK_TIMEOUT_SECONDS=10
 # How long to wait for the app to exit after asking it to quit.
 QUIT_WAIT_SECONDS=10
@@ -276,7 +282,7 @@ bounded_recovery() { # command args...
 
 # Fail closed on paths that are not the exact things install.sh created.
 case "$APP_SUPPORT" in /*) ;; *) echo "refusing: app support path is not absolute: $APP_SUPPORT" >&2; exit 1 ;; esac
-[[ "$(basename "$APP")" == "Insomnia.app" ]] || { echo "refusing: $APP is not an Insomnia.app bundle path" >&2; exit 1; }
+[[ "$("$BASENAME" "$APP")" == "Insomnia.app" ]] || { echo "refusing: $APP is not an Insomnia.app bundle path" >&2; exit 1; }
 
 extract() { # file keypath (raw scalar; non-zero if missing)
   "$PLUTIL" -extract "$2" raw -o - "$1" 2>/dev/null
@@ -449,7 +455,7 @@ record_text_problems() { # file
 # the types RuntimeState.swift writes; null counts as absent.
 journal_shape_problems() { # file
   local f="$1" key t i n
-  if [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | head -c 1)" != "{" ]]; then
+  if [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]]; then
     echo "state.json is not a JSON object"
     return 0
   fi
@@ -600,8 +606,8 @@ session_shape_problems() { # file
   local f="$1" key t i
   # plutil also reads XML and binary property lists, which the app's
   # JSONDecoder refuses, so the file itself must start with "{" too.
-  if [[ "$(LC_ALL=C tr -d ' \t\r\n' < "$f" 2>/dev/null | head -c 1)" != "{" ]] \
-     || [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | head -c 1)" != "{" ]]; then
+  if [[ "$(LC_ALL=C "$TR" -d ' \t\r\n' < "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]] \
+     || [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]]; then
     echo "session.json is not a JSON object"
     return 0
   fi
@@ -640,7 +646,7 @@ journal_problems() {
     # blocks, and this check runs while the recovery lock is held.
     if [[ ! -f "$SESSION" ]]; then
       echo "session.json is still present and cannot be read: it is not a regular file, so it was not opened"
-    elif ! cat "$SESSION" >/dev/null 2>&1; then
+    elif ! "$CAT" "$SESSION" >/dev/null 2>&1; then
       echo "session.json is still present and cannot be read (permissions or I/O)"
     elif shape="$(session_shape_problems "$SESSION")" && [[ -n "$shape" ]]; then
       echo "session.json is still present and is not a session: ${shape%%$'\n'*}"
@@ -742,14 +748,14 @@ list_unrecorded_app_nap() {
     [[ "$value" == 1 ]] || continue
     if (( found == 0 )); then
       found=1
-      cat <<MSG
+      "$CAT" <<MSG
 NSAppSleepDisabled is YES for these agent apps and Insomnia has no record of
 what it was before (an older build set it without recording). They are left
 as they are. To turn App Nap back on for one, run:
 MSG
     fi
     printf '  defaults delete %q NSAppSleepDisabled\n' "$id"
-  done < <(printf '%s' "$ids" | awk '!seen[$0]++')
+  done < <(printf '%s' "$ids" | "$AWK" '!seen[$0]++')
   if (( found == 0 )); then
     echo "none of the $checked agent apps checked has NSAppSleepDisabled set"
   fi
@@ -810,14 +816,14 @@ remove_owned() { # path...
 
 abort_incomplete() { # backstop exit status, problem lines...
   local rc="$1"; shift
-  cat >&2 <<MSG
+  "$CAT" >&2 <<MSG
 
 Uninstall stopped BEFORE removing anything: Insomnia's changes are not fully
 undone (backstop exit status $rc). Still journaled in $STATE:
 MSG
   local p
   for p in "$@"; do printf '  - %s\n' "$p" >&2; done
-  cat >&2 <<MSG
+  "$CAT" >&2 <<MSG
 
 Nothing was removed on purpose: the LaunchAgent keeps retrying every minute,
 the sudoers rule keeps pmset undoable, and the journal keeps the evidence.

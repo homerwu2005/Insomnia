@@ -70,6 +70,12 @@ RM=/bin/rm
 RMDIR=/bin/rmdir
 MKTEMP=/usr/bin/mktemp
 MKDIR=/bin/mkdir
+DIRNAME=/usr/bin/dirname
+CAT=/bin/cat
+GREP=/usr/bin/grep
+SED=/usr/bin/sed
+HEAD=/usr/bin/head
+TR=/usr/bin/tr
 LOCK_TIMEOUT_SECONDS=10
 # The limit for one call to sudo, pgrep, launchctl or codesign made while this
 # run holds the recovery lock (and for the sudoers check before it); see
@@ -91,7 +97,7 @@ RESUME_FROZEN_VERSION=1
 # by another account that created the folder in /tmp beforehand. Never the
 # folder above either: a zip unpacked at /tmp/Insomnia-<version> would make
 # that /tmp, where any account can create scripts/build-app.sh.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
 in_checkout() { [[ "${SCRIPT_DIR##*/}" == scripts && -f "${SCRIPT_DIR%/*}/Package.swift" ]]; }
 APP_DIR="$HOME/Applications"
 APP="$APP_DIR/Insomnia.app"
@@ -480,7 +486,7 @@ if [[ -n "$PREBUILT" ]]; then
     echo "Continue only if you checked where this bundle came from yourself; this repository publishes no release archives, checksums or attestations."
     echo "Releases are not notarized, so macOS blocks the first launch of a downloaded one until you allow it in System Settings > Privacy & Security."
   else
-    cat >&2 <<REFUSE
+    "$CAT" >&2 <<REFUSE
 The origin of Insomnia $PREBUILT_VERSION at $PREBUILT is not verified. Its signature shows the bundle is
 intact, not who made it: anyone can sign a bundle with this identifier, and this install.sh cannot tell
 where it came from. Installing it would run its backstop.sh as you at login and every 60 s. Nothing was changed.
@@ -610,7 +616,7 @@ fi
 # copy; an edited script fails that check. No executable is left in a
 # writable directory.
 BACKSTOP="$NEW_APP/Contents/Resources/backstop.sh"
-echo "signed $("$CODESIGN" -dv "$NEW_APP" 2>&1 | grep -i identifier || true)"
+echo "signed $("$CODESIGN" -dv "$NEW_APP" 2>&1 | "$GREP" -i identifier || true)"
 # What the agent pins: the bundle's designated requirement, in the form
 # `codesign -d -r-` prints (an implicit one carries a leading "# "). For an
 # ad-hoc signature, which source builds and releases have, that is the cdhash
@@ -619,7 +625,7 @@ echo "signed $("$CODESIGN" -dv "$NEW_APP" 2>&1 | grep -i identifier || true)"
 # instead. It does not depend on the path, so it still holds
 # once the bundle is at $APP. The app reads the same text through the
 # Security framework (CodeRequirement.swift) to recognise this plist.
-REQUIREMENT="$("$CODESIGN" -d -r- "$NEW_APP" 2>&1 | sed -n 's/^#\{0,1\} *designated => //p' | head -n 1)"
+REQUIREMENT="$("$CODESIGN" -d -r- "$NEW_APP" 2>&1 | "$SED" -n 's/^#\{0,1\} *designated => //p' | "$HEAD" -n 1)"
 if [[ -z "$REQUIREMENT" ]]; then
   echo "could not read the designated requirement of the new bundle ('codesign -d -r-'); the LaunchAgent cannot pin it. $SUDOERS is installed; the app at $APP and the LaunchAgent were not touched." >&2
   exit 1
@@ -679,7 +685,7 @@ fi
 rule_rc=0
 pmset_rule_effective || rule_rc=$?
 if (( rule_rc == 124 )); then
-  cat >&2 <<FAIL
+  "$CAT" >&2 <<FAIL
 
 Install stopped: 'sudo -n -l', which checks the rule in $SUDOERS again now that
 this run holds the recovery lock, did not answer within ${CALL_TIMEOUT_SECONDS}s. The check
@@ -690,7 +696,7 @@ Rerun this script once sudo answers.
 FAIL
   exit 1
 elif (( rule_rc == 125 )); then
-  cat >&2 <<FAIL
+  "$CAT" >&2 <<FAIL
 
 Install stopped: 'sudo -n -l', which checks the rule in $SUDOERS again now that
 this run holds the recovery lock, did not answer within ${CALL_TIMEOUT_SECONDS}s. $(sudo_alive_note).
@@ -703,7 +709,7 @@ discarded. Rerun this script once it has ended.
 FAIL
   exit 1
 elif (( rule_rc != 0 )); then
-  cat >&2 <<FAIL
+  "$CAT" >&2 <<FAIL
 
 Install stopped: 'sudo -n pmset' was permitted when $SUDOERS was installed above,
 but is not now that this run holds the recovery lock. Something removed or changed
@@ -728,7 +734,7 @@ fi
 if [[ -d "$PREVIOUS_APP" && ! -e "$APP" ]]; then
   # Stopped between the two renames: nothing at $APP.
   if ! move_bundle "$PREVIOUS_APP" "$APP"; then
-    cat >&2 <<FAIL
+    "$CAT" >&2 <<FAIL
 
 Install stopped: nothing is at $APP, and putting back the previous app that an
 interrupted run set aside at $PREVIOUS_APP failed. It stays there; nothing else
@@ -826,7 +832,7 @@ or the LaunchAgent:
   $(command_line /bin/bash "$SCRIPT_DIR/backstop.sh" --force)
 Then rerun this script to install the app and the LaunchAgent."
   fi
-  cat >&2 <<FAIL
+  "$CAT" >&2 <<FAIL
 
 Install stopped: the backstop could not fully undo a previous session
 (exit status $recovery_rc). $pair_note
@@ -848,7 +854,7 @@ if [[ -d "$PREVIOUS_APP" ]]; then
   if (( pins_rc == 124 )); then
     # Which bundle goes back is not known, so neither moves and no job is
     # unloaded: whatever job is loaded keeps the build it pins.
-    cat >&2 <<FAIL
+    "$CAT" >&2 <<FAIL
 
 Install stopped: an interrupted run left a build at $APP and set the previous app
 aside at $PREVIOUS_APP, and $pins_unknown_note
@@ -873,7 +879,7 @@ FAIL
       bounded "$LAUNCHCTL" bootout "gui/$UID_NUM/$LABEL" || true
       cleared="$(loaded_state)"
       if [[ "$cleared" != no ]]; then
-        cat >&2 <<FAIL
+        "$CAT" >&2 <<FAIL
 
 Install stopped: an interrupted run left its build at $APP and the previous app
 at $PREVIOUS_APP, and $PLIST pins the previous one.
@@ -894,7 +900,7 @@ FAIL
 "
     fi
     if ! move_bundle "$APP" "$STAGE/Interrupted.app"; then
-      cat >&2 <<FAIL
+      "$CAT" >&2 <<FAIL
 
 Install stopped: an interrupted run left its build at $APP and the previous app
 at $PREVIOUS_APP, which $PLIST pins, and moving that build out of $APP failed.
@@ -911,7 +917,7 @@ FAIL
       # run's: no bundle is deleted while none is at $APP.
       kept="$STAGE"
       STAGE=""
-      cat >&2 <<FAIL
+      "$CAT" >&2 <<FAIL
 
 Install stopped: an interrupted run left its build at $APP and the previous app
 at $PREVIOUS_APP, which $PLIST pins. That build was moved out of the way, but
@@ -948,7 +954,7 @@ so which plist it runs is unknown. Check 'launchctl print gui/$UID_NUM/$LABEL'."
 load the previous one again:
   $(command_line launchctl bootstrap "gui/$UID_NUM" "$PLIST")"
         fi
-        cat >&2 <<FAIL
+        "$CAT" >&2 <<FAIL
 
 Install stopped: the job an interrupted run left was unloaded and the previous app
 is back at $APP, which $PLIST pins, but loading $PLIST again was not
@@ -1010,7 +1016,7 @@ done
 before="$(loaded_state)"
 
 # shellcheck disable=SC2016  # the $1/$2/$HOME/$r below are for the agent's shell, not this one
-AGENT_PROGRAM='r="$(/usr/bin/codesign --verify --strict "-R=$1" "$2" 2>&1)" && exec /bin/bash "$2/Contents/Resources/backstop.sh"; mkdir -p "$HOME/Library/Logs/Insomnia"; printf "%s [error] backstop agent: %s does not satisfy the pinned code requirement; backstop.sh not run. Reinstall Insomnia (scripts/install.sh). codesign: %s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$(printf %s "$r" | tr "\n" " ")" >> "$HOME/Library/Logs/Insomnia/insomnia.log"; exit 1'
+AGENT_PROGRAM='r="$(/usr/bin/codesign --verify --strict "-R=$1" "$2" 2>&1)" && exec /bin/bash "$2/Contents/Resources/backstop.sh"; /bin/mkdir -p "$HOME/Library/Logs/Insomnia"; printf "%s [error] backstop agent: %s does not satisfy the pinned code requirement; backstop.sh not run. Reinstall Insomnia (scripts/install.sh). codesign: %s\n" "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$(printf %s "$r" | /usr/bin/tr "\n" " ")" >> "$HOME/Library/Logs/Insomnia/insomnia.log"; exit 1'
 AGENT_ARGUMENTS=(/bin/sh -c "$AGENT_PROGRAM" sh "$REQUIREMENT" "$APP")
 # Only complete cdhash requirements can become a pre-execution constraint.
 # Unknown clauses keep the external verifier, as in LaunchdBackstop.swift.
@@ -1039,7 +1045,7 @@ case "$EXECUTABLE_NAME" in
        AGENT_ARGUMENTS=("$AGENT_EXECUTABLE" --backstop "$REQUIREMENT")
      fi ;;
 esac
-xml_escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+xml_escape() { "$SED" -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 # mktemp supplies the unpredictable name with O_EXCL and 0600; the .plist
 # path is then created with noclobber, so a symlink left by another process
 # cannot redirect the candidate write.
@@ -1053,7 +1059,7 @@ if [[ -e "$CANDIDATE" || -L "$CANDIDATE" ]]; then
   echo "a file named $CANDIDATE already exists; refusing to write the LaunchAgent candidate. Nothing was changed." >&2
   exit 1
 fi
-if ! ( set -C; umask 077; cat > "$CANDIDATE" <<PLIST
+if ! ( set -C; umask 077; "$CAT" > "$CANDIDATE" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1086,7 +1092,7 @@ if [[ ! -f "$CANDIDATE" || -L "$CANDIDATE" ]]; then
   exit 1
 fi
 if ! "$PLUTIL" -lint "$CANDIDATE" >/dev/null; then
-  cat >&2 <<FAIL
+  "$CAT" >&2 <<FAIL
 
 Install stopped: the generated LaunchAgent plist did not pass plutil -lint. The previous plist at $PLIST was not changed, no job was unloaded and no app bundle was swapped. This run's scratch files are removed on exit.
 FAIL
@@ -1110,7 +1116,7 @@ if [[ "$before" != no ]]; then
   $(command_line launchctl bootstrap "gui/$UID_NUM" "$PLIST")
 "
     fi
-    cat >&2 <<FAIL
+    "$CAT" >&2 <<FAIL
 
 Install stopped: unloading the previous LaunchAgent job was not confirmed
 (launchctl print: $cleared), so the app at $APP was not replaced and the new
@@ -1227,7 +1233,7 @@ next login loads would refuse to run."
     else
       plist_note="No plist exists at $PLIST, so no agent loads at the next login."
     fi
-    cat >&2 <<FAIL
+    "$CAT" >&2 <<FAIL
 
 Install stopped: $reason.
 $kept_why $kept_note
@@ -1253,7 +1259,7 @@ FAIL
         restore="move it back:
   $(command_line mv "$PREVIOUS_APP" "$APP")"
       fi
-      cat >&2 <<FAIL
+      "$CAT" >&2 <<FAIL
 
 $stopped
 Putting the previous app back at $APP then failed (see the error above), so
@@ -1319,7 +1325,7 @@ loaded, load the previous one yourself:
   else
     plist_note="No plist exists at $PLIST."
   fi
-  cat >&2 <<FAIL
+  "$CAT" >&2 <<FAIL
 
 $stopped
 $plist_note
@@ -1336,7 +1342,7 @@ step "Installed"
 # The uninstaller shipped beside this script: scripts/ in a checkout, the
 # zip's top level in a release (which may be unpacked inside a checkout).
 UNINSTALL="$SCRIPT_DIR/uninstall.sh"
-cat <<NEXT
+"$CAT" <<NEXT
 Next steps:
   1. Launch:            $(command_line open "$APP")
   2. Optional:          System Settings > Wi-Fi > Ask to join hotspots: Automatically

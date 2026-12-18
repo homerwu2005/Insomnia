@@ -112,7 +112,7 @@ final class LocalInstallTests: XCTestCase {
         for path in ["scripts/install.sh", "scripts/uninstall.sh"] {
             let script = try text(path)
             XCTAssertFalse(script.contains(#"BASH_SOURCE[0]}")/.."#), "\(path) resolves a path from the parent of its folder")
-            XCTAssertTrue(script.contains(#"SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)""#), "\(path) has no SCRIPT_DIR")
+            XCTAssertTrue(script.contains(#"SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)""#), "\(path) has no SCRIPT_DIR")
         }
     }
 }

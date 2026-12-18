@@ -8,13 +8,15 @@
 # only and installs nothing. The opt-in build uses its own scratch path so
 # the plain release binary is left as built.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$("$DIRNAME" "$0")/.."
 
 # Tools by absolute path, as in the other scripts, never through PATH;
 # LidSimulationGateScriptTests patches these lines in a private copy.
 SWIFT=/usr/bin/swift
 NM=/usr/bin/nm
 STRINGS=/usr/bin/strings
+DIRNAME=/usr/bin/dirname
+GREP=/usr/bin/grep
 SIM_SCRATCH=.build/lid-simulation
 # The watcher class (Insomnia.LidSimulation, a class: mangled ...13LidSimulationC),
 # its log lines and the build marker shown in the status menu and Settings.
@@ -35,9 +37,9 @@ failed=0
 count() { # pattern text [fixed]
   local n rc=0
   if [[ ${3:-} == fixed ]]; then
-    n=$(grep -c -F -e "$1" <<<"$2") || rc=$?
+    n=$("$GREP" -c -F -e "$1" <<<"$2") || rc=$?
   else
-    n=$(grep -c -e "$1" <<<"$2") || rc=$?
+    n=$("$GREP" -c -e "$1" <<<"$2") || rc=$?
   fi
   if (( rc > 1 )); then
     echo "grep failed with status $rc counting \"$1\"" >&2

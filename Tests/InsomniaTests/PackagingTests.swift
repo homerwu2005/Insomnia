@@ -450,7 +450,14 @@ final class PackagingTests: XCTestCase {
               """)
             : URL(fileURLWithPath: "/usr/bin/codesign")
 
-        var tools = ["SWIFT": swift.path, "CODESIGN": codesign.path]
+        var tools = [
+            "SWIFT": swift.path,
+            "CODESIGN": codesign.path,
+            "DIRNAME": "/usr/bin/dirname",
+            "GREP": "/usr/bin/grep",
+            "SED": "/usr/bin/sed",
+            "CAT": "/bin/cat",
+        ]
         for (name, real) in ["RM": "/bin/rm", "MKDIR": "/bin/mkdir", "CP": "/bin/cp", "CHMOD": "/bin/chmod"] {
             tools[name] = try fake("recorded-\(name.lowercased())", """
             printf '\(name.lowercased()) %s\\n' "$*" >> "\(calls.path)"
