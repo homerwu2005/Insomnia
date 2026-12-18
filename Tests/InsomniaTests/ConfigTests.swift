@@ -106,6 +106,36 @@ final class ConfigTests: XCTestCase {
         }
     }
 
+    /// Hand-edited strings cannot smuggle terminal escapes into logs or
+    /// unbounded lists into a config that is read on every launch.
+    func testBoundedStringAndListFieldsOnDecode() throws {
+        let ssid = "Café\u{1B}[31m\u{202E}" + String(repeating: "x", count: 600)
+        let raw: [String: Any] = [
+            "hotspotSSID": ssid,
+            "tmuxTargets": ["a:0.0", "bad\u{1B}[2J", ""],
+            "agentList": ["ok", "\u{202E}evil"],
+            "freezeList": ["\u{1B}bad"],
+            "launchAtLoginInstall": "hash|/Applications/Insomnia.app\u{1B}[31m",
+        ]
+        let json = try JSONSerialization.data(withJSONObject: raw)
+        let config = try Store.makeDecoder().decode(Config.self, from: json)
+
+        XCTAssertEqual(config.hotspotSSID.count, Config.maxTextLength)
+        XCTAssertFalse(config.hotspotSSID.unicodeScalars.contains { $0.value == 0x1B || $0.value == 0x202E })
+        XCTAssertEqual(config.tmuxTargets, ["a:0.0", "bad[2J"])
+        XCTAssertEqual(config.agentList, ["ok", "evil"])
+        XCTAssertEqual(config.freezeList, ["bad"])
+        XCTAssertEqual(config.launchAtLoginInstall, "hash|/Applications/Insomnia.app[31m")
+    }
+
+    func testDurationAndPresetBoundsOnDecode() throws {
+        let json = #"{"maxDuration":1e300,"defaultPreset":-10,"presets":[0,60,1e300,3600]}"#
+        let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
+        XCTAssertEqual(config.defaultPreset, Config().defaultPreset)
+        XCTAssertEqual(config.maxDuration, Config.maxDurationMax)
+        XCTAssertEqual(config.presets, [60, Config.maxDurationMax, 3600])
+    }
+
     /// Every field Settings or a hand edit can change must survive a save
     /// and load. Non-default values keep this from passing on defaults
     /// alone, and the nested notice is checked as part of `Config`.
@@ -113,7 +143,7 @@ final class ConfigTests: XCTestCase {
         var config = Config()
         config.menuBarMode = .minimal
         config.oneClickStart = true
-        config.presets = [15, 75.5, 12345]
+        config.presets = [60, 75.5, 12345]
         config.defaultPreset = 75.5
         config.defaultFocusField = .minutes
         config.countdownStyle = .endTime

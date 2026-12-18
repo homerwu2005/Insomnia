@@ -163,6 +163,16 @@ struct Config: Codable, Equatable, Sendable {
 
     static let nudgeThresholdMin: TimeInterval = 10
     static let nudgeThresholdMax: TimeInterval = 900
+    /// A hand-edited config.json must not be able to make a session never
+    /// end, grow a preset list without bound, or put terminal/control
+    /// characters into an SSID, bundle id, tmux target or log line. The UI
+    /// only produces values inside these bounds; decoding clamps the rest.
+    static let maxDurationMin: TimeInterval = 60
+    static let maxDurationMax: TimeInterval = 365 * 24 * 3600
+    static let maxPresetCount = 32
+    static let maxListCount = 128
+    static let maxIdentifierLength = 256
+    static let maxTextLength = 512
 
     static let defaultPresets: [TimeInterval] = [
         30 * 60,
@@ -213,6 +223,45 @@ struct Config: Codable, Equatable, Sendable {
         case compactMode
     }
 
+    /// Drops C0/C1 controls, DEL and bidi marks, then caps by characters.
+    /// Used on decoded strings and list elements, never on values the UI
+    /// has already validated.
+    static func boundedText(_ decoded: String?, fallback: String?, limit: Int) -> String? {
+        guard let decoded else { return fallback }
+        var result = ""
+        for scalar in decoded.unicodeScalars {
+            let value = scalar.value
+            if value < 0x20 || (0x7F...0x9F).contains(value)
+                || (0x202A...0x202E).contains(value)
+                || (0x2066...0x2069).contains(value)
+                || value == 0x200E || value == 0x200F { continue }
+            result.unicodeScalars.append(scalar)
+            if result.count == limit { break }
+        }
+        return result
+    }
+
+    static func boundedDuration(_ decoded: TimeInterval?, fallback: TimeInterval) -> TimeInterval {
+        guard let decoded, decoded.isFinite, decoded >= 60 else { return fallback }
+        return min(decoded, Config.maxDurationMax)
+    }
+
+    static func boundedDurations(_ decoded: [TimeInterval]?, fallback: [TimeInterval]) -> [TimeInterval] {
+        guard let decoded else { return fallback }
+        let bounded = decoded.compactMap { value -> TimeInterval? in
+            guard value.isFinite, value >= 60 else { return nil }
+            return min(value, Config.maxDurationMax)
+        }
+        return Array(bounded.prefix(Config.maxPresetCount))
+    }
+
+    static func boundedIdentifiers(_ decoded: [String]?, fallback: [String]) -> [String] {
+        guard let decoded else { return fallback }
+        return decoded.compactMap {
+            Config.boundedText($0, fallback: nil, limit: Config.maxIdentifierLength)
+        }.filter { !$0.isEmpty }.prefix(Config.maxListCount).map { $0 }
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
@@ -226,16 +275,26 @@ struct Config: Codable, Equatable, Sendable {
             menuBarMode = try legacy.decodeIfPresent(Bool.self, forKey: .compactMode) == true ? .compact : .pills
         }
         oneClickStart = try c.decodeIfPresent(Bool.self, forKey: .oneClickStart) ?? d.oneClickStart
-        presets = try c.decodeIfPresent([TimeInterval].self, forKey: .presets) ?? d.presets
-        defaultPreset = try c.decodeIfPresent(TimeInterval.self, forKey: .defaultPreset) ?? d.defaultPreset
+        let decodedPresets = try c.decodeIfPresent([TimeInterval].self, forKey: .presets) ?? d.presets
+        presets = Config.boundedDurations(decodedPresets, fallback: d.presets)
+        defaultPreset = Config.boundedDuration(
+            try c.decodeIfPresent(TimeInterval.self, forKey: .defaultPreset),
+            fallback: d.defaultPreset
+        )
         // A value this build does not know falls back to hours; it must not
         // cost the user the rest of the config.
         defaultFocusField = (try? c.decodeIfPresent(DurationInput.Field.self, forKey: .defaultFocusField)) ?? d.defaultFocusField
         // Same for a style this build does not know: back to the time left.
         countdownStyle = (try? c.decodeIfPresent(CountdownStyle.self, forKey: .countdownStyle)) ?? d.countdownStyle
-        maxDuration = try c.decodeIfPresent(TimeInterval.self, forKey: .maxDuration) ?? d.maxDuration
+        let decodedMax = try c.decodeIfPresent(TimeInterval.self, forKey: .maxDuration) ?? d.maxDuration
+        maxDuration = decodedMax.isFinite
+          ? min(max(decodedMax, Config.maxDurationMin), Config.maxDurationMax)
+          : d.maxDuration
         keepScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwake) ?? d.keepScreenAwake
-        freezeList = try c.decodeIfPresent([String].self, forKey: .freezeList) ?? d.freezeList
+        freezeList = Config.boundedIdentifiers(
+            try c.decodeIfPresent([String].self, forKey: .freezeList),
+            fallback: d.freezeList
+        )
         freezeAllApps = try c.decodeIfPresent(Bool.self, forKey: .freezeAllApps) ?? d.freezeAllApps
         dockerRule = try c.decodeIfPresent(Bool.self, forKey: .dockerRule) ?? d.dockerRule
         lidCloseDefaultsApplied = try c.decodeIfPresent(Bool.self, forKey: .lidCloseDefaultsApplied) ?? false
@@ -246,23 +305,37 @@ struct Config: Codable, Equatable, Sendable {
         darkenDisplayOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .darkenDisplayOnLidClose) ?? d.darkenDisplayOnLidClose
         lockScreenOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .lockScreenOnLidClose) ?? d.lockScreenOnLidClose
         lowPowerOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .lowPowerOnLidClose) ?? d.lowPowerOnLidClose
-        agentList = try c.decodeIfPresent([String].self, forKey: .agentList) ?? d.agentList
+        agentList = Config.boundedIdentifiers(
+            try c.decodeIfPresent([String].self, forKey: .agentList),
+            fallback: d.agentList
+        )
         disableAppNapForAgents = try c.decodeIfPresent(Bool.self, forKey: .disableAppNapForAgents) ?? d.disableAppNapForAgents
         lowPowerFloor = try c.decodeIfPresent(Int.self, forKey: .lowPowerFloor) ?? d.lowPowerFloor
         endFloor = try c.decodeIfPresent(Int.self, forKey: .endFloor) ?? d.endFloor
         thermalRules = try c.decodeIfPresent(Bool.self, forKey: .thermalRules) ?? d.thermalRules
         thermalHoldUntilNominal = try c.decodeIfPresent(Bool.self, forKey: .thermalHoldUntilNominal) ?? d.thermalHoldUntilNominal
-        hotspotSSID = try c.decodeIfPresent(String.self, forKey: .hotspotSSID) ?? d.hotspotSSID
+        hotspotSSID = Config.boundedText(
+            try c.decodeIfPresent(String.self, forKey: .hotspotSSID),
+            fallback: d.hotspotSSID,
+            limit: Config.maxTextLength
+        ) ?? d.hotspotSSID
         let decodedNudge = try c.decodeIfPresent(TimeInterval.self, forKey: .nudgeThreshold) ?? d.nudgeThreshold
         nudgeThreshold = decodedNudge.isFinite
           ? min(max(decodedNudge, Config.nudgeThresholdMin), Config.nudgeThresholdMax)
           : d.nudgeThreshold
-        tmuxTargets = try c.decodeIfPresent([String].self, forKey: .tmuxTargets) ?? d.tmuxTargets
+        tmuxTargets = Config.boundedIdentifiers(
+            try c.decodeIfPresent([String].self, forKey: .tmuxTargets),
+            fallback: d.tmuxTargets
+        )
         tmuxNudgePressesEnter = try c.decodeIfPresent(Bool.self, forKey: .tmuxNudgePressesEnter) ?? d.tmuxNudgePressesEnter
         showMenuBarCountdown = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCountdown) ?? d.showMenuBarCountdown
         sessionSounds = try c.decodeIfPresent(Bool.self, forKey: .sessionSounds) ?? d.sessionSounds
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
-        launchAtLoginInstall = try c.decodeIfPresent(String.self, forKey: .launchAtLoginInstall)
+        launchAtLoginInstall = Config.boundedText(
+            try c.decodeIfPresent(String.self, forKey: .launchAtLoginInstall),
+            fallback: nil,
+            limit: Config.maxTextLength
+        )
     }
 }
 
