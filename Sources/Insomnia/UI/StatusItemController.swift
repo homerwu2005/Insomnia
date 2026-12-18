@@ -991,6 +991,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     @objc private func buttonClicked() {
         guard manager.config.menuBarMode == .popover else { return }
         let event = NSApp.currentEvent
+        if let event, event.type == .rightMouseDown {
+            showMenu(event: event)
+            return
+        }
         if let event, event.type == .leftMouseDown,
            !event.modifierFlags.contains(.option), !event.modifierFlags.contains(.control) {
             if manager.config.doubleClickToggles, event.clickCount >= 2 {

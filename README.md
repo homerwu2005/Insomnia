@@ -113,8 +113,8 @@ file and explains how upgrades replace them.
    the minute (or the end time). Any click on it, left or right, opens a
    popover with time buttons, Custom fields for days, hours and minutes,
    the status, Settings and Quit. While a session runs it also has the
-   ring you hold to end it. Popover style has no right-click menu, since
-   the popover shows the same things.
+   ring you hold to end it. A right-click opens the menu in every style,
+   including Popover.
 6. **Double click.** "Start or end a session with a double click" is on by
    default in Settings > General, under the Menu bar picker. A plain double
    click on the eye starts the default session length when idle and ends a
