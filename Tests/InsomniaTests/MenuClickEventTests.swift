@@ -307,6 +307,7 @@ final class MenuClickEventTests: XCTestCase {
         for mode in [Config.MenuBarMode.pills, .compact] {
             for os in [26, 27] {
                 let rig = await makeControllerRig(mode, osMajorVersion: os)
+                rig.manager.config.doubleClickToggles = false
                 let label = "\(mode), macOS \(os)"
                 var controlsOpen: Bool { self.controlsOpen(mode, rig) }
                 for (press, release) in [(NSEvent.ModifierFlags.option, NSEvent.ModifierFlags()), ([], .option)] {
@@ -494,6 +495,7 @@ final class MenuClickEventTests: XCTestCase {
         for mode in [Config.MenuBarMode.pills, .compact] {
             for os in [26, 27] {
                 let rig = await makeControllerRig(mode, osMajorVersion: os)
+                rig.manager.config.doubleClickToggles = false
                 let label = "\(mode), macOS \(os)"
                 post(.leftMouseDown, age: 0.2, rig)
                 post(.leftMouseUp, age: 0.2, rig)

@@ -1067,7 +1067,7 @@ struct Harness {
         let c = clock
         let lid = clamshell
         let table = processes
-        let manager = SessionManager(
+        return SessionManager(
             paths: home.paths,
             sleepGuard: sleepGuard ?? guardFake,
             processControl: procs,
@@ -1096,10 +1096,6 @@ struct Harness {
             keptRecheckSlowDelay: keptRecheckSlowDelay,
             bootSession: bootSession
         )
-        // Existing UI tests pin the previous click behaviour; new tests
-        // opt into doubleClickToggles explicitly.
-        manager.config.doubleClickToggles = false
-        return manager
     }
 }
 
