@@ -29,8 +29,6 @@ final class LocalInstallTests: XCTestCase {
     /// Local builds are ad-hoc signed and not notarized. build-app.sh has no
     /// Developer ID path (no signing identity from the environment, no
     /// hardened runtime, no timestamp), and install.sh has no Developer ID
-    /// origin check that could let a prebuilt bundle skip
-    /// --allow-unverified-origin. RecoveryScriptTests checks the behaviour.
     func testBuildAndInstallScriptsOnlyAdHocSign() throws {
         let build = try text("scripts/build-app.sh")
         for absent in ["INSOMNIA_SIGN_IDENTITY", "--options", "--timestamp"] {
@@ -44,8 +42,7 @@ final class LocalInstallTests: XCTestCase {
     }
 
     /// Builds are arm64 only, so the README's Install section says a build
-    /// needs an Apple Silicon Mac. RecoveryScriptTests checks that install.sh
-    /// --app stops on any other Mac.
+    /// needs an Apple Silicon Mac.
     func testTheReadmeStatesTheAppleSiliconRequirement() throws {
         XCTAssertTrue(try readmeInstallSection().contains("Apple Silicon"), "the README's Install section")
     }

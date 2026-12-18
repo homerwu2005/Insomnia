@@ -1744,7 +1744,7 @@ final class RecoveryScriptTests: XCTestCase {
         let info = scripts.deletingLastPathComponent().appendingPathComponent("Resources/Info.plist")
         let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any])
         XCTAssertEqual(plist["InsomniaResumeFrozenVersion"] as? Int, ResumeFrozenCommand.version)
-        for name in ["backstop.sh", "uninstall.sh", "install.sh"] {
+        for name in ["backstop.sh", "uninstall.sh"] {
             let text = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
             let lines = text.split(separator: "\n").filter { $0.hasPrefix("RESUME_FROZEN_VERSION=") }
             XCTAssertEqual(lines, ["RESUME_FROZEN_VERSION=\(ResumeFrozenCommand.version)"], name)
@@ -4388,17 +4388,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stderr.contains("discarded"), r.stderr)
         XCTAssertTrue(try fx.lockIsFree(), "the transaction ends with the script")
 
-        // A zip install has no scripts/ directory. The checked copy of the bundle is gone when the
-        // script exits and the original was never checked in place, so the hint runs no script from
-        // either; it names this installer again, which checks a new copy first.
-        let prebuilt = try writePrebuiltAppAtAnAwkwardPath()
-        let zip = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(zip.status, 1, zip.stderr + zip.stdout)
-        XCTAssertFalse(zip.stderr.contains("/bin/bash"), "no hand-run backstop.sh: \(zip.stderr)")
-        XCTAssertFalse(zip.stderr.contains("backstop.sh --force"), "nothing inside the unchecked bundle is run: \(zip.stderr)")
-        XCTAssertEqual(try pastedWords(of: printedCommand(in: zip.stderr, containing: " --app ")), [fx.installRedirected.path, "--allow-unverified-origin", "--app", prebuilt.path], "manual step reruns the installer on the bundle")
-        XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous")
     }
 
     func testInstallDoesNotClaimAnAgentRetriesWhenNoneIsLoaded() throws {
@@ -4580,333 +4569,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.contents(of: fx.plist.deletingLastPathComponent()), ["com.insomnia.backstop.plist"])
     }
 
-    // MARK: - install.sh --app (a prebuilt bundle, as from a release zip)
-
-    /// The private copy install.sh --app checks and installs, read from the
-    /// first deep verify in the recorded calls. Never the path passed in.
-    /// A prebuilt bundle in a directory whose name has a space, double quotes
-    /// and a `$`, all of which a command printed for pasting has to keep.
-    private func writePrebuiltAppAtAnAwkwardPath() throws -> URL {
-        let dir = fx.root.appendingPathComponent(#"My "dl" $HOME"#, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let app = dir.appendingPathComponent("Insomnia.app", isDirectory: true)
-        try FileManager.default.moveItem(at: try fx.writePrebuiltApp(), to: app)
-        return app
-    }
-
-    private func checkedCopy(of prebuilt: URL) throws -> String {
-        let prefix = "codesign --verify --strict --deep "
-        let call = try XCTUnwrap(fx.calls().first { $0.hasPrefix(prefix) }, "\(fx.calls())")
-        let path = String(call.dropFirst(prefix.count))
-        XCTAssertNotEqual(path, prebuilt.path, "checked at the path passed in")
-        XCTAssertTrue(path.hasSuffix("/Insomnia.app"), path)
-        return path
-    }
-
-    /// The prebuilt bundle is checked before the password prompt and
-    /// installed as it is: no build, the signature verified with --deep,
-    /// the identifier and version read, then the usual steps with the same
-    /// agent plist a source install writes. An ad-hoc bundle's origin cannot
-    /// be verified, so this takes --allow-unverified-origin and the installer
-    /// says what that means.
-    func testInstallFromPrebuiltAppVerifiesItBeforeSudoAndInstallsItWithoutBuilding() throws {
-        try fx.prepareInstall()
-        let prebuilt = try fx.writePrebuiltApp()
-        fx.setMode("launchctl", "loaded")
-
-        let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        let calls = fx.calls()
-        XCTAssertFalse(calls.contains { $0.hasPrefix("swift") }, "nothing is built: \(calls)")
-        XCTAssertFalse(calls.contains { $0.hasPrefix("codesign --force") }, "the bundle is installed as signed: \(calls)")
-        let copy = try checkedCopy(of: prebuilt)
-        let verify = try XCTUnwrap(calls.firstIndex(of: "codesign --verify --strict --deep \(copy)"), "\(calls)")
-        let visudo = try XCTUnwrap(calls.firstIndex { $0.hasPrefix("sudo visudo") }, "\(calls)")
-        XCTAssertLessThan(verify, visudo, "verified before the password prompt: \(calls)")
-        XCTAssertTrue(r.stdout.contains("WARNING: the origin of Insomnia 0.1.0 is not verified. Its signature shows the bundle is intact, not who made it."), r.stdout)
-        XCTAssertTrue(r.stdout.contains("--allow-unverified-origin: installing it anyway"), r.stdout)
-        XCTAssertTrue(r.stdout.contains("macOS blocks the first launch"), r.stdout)
-        XCTAssertEqual(try String(contentsOf: fx.app.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "prebuilt")
-        XCTAssertTrue(fx.exists(fx.installedBackstop))
-        XCTAssertTrue(fx.exists(prebuilt), "the source bundle is copied, not moved")
-        let plist = try fx.plistOnDisk()
-        let expected = LaunchdBackstop.plistDictionary(label: "com.insomnia.backstop", target: BackstopTarget(bundle: fx.app, requirement: fx.requirement, nativeExecutable: fx.app.appendingPathComponent("Contents/MacOS/Insomnia")))
-        XCTAssertTrue(NSDictionary(dictionary: plist).isEqual(to: expected), "same agent as a source install: \(plist)")
-        XCTAssertTrue(r.stdout.contains("Uninstall:"), r.stdout)
-    }
-
-    func testInstallRefusesABundleWithoutTheBackstopMode() throws {
-        try fx.prepareInstall()
-        let prebuilt = try fx.writePrebuiltApp()
-        let info = prebuilt.appendingPathComponent("Contents/Info.plist")
-        let text = try String(contentsOf: info, encoding: .utf8)
-        try text.replacingOccurrences(of: "<key>InsomniaBackstopCommand</key><string>--backstop</string>", with: "")
-            .write(to: info, atomically: true, encoding: .utf8)
-        fx.setMode("launchctl", "loaded")
-
-        let result = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(result.status, 1, result.stderr + result.stdout)
-        XCTAssertTrue(result.stderr.contains("does not declare InsomniaBackstopCommand --backstop"), result.stderr)
-        XCTAssertTrue(result.stderr.contains("Nothing was changed"), result.stderr)
-        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo") }, "no shell launcher is installed: \(fx.calls())")
-    }
-
-    func testInstallKeepsTheExternalVerifierUnlessSIPIsKnownEnabled() throws {
-        try fx.prepareInstall()
-        let prebuilt = try fx.writePrebuiltApp()
-        fx.setMode("launchctl", "loaded")
-        for mode in ["disabled", "unknown", "fail"] {
-            fx.setMode("csrutil", mode)
-            let result = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-            XCTAssertEqual(result.status, 0, result.stderr + result.stdout)
-            let plist = try fx.plistOnDisk()
-            XCTAssertEqual(plist["ProgramArguments"] as? [String], ["/bin/sh", "-c", LaunchdBackstop.agentProgram, "sh", fx.requirement, fx.app.path])
-            XCTAssertNil(plist["SpawnConstraint"])
-            XCTAssertNil(plist["AssociatedBundleIdentifiers"])
-        }
-    }
-
-    /// The checks run on a private copy, and that copy is what gets staged
-    /// and pinned. A bundle swapped at the --app path while the password
-    /// prompt waits (the fake sudo does it before running the root shell) is never copied in.
-    func testInstallFromPrebuiltAppInstallsTheCopyItCheckedNotABundleSwappedDuringThePrompt() throws {
-        try fx.prepareInstall()
-        let prebuilt = try fx.writePrebuiltApp()
-        fx.setMode("launchctl", "loaded")
-        fx.setMode("sudo", "swap-prebuilt")
-
-        let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertEqual(try String(contentsOf: prebuilt.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "swapped", "the bundle at the --app path was replaced during the prompt")
-        XCTAssertEqual(try String(contentsOf: fx.app.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "prebuilt", "the checked copy is installed")
-        let copy = try checkedCopy(of: prebuilt)
-        let calls = fx.calls()
-        XCTAssertFalse(calls.contains { $0.hasSuffix(" \(prebuilt.path)") }, "no tool reads the --app path itself: \(calls)")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: copy), "the private copy is removed at exit")
-    }
-
-    /// A release zip unpacked inside a source checkout: the uninstaller the
-    /// installer names is the one beside it, not the checkout's.
-    func testInstallFromAZipInsideACheckoutNamesTheUninstallerBesideIt() throws {
-        try fx.prepareInstall()
-        let prebuilt = try fx.writePrebuiltApp()
-        fx.setMode("launchctl", "loaded")
-        let unpacked = fx.repoScripts.deletingLastPathComponent().appendingPathComponent("Insomnia-0.1.0-macos", isDirectory: true)
-        try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: fx.installRedirected, to: unpacked.appendingPathComponent("install.sh"))
-        try "# the zip's uninstaller\n".write(to: unpacked.appendingPathComponent("uninstall.sh"), atomically: true, encoding: .utf8)
-        XCTAssertTrue(fx.exists(fx.repoScripts.appendingPathComponent("uninstall.sh")), "the checkout around it has one too")
-
-        let r = try fx.run(unpacked.appendingPathComponent("install.sh"), ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertTrue(r.stdout.contains("Uninstall:         \(unpacked.path)/uninstall.sh"), r.stdout)
-    }
-
-    /// A release zip has install.sh but no build-app.sh. Run without --app
-    /// from a zip unpacked at /tmp/Insomnia-<version>, install.sh refuses
-    /// before anything runs instead of running a scripts/build-app.sh that
-    /// any account could have put in the parent folder.
-    func testInstallFromAZipWithoutTheAppFlagRefusesAndRunsNoBuildScriptFromTheParentFolder() throws {
-        try fx.prepareInstall()
-        let shared = fx.root.appendingPathComponent("shared-tmp", isDirectory: true)
-        let unpacked = shared.appendingPathComponent("Insomnia-0.1.0-macos", isDirectory: true)
-        try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: fx.installRedirected, to: unpacked.appendingPathComponent("install.sh"))
-        let planted = shared.appendingPathComponent("scripts/build-app.sh")
-        try FileManager.default.createDirectory(at: planted.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try TestScripts.write("#!/bin/bash\nprintf 'planted build-app.sh %s\\n' \"$*\" >> \"\(fx.callsLog.path)\"\nexit 1\n", to: planted)
-
-        let r = try fx.run(unpacked.appendingPathComponent("install.sh"), extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
-        XCTAssertEqual(fx.callsBesideScratchFiles(), [], "nothing ran, the planted script included")
-        XCTAssertTrue(r.stderr.contains("\(unpacked.path) is not the scripts folder of a source checkout"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("pass it with --app"), r.stderr)
-        XCTAssertFalse(fx.exists(fx.sudoers))
-        XCTAssertFalse(fx.exists(fx.app))
-    }
-
-    /// A build-app.sh added beside the zip's install.sh, as another account
-    /// could do in a folder it created in /tmp before the zip was unpacked
-    /// there. Without --app, install.sh builds only in a source checkout
-    /// (scripts/ with Package.swift one level up), so it refuses, runs
-    /// nothing and says the script was not run. Also in a folder named
-    /// scripts with no Package.swift above it, and in a zip folder unpacked
-    /// inside a checkout, which has Package.swift above it but is not
-    /// scripts/.
-    func testInstallFromAZipRunsNoBuildScriptPlantedBesideIt() throws {
-        try fx.prepareInstall()
-        for folder in ["shared-tmp/Insomnia-0.1.0-macos", "shared-tmp/scripts", "repo/Insomnia-0.1.0-macos"] {
-            fx.clearCalls()
-            let unpacked = fx.root.appendingPathComponent(folder, isDirectory: true)
-            try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: fx.installRedirected, to: unpacked.appendingPathComponent("install.sh"))
-            let planted = unpacked.appendingPathComponent("build-app.sh")
-            try TestScripts.write("#!/bin/bash\nprintf 'planted build-app.sh %s\\n' \"$*\" >> \"\(fx.callsLog.path)\"\nexit 0\n", to: planted)
-
-            let r = try fx.run(unpacked.appendingPathComponent("install.sh"), extraEnvironment: ["USER": "tester"])
-
-            XCTAssertEqual(r.status, 1, "\(folder): " + r.stderr + r.stdout)
-            XCTAssertEqual(fx.callsBesideScratchFiles(), [], "\(folder): nothing ran, the planted script included")
-            XCTAssertTrue(r.stderr.contains("\(unpacked.path) is not the scripts folder of a source checkout"), r.stderr)
-            XCTAssertTrue(r.stderr.contains("\(planted.path) was not run: a release zip has no build-app.sh"), r.stderr)
-            XCTAssertFalse(fx.exists(fx.sudoers))
-            XCTAssertFalse(fx.exists(fx.app))
-        }
-    }
-
-    /// Release bundles are arm64 only. On a Mac whose hardware is not Apple
-    /// Silicon (sysctl reads 0, or has no hw.optional.arm64), install.sh
-    /// --app refuses before it copies or checks the bundle, and names the
-    /// source build. A source build on the same Mac does not ask.
-    func testInstallFromPrebuiltAppRefusesOnAMacThatIsNotAppleSilicon() throws {
-        try fx.prepareInstall()
-        let prebuilt = try fx.writePrebuiltApp()
-        fx.setMode("launchctl", "loaded")
-        for (mode, read) in [("intel-0", "0"), ("intel-missing", "no value")] {
-            fx.clearCalls()
-            fx.setMode("sysctl", mode)
-
-            let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-            XCTAssertEqual(r.status, 1, "\(mode): " + r.stderr + r.stdout)
-            XCTAssertEqual(fx.callsBesideScratchFiles(), ["sysctl -n hw.optional.arm64"], "\(mode): nothing else ran: \(fx.calls())")
-            XCTAssertTrue(r.stderr.contains("Release bundles of Insomnia run on Apple Silicon Macs only, and this Mac is not one ('sysctl -n hw.optional.arm64' gave \(read))."), r.stderr)
-            XCTAssertTrue(r.stderr.contains("Build and install from a source checkout instead (README, Build from source). Nothing was changed."), r.stderr)
-            XCTAssertFalse(fx.exists(fx.sudoers))
-            XCTAssertFalse(fx.exists(fx.app))
-        }
-
-        fx.clearCalls()
-        let built = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(built.status, 0, built.stderr + built.stdout)
-        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sysctl") }, "a source build fits the Mac it is built on: \(fx.calls())")
-        XCTAssertTrue(fx.exists(fx.app))
-    }
-
-    /// Integrity is not origin: a bundle that passes every check on it could
-    /// still have been signed by anyone, and install.sh does not take the
-    /// signer's word for where it came from. Whatever the signature names
-    /// (ad-hoc, or a Developer ID certificate and team), without
-    /// --allow-unverified-origin install.sh refuses it before the password
-    /// prompt and names the flag. With the flag the Developer ID bundle gets
-    /// the same warning as an ad-hoc one, not a verified origin.
-    func testInstallFromPrebuiltAppNeedsTheOptInWhateverItsSignatureNames() throws {
-        try fx.prepareInstall()
-        let prebuilt = try writePrebuiltAppAtAnAwkwardPath()
-        fx.setMode("launchctl", "loaded")
-
-        for signing in ["adhoc", "developer-id:ABCDE12345"] {
-            fx.setSigning(signing)
-            fx.clearCalls()
-            let r = try fx.run(fx.installRedirected, ["--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-            XCTAssertEqual(r.status, 1, "\(signing): \(r.stderr + r.stdout)")
-            let copy = try checkedCopy(of: prebuilt)
-            XCTAssertEqual(fx.callsBesideScratchFiles(), ["sysctl -n hw.optional.arm64", "codesign --verify --strict --deep \(copy)"], "\(signing): \(fx.calls())")
-            XCTAssertTrue(r.stderr.contains("The origin of Insomnia 0.1.0 at \(prebuilt.path) is not verified."), "\(signing): \(r.stderr)")
-            XCTAssertEqual(try pastedWords(of: printedCommand(in: r.stderr, containing: " --app ")), [fx.installRedirected.path, "--allow-unverified-origin", "--app", prebuilt.path], "\(signing): names the flag")
-            XCTAssertTrue(r.stderr.contains("Nothing was changed"), "\(signing): \(r.stderr)")
-            XCTAssertFalse(fx.exists(fx.app), signing)
-            XCTAssertFalse(fx.exists(fx.sudoers), signing)
-        }
-
-        fx.clearCalls()
-        let flagged = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(flagged.status, 0, flagged.stderr + flagged.stdout)
-        XCTAssertTrue(flagged.stdout.contains("WARNING: the origin of Insomnia 0.1.0 is not verified."), flagged.stdout)
-        XCTAssertEqual(try String(contentsOf: fx.app.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "prebuilt")
-        XCTAssertTrue(fx.exists(fx.installedBackstop))
-    }
-
-    /// The release-install path with the real codesign: a bundle ad-hoc
-    /// signed with `codesign -s -` inside the fixture (every other tool stays
-    /// a fake) verifies before the password prompt, the copy ditto makes at
-    /// the installed path verifies again against the requirement codesign
-    /// read from it, and the agent plist pins that real cdhash. After the
-    /// sealed script is edited the same bundle is refused before sudo with
-    /// codesign's reason.
-    func testInstallFromAnAdHocSignedPrebuiltAppVerifiesTheRealSignatureAndItsDittoCopy() throws {
-        try fx.prepareInstall()
-        try fx.writeInstallCopies(extraConstants: ["CODESIGN": "/usr/bin/codesign"])
-        let prebuilt = try fx.writePrebuiltApp(machO: true)
-        let sign = try fx.runTool("/usr/bin/codesign", ["--force", "--sign", "-", prebuilt.path])
-        XCTAssertEqual(sign.status, 0, sign.output)
-        fx.setMode("launchctl", "loaded")
-
-        let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        let requirement = try CodeRequirement.designated(ofCodeAt: prebuilt)
-        XCTAssertTrue(requirement.hasPrefix("cdhash H\""), requirement)
-        XCTAssertTrue(r.stdout.contains("LaunchAgent will require: \(requirement)"), r.stdout)
-        let installed = try fx.runTool("/usr/bin/codesign", ["--verify", "--strict", "--deep", fx.app.path])
-        XCTAssertEqual(installed.status, 0, "the ditto copy at the installed path verifies: \(installed.output)")
-        XCTAssertNoThrow(try CodeRequirement.verify(codeAt: fx.app, satisfies: requirement))
-        let plist = try fx.plistOnDisk()
-        let expected = LaunchdBackstop.plistDictionary(label: "com.insomnia.backstop", target: BackstopTarget(bundle: fx.app, requirement: requirement, nativeExecutable: fx.app.appendingPathComponent("Contents/MacOS/Insomnia")))
-        XCTAssertTrue(NSDictionary(dictionary: plist).isEqual(to: expected), "the agent pins the real requirement: \(plist)")
-        XCTAssertTrue(fx.calls().contains { $0.hasPrefix("launchctl bootstrap") }, "\(fx.calls())")
-
-        let sealed = prebuilt.appendingPathComponent("Contents/Resources/backstop.sh")
-        try (String(contentsOf: sealed, encoding: .utf8) + "# edited\n").write(to: sealed, atomically: true, encoding: .utf8)
-        fx.clearCalls()
-        let edited = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(edited.status, 1, edited.stderr + edited.stdout)
-        XCTAssertEqual(fx.callsBesideScratchFiles(), ["sysctl -n hw.optional.arm64"], "the real codesign refused before any other fake tool ran: \(fx.calls())")
-        XCTAssertTrue(edited.stderr.contains("fails 'codesign --verify --strict --deep'"), edited.stderr)
-        XCTAssertTrue(edited.stderr.contains("Nothing was changed"), edited.stderr)
-    }
-
-    /// A zip unpacked by a tool that keeps group and other write bits, or a
-    /// download given an ACL, leaves a bundle other accounts could edit.
-    /// Neither is part of the signature: the bundle verifies with them, and
-    /// the installed copy loses both, keeps the quarantine flag and still
-    /// passes the real codesign and the requirement the agent pins.
-    func testInstallFromAPrebuiltAppDropsOtherAccountsWriteAccessButKeepsTheSignatureAndQuarantine() throws {
-        try fx.prepareInstall()
-        try fx.writeInstallCopies(extraConstants: ["CODESIGN": "/usr/bin/codesign"])
-        let prebuilt = try fx.writePrebuiltApp(machO: true)
-        let sign = try fx.runTool("/usr/bin/codesign", ["--force", "--sign", "-", prebuilt.path])
-        XCTAssertEqual(sign.status, 0, sign.output)
-        let loosen = try fx.runTool("/bin/chmod", ["-R", "go+w", prebuilt.path])
-        XCTAssertEqual(loosen.status, 0, loosen.output)
-        let resources = prebuilt.appendingPathComponent("Contents/Resources")
-        for (path, rule) in [(resources.path, "everyone allow add_file,delete_child"),
-                             (resources.appendingPathComponent("backstop.sh").path, "everyone allow write,append")] {
-            let acl = try fx.runTool("/bin/chmod", ["+a", rule, path])
-            XCTAssertEqual(acl.status, 0, acl.output)
-        }
-        let mark = try fx.runTool("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;66f00000;Safari;", prebuilt.path])
-        XCTAssertEqual(mark.status, 0, mark.output)
-        XCTAssertFalse(try writableByOthers(prebuilt).isEmpty)
-        XCTAssertEqual(try aclEntries(prebuilt).count, 2, "the ACLs are in place before the install")
-        let before = try fx.runTool("/usr/bin/codesign", ["--verify", "--strict", "--deep", prebuilt.path])
-        XCTAssertEqual(before.status, 0, "modes and ACLs are not part of the signature: \(before.output)")
-        fx.setMode("launchctl", "loaded")
-
-        let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertEqual(try writableByOthers(fx.app), [], "no group or other write bit is left")
-        XCTAssertEqual(try aclEntries(fx.app), [], "no ACL entry is left")
-        let quarantine = try fx.runTool("/usr/bin/xattr", ["-p", "com.apple.quarantine", fx.app.path])
-        XCTAssertEqual(quarantine.status, 0, "the quarantine flag stays: \(quarantine.output)")
-        XCTAssertFalse(quarantine.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        let installed = try fx.runTool("/usr/bin/codesign", ["--verify", "--strict", "--deep", fx.app.path])
-        XCTAssertEqual(installed.status, 0, "the installed copy still verifies: \(installed.output)")
-        let requirement = try CodeRequirement.designated(ofCodeAt: prebuilt)
-        XCTAssertTrue(r.stdout.contains("LaunchAgent will require: \(requirement)"), r.stdout)
-        XCTAssertNoThrow(try CodeRequirement.verify(codeAt: fx.app, satisfies: requirement))
-    }
-
     /// A source build made under umask 002 has group-writable files and
     /// folders; the installed bundle has none.
     func testInstallFromSourceUnderAGroupWritableUmaskLeavesNothingGroupWritable() throws {
@@ -4953,67 +4615,7 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    /// The integrity checks below hold with --allow-unverified-origin: the
-    /// flag vouches for where a bundle came from, never for a bundle that
-    /// fails them.
-    func testInstallFromPrebuiltAppStopsBeforeSudoWhenItsSignatureDoesNotVerify() throws {
-        try fx.prepareInstall()
-        try fx.installMachinery()
-        let prebuilt = try fx.writePrebuiltApp()
-        fx.setMode("codesign", "deep-verify-fails")
 
-        let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
-        let calls = fx.callsBesideScratchFiles()
-        XCTAssertEqual(calls, ["sysctl -n hw.optional.arm64", "codesign --verify --strict --deep \(try checkedCopy(of: prebuilt))"], "nothing after the failed check: \(fx.calls())")
-        XCTAssertTrue(r.stderr.contains("fails 'codesign --verify --strict --deep'"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("Nothing was changed"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("no release archives, checksums or attestations"), "points at the origin boundary: \(r.stderr)")
-        XCTAssertFalse(r.stderr.contains("SHA256SUMS"), "no stale checksum instructions: \(r.stderr)")
-        XCTAssertFalse(r.stderr.contains("gh attestation"), "no stale attestation instructions: \(r.stderr)")
-        XCTAssertEqual(try String(contentsOf: fx.app.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "binary", "old bundle kept")
-        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), "rule", "sudoers rule kept")
-        XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "plist", "trusted plist kept")
-    }
-
-    func testInstallFromPrebuiltAppRefusesAnotherIdentifierAVersionlessBundleAndAMissingBackstop() throws {
-        try fx.prepareInstall()
-        let cases: [(String, String, (ScriptFixture) throws -> URL)] = [
-            ("identifier", "has bundle identifier 'com.example.other', not com.kgarg.insomnia", { try $0.writePrebuiltApp(bundleID: "com.example.other") }),
-            ("version", "has no usable CFBundleShortVersionString ('dev')", { try $0.writePrebuiltApp(version: "dev") }),
-            ("backstop", "has no sealed Contents/Resources/backstop.sh", { try $0.writePrebuiltApp(withBackstop: false) }),
-            ("backstop symlink", "has no sealed Contents/Resources/backstop.sh", { f in
-                let app = try f.writePrebuiltApp()
-                let script = app.appendingPathComponent("Contents/Resources/backstop.sh")
-                let outside = f.root.appendingPathComponent("outside-backstop.sh")
-                try "not sealed".write(to: outside, atomically: true, encoding: .utf8)
-                try FileManager.default.removeItem(at: script)
-                try FileManager.default.createSymbolicLink(at: script, withDestinationURL: outside)
-                return app
-            }),
-            ("resume version", "does not declare InsomniaResumeFrozenVersion 1", { f in
-                let app = try f.writePrebuiltApp()
-                let info = app.appendingPathComponent("Contents/Info.plist")
-                let text = try String(contentsOf: info, encoding: .utf8)
-                try text.replacingOccurrences(of: "<key>InsomniaResumeFrozenVersion</key><integer>1</integer>", with: "")
-                    .write(to: info, atomically: true, encoding: .utf8)
-                return app
-            }),
-        ]
-        for (name, reason, make) in cases {
-            let bundle = try make(fx)
-            fx.clearCalls()
-            let r = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", bundle.path], extraEnvironment: ["USER": "tester"])
-            XCTAssertEqual(r.status, 1, "\(name): \(r.stderr + r.stdout)")
-            XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo") }, "\(name): \(fx.calls())")
-            XCTAssertTrue(r.stderr.contains(reason), "\(name): \(r.stderr)")
-            XCTAssertTrue(r.stderr.contains("Nothing was changed"), "\(name): \(r.stderr)")
-            XCTAssertFalse(fx.exists(fx.app), name)
-            XCTAssertFalse(fx.exists(fx.sudoers), name)
-            try FileManager.default.removeItem(at: bundle)
-        }
-    }
 
     /// A source install builds through build-app.sh into a staging
     /// directory before the password prompt; the installed bundle is that
@@ -5032,7 +4634,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertLessThan(build, sign)
         XCTAssertLessThan(sign, visudo, "built and signed before the password prompt: \(calls)")
         XCTAssertFalse(calls[sign].contains(fx.app.path), "signed in staging, not in place: \(calls[sign])")
-        XCTAssertFalse(calls.contains { $0.hasPrefix("codesign --verify --strict --deep") }, "the prebuilt checks are for --app only: \(calls)")
         XCTAssertTrue(fx.exists(fx.app.appendingPathComponent("Contents/MacOS/Insomnia")))
         XCTAssertTrue(fx.exists(fx.installedBackstop))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fx.appsDir.path), ["Insomnia.app"])
@@ -5126,12 +4727,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(fx.calls(), [])
         XCTAssertTrue(r.stderr.contains("usage:"), r.stderr)
 
-        let flagAlone = try fx.run(fx.installRedirected, ["--allow-unverified-origin"], extraEnvironment: ["USER": "tester"])
-
-        XCTAssertEqual(flagAlone.status, 2, flagAlone.stderr + flagAlone.stdout)
-        XCTAssertEqual(fx.calls(), [])
-        XCTAssertTrue(flagAlone.stderr.contains("applies to --app only"), flagAlone.stderr)
-        XCTAssertFalse(fx.exists(fx.sudoers))
     }
 
     /// The writable copy of installs before the sealed layout is removed
@@ -6233,15 +5828,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(other.status, 0, other.stderr + other.stdout)
         XCTAssertEqual(fx.calls().filter { $0.hasPrefix("swift build") }.first, "swift build -c release", "\(fx.calls())")
 
-        // A prebuilt bundle is already compiled: asking for the watcher with
-        // --app is refused before anything runs, instead of installing a
-        // build without it.
-        fx.clearCalls()
-        let prebuilt = try fx.writePrebuiltApp()
-        let withApp = try fx.run(fx.installRedirected, ["--allow-unverified-origin", "--app", prebuilt.path], extraEnvironment: ["USER": "tester", "INSOMNIA_LID_SIMULATION": "1"])
-        XCTAssertEqual(withApp.status, 2, withApp.stderr + withApp.stdout)
-        XCTAssertEqual(fx.calls(), [])
-        XCTAssertTrue(withApp.stderr.contains("INSOMNIA_LID_SIMULATION=1 applies to a source build only"), withApp.stderr)
     }
 
     func testInstallLeavesTrustedPlistWhenBootstrapAndReloadBothFail() throws {
@@ -7072,8 +6658,8 @@ private final class ScriptFixture {
             "SUDO": bin.appendingPathComponent("sudo").path,
             "PS": bin.appendingPathComponent("ps").path,
             "KILL": bin.appendingPathComponent("kill").path,
-            "SYSCTL": bin.appendingPathComponent("sysctl").path,
             "CHMOD": bin.appendingPathComponent("chmod").path,
+            "SYSCTL": bin.appendingPathComponent("sysctl").path,
             "INSOMNIA_BIN": fakeInsomnia.path,
             "INSOMNIA_INFO": appInfo.path,
             "DEFAULTS": bin.appendingPathComponent("defaults").path,
@@ -7095,6 +6681,12 @@ private final class ScriptFixture {
             "KILL": bin.appendingPathComponent("kill").path,
             "APP": app.path,
             "SUDOERS": sudoers.path,
+            "DIRNAME": "/usr/bin/dirname",
+            "CAT": "/bin/cat",
+            "BASENAME": "/usr/bin/basename",
+            "HEAD": "/usr/bin/head",
+            "TR": "/usr/bin/tr",
+            "AWK": "/usr/bin/awk",
             "LOCK_TIMEOUT_SECONDS": "1",
             "QUIT_WAIT_SECONDS": "1",
             "CALL_TIMEOUT_SECONDS": "5",
@@ -7137,7 +6729,6 @@ private final class ScriptFixture {
             "INSTALL": bin.appendingPathComponent("install").path,
             "CODESIGN": bin.appendingPathComponent("codesign").path,
             "CSRUTIL": bin.appendingPathComponent("csrutil").path,
-            "SYSCTL": bin.appendingPathComponent("sysctl").path,
             "MV": bin.appendingPathComponent("mv").path,
             "RM": bin.appendingPathComponent("rm").path,
             "RMDIR": bin.appendingPathComponent("rmdir").path,
@@ -7156,44 +6747,7 @@ private final class ScriptFixture {
         try redirected.write(to: installRedirected, atomically: true, encoding: .utf8)
     }
 
-    /// A bundle the way a release zip carries it: Info.plist, a marker
-    /// executable (or a real Mach-O, a copy of /usr/bin/true, when `machO`
-    /// is set so the real codesign can sign the bundle) and the sealed
-    /// backstop (the fixture's patched copy, so install.sh's recovery step
-    /// acts on the fixture). What the fake codesign says about its signature
-    /// is set with `setMode("codesign", ...)` and `setSigning(...)`.
-    func writePrebuiltApp(bundleID: String = "com.kgarg.insomnia", version: String = "0.1.0", withBackstop: Bool = true, machO: Bool = false) throws -> URL {
-        let app = root.appendingPathComponent("dist/Insomnia.app", isDirectory: true)
-        try fm.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: app.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
-        try """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0"><dict>
-        <key>CFBundleExecutable</key><string>Insomnia</string>
-        <key>CFBundleIdentifier</key><string>\(bundleID)</string>
-        <key>CFBundlePackageType</key><string>APPL</string>
-        <key>CFBundleShortVersionString</key><string>\(version)</string>
-        <key>InsomniaBackstopCommand</key><string>--backstop</string>
-        <key>InsomniaResumeFrozenVersion</key><integer>\(ResumeFrozenCommand.version)</integer>
-        </dict></plist>
-        """.write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
-        if machO {
-            try fm.copyItem(atPath: "/usr/bin/true", toPath: app.appendingPathComponent("Contents/MacOS/Insomnia").path)
-        } else {
-            try "prebuilt".write(to: app.appendingPathComponent("Contents/MacOS/Insomnia"), atomically: true, encoding: .utf8)
-        }
-        if withBackstop {
-            try fm.copyItem(at: backstop, to: app.appendingPathComponent("Contents/Resources/backstop.sh"))
-        }
-        return app
-    }
 
-    /// What the fake codesign reports for `-dvv`: "adhoc", or
-    /// "developer-id:<team>" for a Developer ID Application signature.
-    func setSigning(_ value: String) {
-        try? value.write(to: root.appendingPathComponent("codesign.signing"), atomically: true, encoding: .utf8)
-    }
 
     /// Rewrites `NAME=...` constant lines. Every name must match exactly one
     /// line, so a renamed constant in the script fails loudly here instead of
@@ -7339,9 +6893,6 @@ private final class ScriptFixture {
               esac ;;
           /bin/sh)
             if [[ "$mode" == auth-fail ]]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
-            # "swap-prebuilt": someone replaces the --app bundle at its path
-            # (writePrebuiltApp's dist/Insomnia.app) while the password prompt waits.
-            if [[ "$mode" == swap-prebuilt ]]; then printf 'swapped' > "\(r)/dist/Insomnia.app/Contents/MacOS/Insomnia"; fi
             # Actually run the root program from the production installer:
             # mktemp, cat, visudo, install and rm below are the fakes it names.
             exec "$@" ;;
@@ -7443,7 +6994,7 @@ private final class ScriptFixture {
         // the signature per codesign.signing (adhoc | developer-id:<team>).
         // `--verify` passes unless mode "verify-fails"; mode
         // "deep-verify-fails" fails only the `--deep` form install.sh runs
-        // on a prebuilt bundle, and "requirement-verify-fails" only the
+        // "requirement-verify-fails" only the
         // `-R=` form (the agent's pinned check). A path listed in
         // codesign.rejects (see `rejectSignature(of:)`) fails every form.
         // Mode "verify-hangs": `--verify` never answers (see hangHere);

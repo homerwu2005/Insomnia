@@ -9,30 +9,10 @@
 # atomic beyond that: a failure after the sudoers step says exactly what was
 # replaced so far.
 #
-# Where the bundle comes from:
-#   ./scripts/install.sh                      builds it from this checkout
-#                                             (scripts/build-app.sh, ad-hoc
-#                                             signed); only from a checkout's
-#                                             scripts/ folder (in_checkout)
-#   ./install.sh --app /path/to/Insomnia.app  installs a prebuilt bundle
-#                                             (arm64 only, so this stops on a
-#                                             Mac without Apple Silicon), after
-#                                             checking its signature, bundle
-#                                             identifier, version, sealed
-#                                             script and native backstop
-#                                             interface. Those
-#                                             show the bundle is intact, not
-#                                             who made it, so it is refused
-#                                             unless --allow-unverified-origin
-#                                             is given as well: that flag is
-#                                             the user's statement that they
-#                                             checked the bundle's origin.
-#                                             This repository publishes no
-#                                             release archives, checksums or
-#                                             attestations; the source build
-#                                             above is the supported path.
-# Either way the bundle is checked before the password prompt, so a bad build
-# or bundle changes nothing.
+# This script builds the bundle from this checkout with build-app.sh, checks
+# it before the password prompt, and only then changes the machine. It must
+# be run from the checkout's scripts/ folder (in_checkout). There are no
+# release archives or prebuilt bundles to install.
 set -euo pipefail
 
 # Installation always uses the standard per-user layout. A relocated
@@ -63,7 +43,6 @@ BASE64=/usr/bin/base64
 ID=/usr/bin/id
 DITTO=/usr/bin/ditto
 CHMOD=/bin/chmod
-SYSCTL=/usr/sbin/sysctl
 LOCKF=/usr/bin/lockf
 MV=/bin/mv
 RM=/bin/rm
@@ -85,9 +64,8 @@ CALL_TIMEOUT_SECONDS=30
 # many journal entries it has to examine.
 TOTAL_RECOVERY_TIMEOUT_SECONDS=120
 
-# What a prebuilt bundle (--app) must be.
+# The bundle identifier the LaunchAgent pins.
 BUNDLE_ID=com.kgarg.insomnia
-RESUME_FROZEN_VERSION=1
 
 # The folder this script is in. build-app.sh and backstop.sh are taken from
 # there, and only when it is the scripts/ folder of a source checkout, with
@@ -138,7 +116,7 @@ CANDIDATE_DIR=""
 WORK=""
 
 step() { printf '\n==> %s\n' "$*"; }
-usage() { echo "usage: $0 [--app /path/to/Insomnia.app [--allow-unverified-origin]]" >&2; }
+usage() { echo "usage: $0" >&2; }
 # A command for the user to paste, each word quoted for the shell, so a space,
 # quote or $ in a path stays part of that path.
 command_line() { local line; line="$(printf '%q ' "$@")"; printf '%s' "${line% }"; }
@@ -287,25 +265,12 @@ loaded_state() { # -> yes | no | unknown:<rc>
   esac
 }
 
-PREBUILT=""
-ALLOW_UNVERIFIED_ORIGIN=0
 while (( $# )); do
   case "$1" in
-    --app) [[ $# -ge 2 ]] || { usage; exit 2; }; PREBUILT="$2"; shift 2 ;;
-    --allow-unverified-origin) ALLOW_UNVERIFIED_ORIGIN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
   esac
 done
-if (( ALLOW_UNVERIFIED_ORIGIN )) && [[ -z "$PREBUILT" ]]; then
-  echo "--allow-unverified-origin applies to --app only; a source build has no download to vouch for." >&2
-  usage
-  exit 2
-fi
-if [[ "${INSOMNIA_LID_SIMULATION:-}" == 1 && -n "$PREBUILT" ]]; then
-  echo "INSOMNIA_LID_SIMULATION=1 applies to a source build only; the bundle given with --app is already compiled. Nothing was changed." >&2
-  exit 2
-fi
 
 # Moves a bundle with one rename. Every path passed here is inside $APP_DIR,
 # one filesystem, so a rename that fails leaves both paths as they were.
@@ -415,100 +380,19 @@ WORK="$("$MKTEMP" -d "${TMPDIR:-/tmp}/insomnia-install.XXXXXX")"
 # 1. The bundle to install ---------------------------------------------------
 #    Built or verified before the password prompt: nothing on the machine has
 #    changed when this step fails.
-if [[ -n "$PREBUILT" ]]; then
-  step "Checking the prebuilt bundle $PREBUILT"
-  # Release bundles are built for arm64 only (the Release workflow runs on
-  # Apple Silicon). hw.optional.arm64 describes the hardware, so a shell
-  # running under Rosetta on an Apple Silicon Mac still reads 1; an Intel
-  # Mac reads 0 or has no such key.
-  arm64="$("$SYSCTL" -n hw.optional.arm64 2>/dev/null || true)"
-  if [[ "$arm64" != 1 ]]; then
-    echo "Release bundles of Insomnia run on Apple Silicon Macs only, and this Mac is not one ('sysctl -n hw.optional.arm64' gave ${arm64:-no value}). Build and install from a source checkout instead (README, Build from source). Nothing was changed." >&2
-    exit 1
+# 1. The bundle to install ---------------------------------------------------
+#    Built before the password prompt: nothing on the machine has changed when
+#    this step fails.
+if ! in_checkout || [[ ! -f "$SCRIPT_DIR/build-app.sh" ]]; then
+  echo "$SCRIPT_DIR is not the scripts folder of a source checkout (build-app.sh beside this script, Package.swift one level up), so there is nothing to build from. Nothing was changed." >&2
+  if [[ -e "$SCRIPT_DIR/build-app.sh" ]] && ! in_checkout; then
+    echo "$SCRIPT_DIR/build-app.sh was not run: only the checkout's scripts folder is trusted." >&2
   fi
-  if [[ ! -d "$PREBUILT" || ! -f "$PREBUILT/Contents/Info.plist" ]]; then
-    echo "$PREBUILT is not an app bundle (no Contents/Info.plist). Nothing was changed." >&2
-    exit 1
-  fi
-  # Every check below runs on a private copy, and that copy is what step 3
-  # stages and pins. $PREBUILT may sit where someone else can write (a
-  # shared folder, /tmp); a bundle swapped there while the password prompt
-  # waits is never copied in. BUILD_DIR is removed at exit, as for a build.
-  BUILD_DIR="$("$MKTEMP" -d)"
-  CHECKED_APP="$BUILD_DIR/Insomnia.app"
-  if ! "$DITTO" "$PREBUILT" "$CHECKED_APP"; then
-    echo "could not copy $PREBUILT to check it. Nothing was changed." >&2
-    exit 1
-  fi
-  INFO_PLIST="$CHECKED_APP/Contents/Info.plist"
-  # Signature first: nothing below is read from the bundle until it is known
-  # to be intact. --strict rejects what newer codesign would, --deep covers
-  # nested code should a later build add any.
-  if ! "$CODESIGN" --verify --strict --deep "$CHECKED_APP"; then
-    echo "$PREBUILT fails 'codesign --verify --strict --deep': the download is damaged or was modified. Nothing was changed." >&2
-    echo "Get another copy and check its origin yourself; this repository publishes no release archives, checksums or attestations." >&2
-    exit 1
-  fi
-  PREBUILT_ID="$("$PLUTIL" -extract CFBundleIdentifier raw -o - "$INFO_PLIST" 2>/dev/null || true)"
-  if [[ "$PREBUILT_ID" != "$BUNDLE_ID" ]]; then
-    echo "$PREBUILT has bundle identifier '${PREBUILT_ID:-<none>}', not $BUNDLE_ID. Nothing was changed." >&2
-    exit 1
-  fi
-  PREBUILT_VERSION="$("$PLUTIL" -extract CFBundleShortVersionString raw -o - "$INFO_PLIST" 2>/dev/null || true)"
-  if [[ ! "$PREBUILT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "$PREBUILT has no usable CFBundleShortVersionString ('${PREBUILT_VERSION:-<none>}'). Nothing was changed." >&2
-    exit 1
-  fi
-  if [[ ! -f "$CHECKED_APP/Contents/Resources/backstop.sh" || -L "$CHECKED_APP/Contents/Resources/backstop.sh" ]]; then
-    echo "$PREBUILT has no sealed Contents/Resources/backstop.sh (missing or a symlink); the recovery agent needs the sealed copy. Nothing was changed." >&2
-    exit 1
-  fi
-  PREBUILT_BACKSTOP="$("$PLUTIL" -extract InsomniaBackstopCommand raw -o - "$INFO_PLIST" 2>/dev/null || true)"
-  if [[ "$PREBUILT_BACKSTOP" != --backstop ]]; then
-    echo "$PREBUILT does not declare InsomniaBackstopCommand --backstop; the recovery agent needs the native backstop mode. Nothing was changed." >&2
-    exit 1
-  fi
-  PREBUILT_RESUME_VERSION="$("$PLUTIL" -extract InsomniaResumeFrozenVersion raw -o - "$INFO_PLIST" 2>/dev/null || true)"
-  if [[ "$PREBUILT_RESUME_VERSION" != "$RESUME_FROZEN_VERSION" ]]; then
-    echo "$PREBUILT does not declare InsomniaResumeFrozenVersion $RESUME_FROZEN_VERSION; its backstop cannot verify frozen process identities. Nothing was changed." >&2
-    exit 1
-  fi
-  # Origin. The checks above show the bundle is intact, not where it came
-  # from. A signature shows the bundle has not changed since it was signed,
-  # and anyone can sign a bundle with this identifier, so this script does
-  # not read who signed it. Local builds are ad-hoc signed and not notarized.
-  # A prebuilt bundle's origin can only be established by whoever handles it,
-  # so every prebuilt bundle needs --allow-unverified-origin, the flag that
-  # says they did.
-  if (( ALLOW_UNVERIFIED_ORIGIN )); then
-    echo "WARNING: the origin of Insomnia $PREBUILT_VERSION is not verified. Its signature shows the bundle is intact, not who made it."
-    echo "--allow-unverified-origin: installing it anyway. Its backstop.sh will run as you at login and every 60 s."
-    echo "Continue only if you checked where this bundle came from yourself; this repository publishes no release archives, checksums or attestations."
-    echo "Releases are not notarized, so macOS blocks the first launch of a downloaded one until you allow it in System Settings > Privacy & Security."
-  else
-    "$CAT" >&2 <<REFUSE
-The origin of Insomnia $PREBUILT_VERSION at $PREBUILT is not verified. Its signature shows the bundle is
-intact, not who made it: anyone can sign a bundle with this identifier, and this install.sh cannot tell
-where it came from. Installing it would run its backstop.sh as you at login and every 60 s. Nothing was changed.
-Check where the bundle came from yourself first, then rerun with the flag that
-states you did (this repository publishes no release archives, checksums or attestations):
-  $(command_line "$0" --allow-unverified-origin --app "$PREBUILT")
-REFUSE
-    exit 1
-  fi
-  SOURCE_APP="$CHECKED_APP"
-else
-  if ! in_checkout || [[ ! -f "$SCRIPT_DIR/build-app.sh" ]]; then
-    echo "$SCRIPT_DIR is not the scripts folder of a source checkout (build-app.sh beside this script, Package.swift one level up), so there is nothing to build from. To install the bundle of a release zip, pass it with --app (README, Install). Nothing was changed." >&2
-    if [[ -e "$SCRIPT_DIR/build-app.sh" ]] && ! in_checkout; then
-      echo "$SCRIPT_DIR/build-app.sh was not run: a release zip has no build-app.sh, so it was added after the zip was unpacked." >&2
-    fi
-    exit 1
-  fi
-  BUILD_DIR="$("$MKTEMP" -d)"
-  "$SCRIPT_DIR/build-app.sh" --output "$BUILD_DIR"
-  SOURCE_APP="$BUILD_DIR/Insomnia.app"
+  exit 1
 fi
+BUILD_DIR="$("$MKTEMP" -d)"
+"$SCRIPT_DIR/build-app.sh" --output "$BUILD_DIR"
+SOURCE_APP="$BUILD_DIR/Insomnia.app"
 
 # 2. sudoers -----------------------------------------------------------------
 #    The password prompt comes first: until the rule is installed and proven
@@ -817,21 +701,10 @@ $pins_unknown_note"
     pair_note="The app at $APP and the LaunchAgent were not replaced or unloaded,
 so they still match each other; the new build was discarded."
   fi
-  # How to run the recovery again. A checkout has backstop.sh under scripts/.
-  # A prebuilt bundle has it only inside the bundle at $PREBUILT, and the
-  # checked private copy is deleted when this script exits; the original may
-  # have changed since the check, so the step is this script again, which
-  # checks a new copy.
-  if [[ -n "$PREBUILT" ]]; then
-    manual_step="Or rerun this script. It checks a new private
-copy of the bundle and runs that copy's recovery before it replaces the app
-or the LaunchAgent:
-  $(command_line "$0" --allow-unverified-origin --app "$PREBUILT")"
-  else
-    manual_step="Or run the recovery by hand:
+  # How to run the recovery again: the checkout's sealed script under scripts/.
+  manual_step="Or run the recovery by hand:
   $(command_line /bin/bash "$SCRIPT_DIR/backstop.sh" --force)
 Then rerun this script to install the app and the LaunchAgent."
-  fi
   "$CAT" >&2 <<FAIL
 
 Install stopped: the backstop could not fully undo a previous session

@@ -36,17 +36,13 @@ closed bag. Its design goals are to:
 - `build-app.sh` assembles a minimal `Insomnia.app` bundle (`LSUIElement =
   true`, no Dock icon) with `backstop.sh` sealed under `Contents/Resources`
   and signs it ad-hoc.
-  `install.sh` installs that build from a checkout, or a prebuilt bundle
-  passed with `--app` after verifying its integrity (only with
-  `--allow-unverified-origin`, since it cannot verify where a bundle came
-  from), to `~/Applications`. Builds are ad-hoc signed and arm64 only;
-  `install.sh --app` stops unless `sysctl -n hw.optional.arm64` reads 1
-  (true on Apple Silicon, also under Rosetta). `install.sh` and
-  `uninstall.sh` take sibling scripts (`build-app.sh`, `backstop.sh`) only
-  from a source checkout's `scripts/` folder, with `Package.swift` one level
-  up, and never from a folder above their own or any other directory someone
-  may have prepared. Anywhere else, `install.sh` without `--app` stops and
-  runs no `build-app.sh` it finds, and `uninstall.sh` runs only the verified
+  `install.sh` builds and installs that checkout to `~/Applications`. Builds
+  are ad-hoc signed and arm64 only. `install.sh` and `uninstall.sh` take
+  sibling scripts (`build-app.sh`, `backstop.sh`) only from a source
+  checkout's `scripts/` folder, with `Package.swift` one level up, and never
+  from a folder above their own or any other directory someone may have
+  prepared. Anywhere else, `install.sh` stops and runs no `build-app.sh` it
+  finds, and `uninstall.sh` runs only the verified
   bundle's sealed `backstop.sh`, or stops when the bundle has none. The
   staged copy of the bundle loses group and other write permission and
   every ACL before it is verified and installed (neither is part of the
@@ -2013,7 +2009,7 @@ Insomnia/
     UIStatusTests.swift
   scripts/
     build-app.sh           build, bundle (backstop.sh sealed inside), codesign
-    install.sh             build-app.sh or a verified --app bundle, sudoers, launchd
+    install.sh             build-app.sh, sudoers, launchd
     uninstall.sh           reverse all of the above, restore sleep
     backstop.sh            standalone restore from JSON
     simulate-lid.sh        file trigger for the lid-close action path (debug and
@@ -2094,8 +2090,7 @@ validation record.
     during a session; the log shows `lid SIMULATED closed (file trigger)`.
     That needs a build with the watcher compiled in (installed with
     `INSOMNIA_LID_SIMULATION=1 ./scripts/install.sh`, which `build-app.sh`
-    reads; install.sh refuses it with `--app`; it logs "Lid
-    simulation build" at launch). A normal install ignores the trigger:
+    reads; it logs "Lid simulation build" at launch). A normal install ignores the trigger:
     the watcher is compiled out so a file written by any other program
     running as the user cannot replay the lid actions. Verify that locally
     with `scripts/check-lid-simulation-gate.sh`, which builds both ways and

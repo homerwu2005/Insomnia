@@ -54,17 +54,6 @@ for arg in "$@"; do
   esac
 done
 
-# The folder this script is in. backstop.sh is taken from there only when it
-# is the scripts/ folder of a source checkout, with Package.swift one level
-# up (in_checkout). A release zip's folder is not, and the zip has no
-# backstop.sh, so one found beside its uninstall.sh was added after the zip
-# was unpacked, for example by another account that created the folder in
-# /tmp beforehand. Never the folder above either: a zip unpacked at
-# /tmp/Insomnia-<version> would make that /tmp, where any account can create
-# scripts/backstop.sh.
-SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
-in_checkout() { [[ "${SCRIPT_DIR##*/}" == scripts && -f "${SCRIPT_DIR%/*}/Package.swift" ]]; }
-
 # Fixed tool paths: never taken from PATH or the environment. Tests patch
 # these lines in a private copy of the script.
 PGREP=/usr/bin/pgrep
@@ -89,6 +78,17 @@ BASENAME=/usr/bin/basename
 HEAD=/usr/bin/head
 TR=/usr/bin/tr
 AWK=/usr/bin/awk
+# The folder this script is in. backstop.sh is taken from there only when it
+# is the scripts/ folder of a source checkout, with Package.swift one level
+# up (in_checkout). A release zip's folder is not, and the zip has no
+# backstop.sh, so one found beside its uninstall.sh was added after the zip
+# was unpacked, for example by another account that created the folder in
+# /tmp beforehand. Never the folder above either: a zip unpacked at
+# /tmp/Insomnia-<version> would make that /tmp, where any account can create
+# scripts/backstop.sh.
+SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
+in_checkout() { [[ "${SCRIPT_DIR##*/}" == scripts && -f "${SCRIPT_DIR%/*}/Package.swift" ]]; }
+
 LOCK_TIMEOUT_SECONDS=10
 # How long to wait for the app to exit after asking it to quit.
 QUIT_WAIT_SECONDS=10

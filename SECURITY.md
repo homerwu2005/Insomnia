@@ -104,7 +104,7 @@ before anyone installs a build they did not compile:
   trust every build from that identity.
 - Publish immutable checksums and build provenance for each artifact, and
   require the installer to verify them rather than relying on a user
-  declaration such as `--allow-unverified-origin`.
+  declaration by the person installing it.
 - Re-run this audit with distribution and multi-user hosts in the threat
   model; the same-user trust boundary above is not sufficient there.
 
