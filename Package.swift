@@ -26,6 +26,14 @@ let package = Package(
             path: "Tests/InsomniaTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
+            ],
+            linkerSettings: [
+                // With Command Line Tools active, SwiftPM adds a framework
+                // search path from the CLT layout that is not present on
+                // this Mac. ld's warning is harmless and names only the
+                // search path, not a missing framework. Keep it out of the
+                // test build output without hiding compile diagnostics.
+                .unsafeFlags(["-Xlinker", "-w"]),
             ]
         ),
     ]

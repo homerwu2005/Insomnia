@@ -110,6 +110,13 @@ final class LocalInstallTests: XCTestCase {
         XCTAssertTrue(build.contains("export DEVELOPER_DIR=\"$XCODE_APP_DEVELOPER\""), "build-app.sh does not switch to full Xcode")
     }
 
+    /// The CLT's framework search path warning is harmless but noisy in the
+    /// IDE. Keep the linker suppression on the test target only.
+    func testTestsSuppressTheHarmlessCLTFrameworkSearchPathWarning() throws {
+        let package = try text("Package.swift")
+        XCTAssertTrue(package.contains(#".unsafeFlags(["-Xlinker", "-w"])"#), "Package.swift has no test linker warning suppression")
+    }
+
     /// The scripts take sibling scripts from their own folder only; a path
     /// built from the parent of the script's folder would run whatever
     /// another account put there. RecoveryScriptTests runs both from a zip
