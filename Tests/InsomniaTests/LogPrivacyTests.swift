@@ -66,4 +66,15 @@ final class LogPrivacyTests: XCTestCase {
         )
         XCTAssertFalse(file.contains("\r"), file)
     }
+
+    /// Terminal escapes and bidi marks must be stored as visible text, not
+    /// interpreted when the log is read in a terminal or editor.
+    func testPlainTextLogEscapesAnsiAndDirectionMarks() throws {
+        Log.append(level: "info", "bad\u{1B}[31m\u{202E}\u{2028}\u{9B}end", paths: home.paths)
+        let file = try String(contentsOf: home.paths.logFile, encoding: .utf8)
+        XCTAssertTrue(file.contains(#"[info] insomnia: bad\e[31m\u{202e}\u{2028}\u{9b}end"#), file)
+        XCTAssertFalse(file.unicodeScalars.contains { $0.value == 0x1B }, file)
+        XCTAssertFalse(file.unicodeScalars.contains { $0.value == 0x202E }, file)
+        XCTAssertFalse(file.unicodeScalars.contains { $0.value == 0x2028 }, file)
+    }
 }

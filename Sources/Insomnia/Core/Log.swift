@@ -23,12 +23,28 @@ enum Log {
         append(level: "error", message)
     }
 
-    /// A hand-edited config can put CR/LF in an SSID, tmux target or app
-    /// id. Keep each message on one line in the plain-text file; the unified
-    /// log still receives the original private message above.
+    /// A hand-edited config can put control characters in an SSID, tmux
+    /// target or app id. Keep each message on one line in the plain-text
+    /// file and make ANSI, bidi and other control characters visible, so a
+    /// message cannot repaint a terminal or spoof a line. The unified log
+    /// still receives the original private message above.
     static func escapedForFile(_ message: String) -> String {
-        message.replacingOccurrences(of: "\r", with: #"\r"#)
-            .replacingOccurrences(of: "\n", with: #"\n"#)
+        var result = ""
+        for scalar in message.unicodeScalars {
+            switch scalar.value {
+            case 0x0A: result += #"\n"#
+            case 0x0D: result += #"\r"#
+            case 0x09: result += #"\t"#
+            case 0x1B: result += #"\e"#
+            case 0x7F: result += #"\u{7f}"#
+            case 0x00...0x1F, 0x80...0x9F,
+                 0x200E, 0x200F, 0x2028, 0x2029,
+                 0x202A...0x202E, 0x2066...0x2069:
+                result += String(format: #"\u{%x}"#, scalar.value)
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     static func append(level: String, _ message: String, paths: Paths = .fromEnvironment()) {
