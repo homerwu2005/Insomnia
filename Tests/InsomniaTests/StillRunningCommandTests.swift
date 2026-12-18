@@ -813,6 +813,7 @@ final class StillRunningCommandTests: XCTestCase {
         XCTAssertEqual(replays.value, [true])
         XCTAssertFalse(m.lidEventDeferred)
         XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs.first?.volume, 0.6)
+        await waitUntil("the replayed close released the recovery lock") { (try? self.lockIsHeld()) == false }
         XCTAssertFalse(try lockIsHeld())
     }
 
