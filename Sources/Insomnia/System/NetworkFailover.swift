@@ -573,11 +573,23 @@ struct KeychainStore: KeychainStoring, @unchecked Sendable {
         self.prompts = prompts
     }
 
+    /// Strict UTF-8: never hand a corrupted password to CoreWLAN after
+    /// replacing invalid bytes with U+FFFD.
+    static func password(from data: Data) throws -> String {
+        guard let password = String(bytes: data, encoding: .utf8) else {
+            throw KeychainError(status: errSecDecode)
+        }
+        return password
+    }
+
     /// The item itself only. A replacement is never read: which save left
     /// it, and whether that save finished, is not known.
     func get(service: String, account: String) throws -> String? {
         let (status, data) = try read(service: service, account: account)
-        if status == errSecSuccess { return data.map { String(decoding: $0, as: UTF8.self) } }
+        if status == errSecSuccess {
+            guard let data else { return nil }
+            return try Self.password(from: data)
+        }
         if status == errSecItemNotFound { return nil }
         throw KeychainError(status: status)
     }
@@ -661,7 +673,16 @@ struct KeychainStore: KeychainStoring, @unchecked Sendable {
         let renamed = query(service: replacement, account: account, in: holder) as CFDictionary
         let changes = [kSecAttrService as String: service] as CFDictionary
         let renameStatus = try withPrompts(false) { calls.update(renamed, changes) }
-        guard renameStatus == errSecSuccess else { throw KeychainError(status: renameStatus) }
+        guard renameStatus == errSecSuccess else {
+            // The write reported success but the replacement may still hold
+            // the password. Verify the service actually changed before
+            // treating the swap as complete.
+            let (after, replacementData) = try read(service: replacement, account: account, in: holder)
+            if after == errSecSuccess, replacementData != nil {
+                Log.error("hotspot password replacement was not renamed; leaving it under the replacement service for the next save")
+            }
+            throw KeychainError(status: renameStatus)
+        }
     }
 
     /// One prompt-free, in-place change of an item's value; for items this

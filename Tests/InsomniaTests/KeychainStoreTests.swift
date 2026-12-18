@@ -97,6 +97,13 @@ extension LegacyKeychain.PromptSwitch {
 /// item on a save) are covered by `KeychainStoreReplaceTests` through the
 /// model.
 final class KeychainStoreTests: XCTestCase {
+    func testStoredPasswordMustBeValidUTF8() throws {
+        XCTAssertEqual(try KeychainStore.password(from: Data("hotspot-\u{00E9}".utf8)), "hotspot-\u{00E9}")
+        XCTAssertThrowsError(try KeychainStore.password(from: Data([0xC3, 0x28]))) { error in
+            XCTAssertEqual((error as? KeychainError)?.status, errSecDecode)
+        }
+    }
+
     private typealias ItemCopyAccess = @convention(c) (SecKeychainItem, UnsafeMutablePointer<Unmanaged<SecAccess>?>) -> OSStatus
     private typealias AccessCopyACLList = @convention(c) (SecAccess, UnsafeMutablePointer<Unmanaged<CFArray>?>) -> OSStatus
     private typealias ACLCopyContents = @convention(c) (
