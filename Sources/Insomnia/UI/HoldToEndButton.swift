@@ -98,9 +98,9 @@ struct HoldToEndButton: View {
                 .accessibilityHidden(true)
             }
         }
-        .help("Hold to end the session")
-        .accessibilityLabel("End session")
-        .accessibilityHint("Press and hold")
+        .help(L10n.tr("Hold to end the session"))
+        .accessibilityLabel(L10n.tr("End session"))
+        .accessibilityHint(L10n.tr("Press and hold"))
         .accessibilityAction { if isEnabled { action() } }
         .onChange(of: isEnabled) { _, enabled in
             if !enabled { cancelHold() }

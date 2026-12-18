@@ -39,7 +39,7 @@ final class LidCloseCopyTests: XCTestCase {
     func testSettingsShowsTheMicrophoneNoteUnderTheMuteToggle() throws {
         let lid = flattened(try lidSection())
         XCTAssertTrue(
-            lid.contains(#"Toggle(isOn: manager.binding(\.muteOnLidClose)) { Text("Mute audio") Text(Self.microphoneNote) }"#),
+            lid.contains(#"Toggle(isOn: manager.binding(\.muteOnLidClose)) { Text(L10n.tr("Mute audio")) Text(Self.microphoneNote) }"#),
             lid)
     }
 
@@ -54,6 +54,6 @@ final class LidCloseCopyTests: XCTestCase {
         let lid = try lidSection()
         XCTAssertTrue(lid.contains("if let notice = manager.config.lidCloseDefaultsNotice"))
         XCTAssertTrue(lid.contains("Text(notice.settingsLine)"))
-        XCTAssertTrue(lid.contains(#"Button("Dismiss") { manager.dismissLidCloseNotice() }"#))
+        XCTAssertTrue(lid.contains(#"Button(L10n.tr("Dismiss")) { manager.dismissLidCloseNotice() }"#))
     }
 }

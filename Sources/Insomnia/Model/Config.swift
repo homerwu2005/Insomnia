@@ -20,7 +20,16 @@ struct Config: Codable, Equatable, Sendable {
         case popover
     }
 
+    /// UI language. Stored as a stable identifier, not a display name.
+    /// A config.json without this key gets Simplified Chinese, as requested
+    /// for new installs. The label never changes the app name, Insomnia.
+    enum Language: String, Codable, CaseIterable, Sendable {
+        case english
+        case chinese
+    }
+
     var menuBarMode: MenuBarMode = .pills
+    var language: Language = .chinese
 
     /// Boolean access for Compact-only controls. Turning it off must not
     /// replace another selected mode, such as Minimal.
@@ -286,6 +295,7 @@ struct Config: Codable, Equatable, Sendable {
             let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
             menuBarMode = try legacy.decodeIfPresent(Bool.self, forKey: .compactMode) == true ? .compact : .pills
         }
+        language = (try? c.decodeIfPresent(Language.self, forKey: .language)) ?? d.language
         oneClickStart = try c.decodeIfPresent(Bool.self, forKey: .oneClickStart) ?? d.oneClickStart
         doubleClickToggles = try c.decodeIfPresent(Bool.self, forKey: .doubleClickToggles) ?? d.doubleClickToggles
         let decodedPresets = try c.decodeIfPresent([TimeInterval].self, forKey: .presets) ?? d.presets

@@ -86,15 +86,15 @@ enum StatusMenu {
         let actions: [Item]
     }
 
-    static let endSessionTitle = "End session"
-    static let settingsTitle = "Settings\u{2026}"
-    static let quitTitle = "Quit Insomnia"
+    static var endSessionTitle: String { L10n.tr("End session") }
+    static var settingsTitle: String { L10n.tr("Settings…") }
+    static var quitTitle: String { L10n.tr("Quit Insomnia") }
     static let warningSymbol = "exclamationmark.triangle.fill"
 
     /// The time-left line, from the session's minute-granularity text
     /// ("2h 14m").
     static func remainingLine(_ remaining: String) -> String {
-        "Time left: \(remaining)"
+        L10n.tr("Time left: %@", remaining)
     }
 
     /// Disabled status lines, a separator, then session and app actions. Empty
@@ -155,7 +155,7 @@ enum StatusMenu {
             // live item so the relaunch is still one click away, as it was
             // from the popover this menu replaced.
             for browser in throttledBrowsers {
-                out.append(Item(title: "Relaunch \(browser.name) unthrottled", kind: .relaunchBrowser(browser)))
+                out.append(Item(title: L10n.tr("Relaunch %@ unthrottled", browser.name), kind: .relaunchBrowser(browser)))
             }
         }
         for problem in relaunchProblems.compactMap(present) {
@@ -180,7 +180,7 @@ enum StatusMenu {
         }
         for waiting in outputsWaiting {
             out.append(Item(title: "\u{26A0} \(SessionManager.stillMutedLine(waiting))", kind: .warning))
-            out.append(Item(title: "Stop waiting for \(waiting.label)", kind: .stopWaitingForOutput(waiting)))
+            out.append(Item(title: L10n.tr("Stop waiting for %@", waiting.label), kind: .stopWaitingForOutput(waiting)))
         }
         if !out.isEmpty {
             out.append(Item(title: "", kind: .separator))
@@ -235,7 +235,7 @@ enum StatusMenu {
             // The warning alone is a dead end; each throttled browser gets a
             // button so the relaunch is one click away.
             for browser in throttledBrowsers {
-                out.append(Item(title: "Relaunch \(browser.name) unthrottled", kind: .relaunchBrowser(browser)))
+                out.append(Item(title: L10n.tr("Relaunch %@ unthrottled", browser.name), kind: .relaunchBrowser(browser)))
             }
         }
         for problem in relaunchProblems.compactMap(present) {
@@ -260,7 +260,7 @@ enum StatusMenu {
         }
         for waiting in outputsWaiting {
             out.append(Item(title: SessionManager.stillMutedLine(waiting), kind: .warning))
-            out.append(Item(title: "Stop waiting for \(waiting.label)", kind: .stopWaitingForOutput(waiting)))
+            out.append(Item(title: L10n.tr("Stop waiting for %@", waiting.label), kind: .stopWaitingForOutput(waiting)))
         }
         return out
     }
@@ -371,15 +371,16 @@ final class StatusMenuLabel: NSView {
 /// anything. Pure so the copy is testable; the controller shows it as an
 /// NSAlert.
 struct RelaunchPrompt: Equatable {
-    static let confirmTitle = "Quit and relaunch"
-    static let cancelTitle = "Cancel"
+    static var confirmTitle: String { L10n.tr("Quit and relaunch") }
+    static var cancelTitle: String { L10n.tr("Cancel") }
 
     let title: String
     let message: String
 
     init(browser name: String) {
-        title = "Quit and relaunch \(name)?"
-        message = "Insomnia quits \(name) and opens it again with the two flags that stop it throttling hidden windows. Your windows and tabs come back only if \(name) is set to reopen them on startup. If \(name) has not quit after \(Int(BrowserThrottle.quitTimeout)) s, nothing is relaunched."
+        title = L10n.tr("Quit and relaunch %@?", name)
+        message = L10n.tr("Insomnia quits %@ and opens it again with the two flags that stop it throttling hidden windows. Your windows and tabs come back only if %@ is set to reopen them on startup. If %@ has not quit after %d s, nothing is relaunched.", name, name, name)
+            .replacingOccurrences(of: "%d", with: String(Int(BrowserThrottle.quitTimeout)))
     }
 }
 
@@ -398,25 +399,25 @@ enum ErrorSummary {
 
     /// Longest fallback summary, about two lines of the popover's callout text.
     static let maxLength = 90
-    static let reinstall = " Reinstall with scripts/install.sh."
+    static var reinstall: String { " " + L10n.tr("Reinstall with scripts/install.sh.") }
 
     /// Known prefixes and what they mean, most specific first.
     static let known: [(prefix: String, summary: String)] = [
-        ("could not arm backstop:", "Couldn\u{2019}t arm the recovery backstop."),
-        ("could not confirm backstop:", "Couldn\u{2019}t confirm the recovery backstop."),
-        ("could not arm recovery agent", "Couldn\u{2019}t arm the recovery backstop."),
-        ("recovery agent could not be confirmed:", "Couldn\u{2019}t confirm the recovery backstop."),
-        ("could not disable sleep:", "Couldn\u{2019}t keep the Mac awake."),
-        ("could not restore sleep:", "Couldn\u{2019}t give sleep back to macOS."),
-        ("could not re-apply sleep guard:", "Couldn\u{2019}t re-apply the sleep setting."),
-        ("could not journal sleep guard:", "Couldn\u{2019}t record the sleep setting on disk."),
-        ("could not enable low power mode:", "Couldn\u{2019}t turn on Low Power Mode."),
-        ("could not clear low power mode:", "Couldn\u{2019}t turn Low Power Mode back off."),
+        ("could not arm backstop:", L10n.tr("Couldn’t arm the recovery backstop.")),
+        ("could not confirm backstop:", L10n.tr("Couldn’t confirm the recovery backstop.")),
+        ("could not arm recovery agent", L10n.tr("Couldn’t arm the recovery backstop.")),
+        ("recovery agent could not be confirmed:", L10n.tr("Couldn’t confirm the recovery backstop.")),
+        ("could not disable sleep:", L10n.tr("Couldn’t keep the Mac awake.")),
+        ("could not restore sleep:", L10n.tr("Couldn’t give sleep back to macOS.")),
+        ("could not re-apply sleep guard:", L10n.tr("Couldn’t re-apply the sleep setting.")),
+        ("could not journal sleep guard:", L10n.tr("Couldn’t record the sleep setting on disk.")),
+        ("could not enable low power mode:", L10n.tr("Couldn’t turn on Low Power Mode.")),
+        ("could not clear low power mode:", L10n.tr("Couldn’t turn Low Power Mode back off.")),
         ("low power mode may be on and could not be switched off:", "Low Power Mode may still be on."),
-        ("could not write session:", "Couldn\u{2019}t save the session to disk."),
-        ("could not remove session.json:", "Couldn\u{2019}t remove the ended session from disk."),
-        ("start refused:", "Couldn\u{2019}t start yet."),
-        ("start refused, nothing changed:", "Couldn\u{2019}t start: the saved session can\u{2019}t be read."),
+        ("could not write session:", L10n.tr("Couldn’t save the session to disk.")),
+        ("could not remove session.json:", L10n.tr("Couldn’t remove the ended session from disk.")),
+        ("start refused:", L10n.tr("Couldn’t start yet.")),
+        ("start refused, nothing changed:", L10n.tr("Couldn’t start: the saved session can’t be read.")),
     ]
 
     static func summarize(_ text: String) -> Summary {
@@ -427,7 +428,7 @@ enum ErrorSummary {
             .max(by: { $0.prefix.count < $1.prefix.count }) {
             var short = match.summary
             if lower.contains("sudo: a password is required") {
-                short += " sudo asked for a password."
+                short += " " + L10n.tr("sudo asked for a password.")
             } else if lower.contains("install.sh") {
                 short += reinstall
             }

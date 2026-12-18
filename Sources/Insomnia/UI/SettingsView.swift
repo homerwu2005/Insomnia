@@ -107,17 +107,16 @@ struct SettingsView: View {
     }
 
     /// Under the keep-awake toggle.
-    static let keepScreenAwakeNote = "Off by default. When on, the display never turns off on its own during a session, so the screen saver never starts and the screen never locks while idle, and agents that drive the screen keep working. With the lid closed the display goes to brightness 0 instead of sleeping. \"Lock the screen\" under When the lid closes still locks it at a lid close. When the session ends, idle display sleep and the lock come back. Anyone who opens the Mac during the session finds it unlocked, unless a lid close locked it."
+    static var keepScreenAwakeNote: String { L10n.tr("Off by default. When on, the display never turns off on its own during a session, so the screen saver never starts and the screen never locks while idle, and agents that drive the screen keep working. With the lid closed the display goes to brightness 0 instead of sleeping. \"Lock the screen\" under When the lid closes still locks it at a lid close. When the session ends, idle display sleep and the lock come back. Anyone who opens the Mac during the session finds it unlocked, unless a lid close locked it.") }
 
     /// Under the mute toggle and in the README. Apple Platform Security,
     /// "Hardware microphone disconnect".
-    nonisolated static let microphoneNote =
-        "On Mac laptops with Apple silicon or a T2 chip, closing the lid disconnects the "
-        + "built-in microphone in hardware. Recording a meeting with the lid closed needs "
-        + "AirPods or an external mic."
+    nonisolated static var microphoneNote: String {
+        L10n.tr("On Mac laptops with Apple silicon or a T2 chip, closing the lid disconnects the built-in microphone in hardware. Recording a meeting with the lid closed needs AirPods or an external mic.")
+    }
 
     private var lidSection: some View {
-        Section("When the lid closes") {
+        Section(L10n.tr("When the lid closes")) {
             // The one-time lid-close update, for a user who has
             // notifications turned off. Stays until dismissed.
             if let notice = manager.config.lidCloseDefaultsNotice {
@@ -125,15 +124,15 @@ struct SettingsView: View {
                     Text(notice.settingsLine)
                         .font(.callout)
                     Spacer()
-                    Button("Dismiss") { manager.dismissLidCloseNotice() }
+                    Button(L10n.tr("Dismiss")) { manager.dismissLidCloseNotice() }
                 }
             }
             Toggle(isOn: manager.binding(\.lockScreenOnLidClose)) {
-                Text("Lock the screen")
+                Text(L10n.tr("Lock the screen"))
                 Text("On: closing the lid during a session locks the screen, and opening it asks for your login password. Command-line agents and browser automation keep running; agents that work through the screen, such as computer use, wait until you sign in. Off: the Mac stays signed in with the lid closed. A lid closed on an external display does not lock until the display is unplugged.")
             }
             Toggle(
-                "Turn off the display and keyboard backlight",
+                "Turn off the display and keyboard backlight".l10n,
                 isOn: manager.binding(\.darkenDisplayOnLidClose))
             ForEach(manager.darkenRefusals, id: \.self) { reason in
                 Text(reason)
@@ -141,55 +140,55 @@ struct SettingsView: View {
                     .foregroundStyle(.orange)
             }
             Toggle(isOn: manager.binding(\.muteOnLidClose)) {
-                Text("Mute audio")
+                Text(L10n.tr("Mute audio"))
                 Text(Self.microphoneNote)
             }
             // A floor input: the manager applies a change at once
             // (`SessionManager.floorInputsChanged`).
-            Toggle("Turn on Low Power Mode", isOn: manager.binding(\.lowPowerOnLidClose))
+            Toggle(L10n.tr("Turn on Low Power Mode").l10n, isOn: manager.binding(\.lowPowerOnLidClose))
         }
     }
 
     private var agentSection: some View {
-        Section("Apps") {
+        Section(L10n.tr("Apps")) {
             LabeledContent {
             } label: {
-                Text("Keep running")
+                Text(L10n.tr("Keep running"))
                 Text(RunningApps.summary(of: manager.config.apps(with: .keepRunning)))
             }
             LabeledContent {
             } label: {
-                Text("Freeze when lid closes")
+                Text(L10n.tr("Freeze when lid closes"))
                 Text(RunningApps.summary(of: manager.config.apps(with: .freeze)))
             }
             HStack {
                 Spacer()
-                Button("Edit Apps\u{2026}") { editingApps = true }
+                Button(L10n.tr("Edit Apps…")) { editingApps = true }
             }
         }
     }
 
     private var powerSection: some View {
-        Section("Battery") {
-            Picker("Turn on Low Power Mode below", selection: lowPowerFloor) {
+        Section(L10n.tr("Battery")) {
+            Picker(L10n.tr("Turn on Low Power Mode below").l10n, selection: lowPowerFloor) {
                 floorLevels(through: 100, keeping: manager.config.lowPowerFloor)
             }
             Picker(selection: endFloor) {
                 floorLevels(through: Config.maxEndFloor, keeping: manager.config.endFloor)
             } label: {
-                Text("End the session below")
+                Text(L10n.tr("End the session below"))
                 Text(
                     "Stays below the Low Power Mode level. Moving one onto the other moves it "
                         + "along, and Never for Low Power Mode turns this off.")
             }
             Toggle(isOn: manager.binding(\.thermalRules)) {
-                Text("Protect against overheating")
+                Text(L10n.tr("Protect against overheating"))
                 Text(
                     "Turns on Low Power Mode when the Mac runs hot, and ends the session "
                         + "if it gets critically hot.")
             }
             Toggle(isOn: manager.binding(\.thermalHoldUntilNominal)) {
-                Text("Keep Low Power Mode on until the Mac fully cools")
+                Text(L10n.tr("Keep Low Power Mode on until the Mac fully cools"))
                 Text(
                     "On: Low Power Mode turned on for heat stays on until the thermal state "
                         + "is back to nominal. Off: it goes off once the state drops below "
@@ -216,18 +215,18 @@ struct SettingsView: View {
 
     private func floorLevels(through max: Int, keeping current: Int) -> some View {
         ForEach(Config.floorChoices(through: max, keeping: current), id: \.self) { level in
-            Text(level == 0 ? "Never" : "\(level)%").tag(level)
+            Text(level == 0 ? L10n.tr("Never") : "\(level)%").tag(level)
         }
     }
 
     private var networkSection: some View {
-        Section("If Wi-Fi drops") {
+        Section(L10n.tr("If Wi-Fi drops")) {
             LabeledContent {
-                Button(hotspotName.isEmpty ? "Set Up\u{2026}" : "Edit\u{2026}") {
+                Button(hotspotName.isEmpty ? L10n.tr("Set Up…") : L10n.tr("Edit…")) {
                     editingHotspot = true
                 }
             } label: {
-                Text("Join an iPhone hotspot")
+                Text(L10n.tr("Join an iPhone hotspot"))
                 Text(hotspotSummary)
             }
             // What the failover last found wrong with the saved password.
@@ -248,11 +247,11 @@ struct SettingsView: View {
     private var hotspotSummary: String {
         let panes = manager.config.tmuxTargets.count
         let nudges = panes == 0 ? "" : ", nudges \(panes) tmux \(panes == 1 ? "pane" : "panes")"
-        return (hotspotName.isEmpty ? "Not set up" : hotspotName) + nudges
+        return (hotspotName.isEmpty ? L10n.tr("Not set up") : hotspotName) + nudges
     }
 
     private var appSection: some View {
-        Section("General") {
+        Section(L10n.tr("General")) {
             Picker(selection: manager.binding(\.menuBarMode)) {
                 ForEach(Config.MenuBarMode.allCases, id: \.self) { style in
                     Text(Self.styleName(style)).tag(style)
@@ -262,7 +261,7 @@ struct SettingsView: View {
                 Text(Self.styleDescription(manager.config.menuBarMode))
             }
             Toggle(isOn: manager.binding(\.doubleClickToggles)) {
-                Text("Start or end a session with a double click")
+                Text(L10n.tr("Start or end a session with a double click"))
                 Text(Self.doubleClickDescription(manager.config.menuBarMode))
             }
             .disabled(manager.config.menuBarMode == .minimal)
@@ -280,49 +279,55 @@ struct SettingsView: View {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
             } else if manager.config.defaultEndsToday {
-                Picker("Default session length", selection: manager.binding(\.todayEndHour)) {
+                Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.todayEndHour)) {
                     ForEach(0..<24, id: \.self) { hour in
                         Text(Self.hourLabel(hour)).tag(hour)
                     }
                 }
                 .help("The next \(Self.hourLabel(manager.config.todayEndHour)) in Beijing time; tomorrow if that hour has passed")
             } else {
-                Picker("Default session length", selection: manager.binding(\.defaultPreset)) {
+                Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.defaultPreset)) {
                     ForEach(lengths, id: \.self) { length in
                         Text(Self.lengthLabel(length)).tag(length)
                     }
                 }
             }
-            Picker("Default field", selection: defaultField) {
+            Picker(L10n.tr("Default field").l10n, selection: defaultField) {
                 ForEach(DurationInput.Field.allCases, id: \.self) { field in
                     Text(field.placeholder).tag(FieldChoice.field(field))
                 }
-                Text("Today").tag(FieldChoice.today)
+                Text(L10n.tr("Today")).tag(FieldChoice.today)
             }
-            .help("The pill that is focused when the pills open, or Today for a session ending at the chosen Beijing hour")
-            Picker("Countdown", selection: manager.binding(\.countdownStyle)) {
-                Text("Time left").tag(CountdownStyle.remaining)
-                Text("End time").tag(CountdownStyle.endTime)
+            .help(L10n.tr("The pill that is focused when the pills open, or Today for a session ending at the chosen Beijing hour"))
+            Picker(L10n.tr("Countdown").l10n, selection: manager.binding(\.countdownStyle)) {
+                Text(L10n.tr("Time left")).tag(CountdownStyle.remaining)
+                Text(L10n.tr("End time")).tag(CountdownStyle.endTime)
             }
-            .help("What the menu bar shows during a session")
+            .help(L10n.tr("What the menu bar shows during a session"))
             // Apply it now if a session is running.
             .onChange(of: manager.config.countdownStyle) { manager.countdownStyleChanged() }
-            Toggle(isOn: manager.binding(\.showMenuBarCountdown)) {
-                Text("Show the countdown in the menu bar")
-                Text("Off: the eye alone shows a session, open while one runs and closed when none does. Right-click it for the time left and End session; click it to add time.")
+            Picker(L10n.tr("Language").l10n, selection: manager.binding(\.language)) {
+                ForEach(Config.Language.allCases, id: \.self) { language in
+                    Text(Self.languageName(language)).tag(language)
+                }
             }
-            Toggle("Keep the screen on and unlocked", isOn: manager.binding(\.keepScreenAwake))
+            .onChange(of: manager.config.language) { L10n.language = manager.config.language }
+            Toggle(isOn: manager.binding(\.showMenuBarCountdown)) {
+                Text(L10n.tr("Show the countdown in the menu bar"))
+                Text(L10n.tr("Off: the eye alone shows a session, open while one runs and closed when none does. Right-click it for the time left and End session; click it to add time."))
+            }
+            Toggle(L10n.tr("Keep the screen on and unlocked").l10n, isOn: manager.binding(\.keepScreenAwake))
                 .onChange(of: manager.config.keepScreenAwake) { manager.syncScreenAwake() }
             Text(Self.keepScreenAwakeNote)
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Toggle(isOn: manager.binding(\.sessionSounds)) {
-                Text("Play a sound when you start or end a session")
-                Text("Only for a start or an end you ask for in the menu bar, and not while the displays sleep or the lid is closed.")
+                Text(L10n.tr("Play a sound when you start or end a session"))
+                Text(L10n.tr("Only for a start or an end you ask for in the menu bar, and not while the displays sleep or the lid is closed."))
             }
-            Toggle("Open at login", isOn: launchAtLogin)
+            Toggle(L10n.tr("Open at login").l10n, isOn: launchAtLogin)
             loginItemNote
-            LabeledContent("Version") {
+            LabeledContent(L10n.tr("Version")) {
                 Text(AppBuild.current.label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -337,23 +342,30 @@ struct SettingsView: View {
         }
     }
 
+    static func languageName(_ language: Config.Language) -> String {
+        switch language {
+        case .english: L10n.tr("English")
+        case .chinese: L10n.tr("简体中文")
+        }
+    }
+
     /// What Settings calls each menu bar style.
     static func styleName(_ style: Config.MenuBarMode) -> String {
         switch style {
-        case .pills: "Pills"
-        case .compact: "Compact"
-        case .minimal: "Minimal"
-        case .popover: "Popover"
+        case .pills: L10n.tr("Pills")
+        case .compact: L10n.tr("Compact")
+        case .minimal: L10n.tr("Minimal")
+        case .popover: L10n.tr("Popover")
         }
     }
 
     /// One line under the menu bar picker on what the chosen style does.
     static func styleDescription(_ style: Config.MenuBarMode) -> String {
         switch style {
-        case .pills: "Duration pills and the countdown beside the eye."
-        case .compact: "Only the eye. A click opens the pills in a panel."
-        case .minimal: "A ring for the time left. Click adds, hold ends."
-        case .popover: "The eye and its countdown. Any click opens a popover."
+        case .pills: L10n.tr("Duration pills and the countdown beside the eye.")
+        case .compact: L10n.tr("Only the eye. A click opens the pills in a panel.")
+        case .minimal: L10n.tr("A ring for the time left. Click adds, hold ends.")
+        case .popover: L10n.tr("The eye and its countdown. Any click opens a popover.")
         }
     }
 

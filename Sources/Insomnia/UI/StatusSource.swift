@@ -82,15 +82,15 @@ enum StatusLines {
     /// "Lid: closed · 4.1 W · 82% · Thermal: serious". Unknown parts are
     /// omitted, and so is a nominal thermal state.
     static func machine(lidClosed: Bool, watts: Double?, batteryPercent: Int?, isCharging: Bool, thermal: ProcessInfo.ThermalState = .nominal) -> String {
-        var parts: [String] = ["Lid: \(lidClosed ? "closed" : "open")"]
+        var parts: [String] = [L10n.tr(lidClosed ? "Lid: closed" : "Lid: open")]
         if let w = watts {
             parts.append(String(format: "%.1f W", w))
         }
         if let p = batteryPercent {
-            parts.append(isCharging ? "\(p)% charging" : "\(p)%")
+            parts.append(isCharging ? L10n.tr("%@% charging", String(p)) : "\(p)%")
         }
         if thermal != .nominal {
-            parts.append("Thermal: \(PowerMonitor.name(thermal))")
+            parts.append(L10n.tr("Thermal: %@", PowerMonitor.name(thermal)))
         }
         return parts.joined(separator: " \u{00B7} ")
     }
@@ -99,7 +99,7 @@ enum StatusLines {
     /// widen the machine status line. Preserve the supplied display name.
     static func network(wifiSSID: String?) -> String? {
         guard let ssid = wifiSSID, !ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return "Wi-Fi: \(ssid)"
+        return L10n.tr("Wi-Fi: %@", ssid)
     }
 
     /// "Low Power Mode set by Insomnia · 3 apps frozen · Docker paused",
@@ -109,16 +109,16 @@ enum StatusLines {
     static func actions(frozenCount: Int, dockerPaused: Bool, lastGap: TimeInterval?, lowPower: Bool = false) -> String? {
         var parts: [String] = []
         if lowPower {
-            parts.append("Low Power Mode set by Insomnia")
+            parts.append(L10n.tr("Low Power Mode set by Insomnia"))
         }
         if frozenCount > 0 {
-            parts.append(frozenCount == 1 ? "1 app frozen" : "\(frozenCount) apps frozen")
+            parts.append(frozenCount == 1 ? L10n.tr("1 app frozen") : L10n.tr("%d apps frozen", frozenCount))
         }
         if dockerPaused {
-            parts.append("Docker paused")
+            parts.append(L10n.tr("Docker paused"))
         }
         if let gap = lastGap, gap > 0 {
-            parts.append("last gap \(Int(gap.rounded()))s")
+            parts.append(L10n.tr("last gap %@s", String(Int(gap.rounded()))))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
@@ -130,7 +130,7 @@ enum StatusLines {
     /// none (`HotspotFailoverRow`), and the Wi-Fi row when there is no
     /// network to name.
     static func machine(lidClosed: Bool, watts: Double?, wifi: WiFiStatusName.Display?, batteryPercent: Int?, isCharging: Bool, timeRemaining: BatteryTimeRemaining? = nil, thermal: ProcessInfo.ThermalState = .nominal, failover: StatusMenu.Item? = nil) -> [StatusMenu.Item] {
-        var rows = [StatusMenu.Item(title: lidClosed ? "Lid closed" : "Lid open", kind: .info, symbol: "laptopcomputer")]
+        var rows = [StatusMenu.Item(title: L10n.tr(lidClosed ? "Lid closed" : "Lid open"), kind: .info, symbol: "laptopcomputer")]
         // Plugged in at the charge limit the battery reports charging but
         // draws nothing: "80% · Charging 0.0 W" says the wrong thing. Under
         // half a watt the draw is left out and the row says the Mac is on
@@ -147,7 +147,7 @@ enum StatusLines {
             rows.append(StatusMenu.Item(title: title, kind: .info, symbol: symbol))
         }
         if thermal != .nominal {
-            rows.append(StatusMenu.Item(title: "Thermal: \(PowerMonitor.name(thermal))", kind: .info, symbol: thermal == .fair ? "thermometer.medium" : "thermometer.high"))
+            rows.append(StatusMenu.Item(title: L10n.tr("Thermal: %@", PowerMonitor.name(thermal)), kind: .info, symbol: thermal == .fair ? "thermometer.medium" : "thermometer.high"))
         }
         if let failover {
             rows.append(failover)
@@ -168,20 +168,20 @@ enum StatusLines {
         // One decimal only where it says something: "4.1 W", "51 W".
         let draw = watts.flatMap { abs($0) >= 0.5 ? abs($0) : nil }.map { $0 < 10 ? String(format: "%.1f W", $0) : String(format: "%.0f W", $0) }
         if idleOnAdapter {
-            parts.append("On power adapter")
+            parts.append(L10n.tr("On power adapter"))
         } else if drainingOnAdapter {
-            parts.append("On power adapter")
+            parts.append(L10n.tr("On power adapter"))
             if let draw { parts.append(draw) }
         } else if isCharging {
-            parts.append(draw.map { "Charging \($0)" } ?? "Charging")
+            parts.append(draw.map { L10n.tr("Charging %@", $0) } ?? L10n.tr("Charging"))
         } else if let draw {
             parts.append(draw)
         }
         if !idleOnAdapter, let time = timeRemaining {
             switch time {
-            case let .untilEmpty(minutes) where !isCharging: parts.append("\(clock(minutes: minutes)) left")
-            case let .untilFull(minutes) where isCharging: parts.append("\(clock(minutes: minutes)) to full")
-            case .calculating: parts.append("Calculating\u{2026}")
+            case let .untilEmpty(minutes) where !isCharging: parts.append(L10n.tr("%@ left", clock(minutes: minutes)))
+            case let .untilFull(minutes) where isCharging: parts.append(L10n.tr("%@ to full", clock(minutes: minutes)))
+            case .calculating: parts.append(L10n.tr("Calculating…"))
             default: break
             }
         }

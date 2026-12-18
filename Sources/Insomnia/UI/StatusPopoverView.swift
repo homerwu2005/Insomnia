@@ -190,7 +190,7 @@ struct StatusPopoverView: View {
             Spacer(minLength: 0)
             // Greyed out until the fields hold a time: every field in range
             // and something above zero. The presets cover "just start".
-            Button(running ? "Extend" : "Start", action: actions.commit)
+            Button(running ? L10n.tr("Extend") : L10n.tr("Start"), action: actions.commit)
                 .buttonStyle(PopoverButtonStyle(kind: .prominent))
                 .disabled(starting || ending || !model.popoverInput.isValid)
         }
@@ -201,7 +201,7 @@ struct StatusPopoverView: View {
         }
     }
 
-    static let customTitle = "Custom"
+    static var customTitle: String { L10n.tr("Custom") }
 
     /// Presets while idle (they start at once), +30m and +1h while running
     /// (they extend at once), and Custom, which puts the fields out or away.
@@ -238,8 +238,8 @@ struct StatusPopoverView: View {
             chipText(Self.customTitle)
         }
         .buttonStyle(PopoverButtonStyle(kind: .chip, selected: model.customShown))
-        .accessibilityValue(model.customShown ? "Shown" : "Hidden")
-        .help("Type a time in days, hours and minutes")
+        .accessibilityValue(L10n.tr(model.customShown ? "Shown" : "Hidden"))
+        .help(L10n.tr("Type a time in days, hours and minutes"))
     }
 
     private func chipText(_ text: String) -> some View {

@@ -19,16 +19,16 @@ struct DurationInput: Equatable, Sendable {
 
         var placeholder: String {
             switch self {
-            case .days: return "Days"
-            case .hours: return "Hours"
-            case .minutes: return "Minutes"
+            case .days: return L10n.tr("Days")
+            case .hours: return L10n.tr("Hours")
+            case .minutes: return L10n.tr("Minutes")
             }
         }
 
         /// Tooltip on the pill or the popover's field.
         var help: String {
             switch self {
-            case .days: return "Up to \(DurationInput.maxDays) days"
+            case .days: return L10n.tr("Up to %@ days", String(DurationInput.maxDays))
             case .hours: return "0\u{2013}\(DurationInput.maxHours)"
             case .minutes: return "0\u{2013}\(DurationInput.maxMinutes)"
             }

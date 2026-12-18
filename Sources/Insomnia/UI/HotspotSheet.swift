@@ -29,7 +29,7 @@ struct HotspotSheet: View {
         // long tmux list then keeps Done on screen and scrolls to Add.
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+                Button(L10n.tr("Done")) { dismiss() }
                     // A save that fails after the sheet closes would put its
                     // notice in a sheet no one sees.
                     .disabled(hotspot.saving)
@@ -54,8 +54,8 @@ struct HotspotSheet: View {
     private var hotspotSection: some View {
         Section {
             TextField(
-                "Hotspot name", text: manager.binding(\.hotspotSSID),
-                prompt: Text("Choose or type a name")
+                "Hotspot name".l10n, text: manager.binding(\.hotspotSSID),
+                prompt: Text(L10n.tr("Choose or type a name"))
             )
             .textInputSuggestions {
                 ForEach(suggestions, id: \.self) { name in
@@ -63,12 +63,12 @@ struct HotspotSheet: View {
                         .textInputCompletion(name)
                 }
             }
-            LabeledContent("Password") {
+            LabeledContent(L10n.tr("Password")) {
                 HStack {
                     SecureField(
-                        "Password",
+                        "Password".l10n,
                         text: Binding(get: { hotspot.password }, set: { hotspot.edit($0) }),
-                        prompt: Text("Required")
+                        prompt: Text(L10n.tr("Required"))
                     )
                     .labelsHidden()
                     .onSubmit(savePassword)
@@ -84,19 +84,17 @@ struct HotspotSheet: View {
             LabeledContent {
                 locationAccess
             } label: {
-                Text("Location access")
+                Text(L10n.tr("Location access"))
                 // macOS has no when-in-use grant for Mac apps: the grant is
                 // recorded as Location Services access for Insomnia.
                 Text(
-                    "macOS needs it to show Wi-Fi network names. "
-                        + "Insomnia never reads your location.")
+                    L10n.tr("macOS needs it to show Wi-Fi network names. Insomnia never reads your location."))
             }
         } header: {
-            Text("iPhone hotspot")
+            Text(L10n.tr("iPhone hotspot"))
         } footer: {
             Text(
-                "If Wi-Fi drops during a session, Insomnia joins this hotspot. The password stays "
-                    + "in your login keychain; after a reinstall, enter it again.")
+                L10n.tr("If Wi-Fi drops during a session, Insomnia joins this hotspot. The password stays in your login keychain; after a reinstall, enter it again."))
         }
     }
 
@@ -109,9 +107,9 @@ struct HotspotSheet: View {
     private var locationAccess: some View {
         switch locationPermission.authorizationStatus {
         case .notDetermined:
-            Button("Allow\u{2026}") { locationPermission.requestWhenInUse() }
+            Button(L10n.tr("Allow…")) { locationPermission.requestWhenInUse() }
         case .denied:
-            Button("Open Location Services") { locationPermission.openLocationServicesSettings() }
+            Button(L10n.tr("Open Location Services")) { locationPermission.openLocationServicesSettings() }
         default:
             Text(locationPermission.statusDescription).foregroundStyle(.secondary)
         }
@@ -119,41 +117,40 @@ struct HotspotSheet: View {
 
     private var tmuxSection: some View {
         Section {
-            DisclosureGroup("Type \"continue\" into tmux after an outage") {
+            DisclosureGroup(L10n.tr("Type \"continue\" into tmux after an outage").l10n) {
                 Stepper(value: nudgeSeconds, in: 10...900, step: 10) {
                     LabeledContent(
-                        "After", value: "\(Int(manager.config.nudgeThreshold)) s offline")
+                        L10n.tr("After").l10n, value: L10n.tr("%@ s offline", String(Int(manager.config.nudgeThreshold))))
                 }
                 Text(
-                    "Only panes marked with this command are nudged. "
-                        + "Mark a pane you don't type in.")
+                    L10n.tr("Only panes marked with this command are nudged. Mark a pane you don’t type in."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Text(TmuxNudge.markCommand())
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                 Toggle(isOn: manager.binding(\.tmuxNudgePressesEnter)) {
-                    Text("Press Enter after continue")
-                    Text("Enter also submits anything already typed in that pane.")
+                    Text(L10n.tr("Press Enter after continue"))
+                    Text(L10n.tr("Enter also submits anything already typed in that pane."))
                 }
                 ForEach(manager.config.tmuxTargets, id: \.self) { target in
                     LabeledContent {
-                        Button("Remove", systemImage: "minus.circle.fill") {
+                        Button(L10n.tr("Remove"), systemImage: "minus.circle.fill") {
                             manager.updateConfig { $0.tmuxTargets.removeAll { $0 == target } }
                         }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .foregroundStyle(.secondary)
-                        .help("Remove")
+                        .help(L10n.tr("Remove"))
                     } label: {
                         Text(target).font(.system(.body, design: .monospaced))
                     }
                 }
                 HStack {
-                    TextField("Pane", text: $newTmuxTarget, prompt: Text("session:window.pane"))
+                    TextField(L10n.tr("Pane").l10n, text: $newTmuxTarget, prompt: Text("session:window.pane"))
                         .labelsHidden()
                         .onSubmit(addTmuxTarget)
-                    Button("Add", action: addTmuxTarget)
+                    Button(L10n.tr("Add"), action: addTmuxTarget)
                         .disabled(newTmuxTarget.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }

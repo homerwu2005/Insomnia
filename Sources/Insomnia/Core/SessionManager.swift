@@ -773,11 +773,13 @@ final class SessionManager {
                 }
             }
             self.config = c
+            L10n.language = config.language
             self.pendingLidCloseNotice = lidClose
         } else {
             // A fresh install gets defaults on disk. A corrupt file whose
             // original could not be moved aside is never overwritten.
             self.config = Config()
+            L10n.language = config.language
             if configLoadError == nil || configMovedAside {
                 do {
                     try store.saveConfig(self.config)

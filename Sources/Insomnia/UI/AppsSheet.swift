@@ -22,16 +22,15 @@ struct AppsSheet: View {
                     addMenu
                 }
             } header: {
-                Text("Apps")
+                Text(L10n.tr("Apps"))
             } footer: {
                 Text(
-                    "Apps that keep running are never frozen or slowed down during a session. "
-                        + "Listed apps this Mac doesn't have are left out.")
+                    L10n.tr("Apps that keep running are never frozen or slowed down during a session. Listed apps this Mac doesn’t have are left out."))
             }
             Section {
-                Picker("All other apps", selection: manager.binding(\.freezeAllApps)) {
-                    Text("Keep running").tag(false)
-                    Text("Freeze when lid closes").tag(true)
+                Picker(L10n.tr("All other apps").l10n, selection: manager.binding(\.freezeAllApps)) {
+                    Text(L10n.tr("Keep running")).tag(false)
+                    Text(L10n.tr("Freeze when lid closes")).tag(true)
                 }
                 if manager.config.freezeAllApps {
                     Text(otherAppsNote)
@@ -39,21 +38,20 @@ struct AppsSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Toggle(isOn: manager.binding(\.dockerRule)) {
-                    Text("Freeze Docker Desktop when it's idle")
+                    Text(L10n.tr("Freeze Docker Desktop when it's idle"))
                     Text(
-                        "Only when no containers are running. A container that starts at "
-                            + "that moment is frozen too.")
+                        L10n.tr("Only when no containers are running. A container that starts at that moment is frozen too."))
                 }
                 Toggle(isOn: manager.binding(\.disableAppNapForAgents)) {
-                    Text("Turn off App Nap for apps that keep running")
-                    Text("Keeps them at full speed in the background during a session.")
+                    Text(L10n.tr("Turn off App Nap for apps that keep running"))
+                    Text(L10n.tr("Keeps them at full speed in the background during a session."))
                 }
             }
         }
         .formStyle(.grouped)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+                Button(L10n.tr("Done")) { dismiss() }
             }
         }
         .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.application]) { result in
@@ -83,22 +81,22 @@ struct AppsSheet: View {
     private func row(for id: String) -> some View {
         LabeledContent {
             HStack {
-                Picker("When the lid closes", selection: rule(for: id)) {
-                    Text("Keep running").tag(AppRule.keepRunning)
-                    Text("Freeze when lid closes").tag(AppRule.freeze)
+                Picker(L10n.tr("When the lid closes").l10n, selection: rule(for: id)) {
+                    Text(L10n.tr("Keep running")).tag(AppRule.keepRunning)
+                    Text(L10n.tr("Freeze when lid closes")).tag(AppRule.freeze)
                 }
                 .labelsHidden()
                 .fixedSize()
                 // Apple apps and Docker Desktop never freeze from the list
                 // (`FreezePlanner.isDenied`).
                 .disabled(!freezable(id))
-                Button("Remove", systemImage: "minus.circle.fill") {
+                Button(L10n.tr("Remove"), systemImage: "minus.circle.fill") {
                     manager.updateConfig { $0.setRule(nil, for: id) }
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
-                .help("Remove")
+                .help(L10n.tr("Remove"))
             }
         } label: {
             Label {
@@ -120,13 +118,13 @@ struct AppsSheet: View {
     }
 
     private var addMenu: some View {
-        Menu("Add App") {
+        Menu(L10n.tr("Add App")) {
             let apps = RunningApps.candidates(excluding: manager.config.listedApps)
             ForEach(apps, id: \.bundleID) { app in
                 Button(app.name) { add(app.bundleID) }
             }
             if !apps.isEmpty { Divider() }
-            Button("Choose\u{2026}") { choosingApp = true }
+            Button(L10n.tr("Choose…")) { choosingApp = true }
         }
         .fixedSize()
     }
@@ -146,9 +144,8 @@ struct AppsSheet: View {
     }
 
     private var otherAppsNote: String {
-        let now = wouldFreeze.isEmpty ? "nothing else" : wouldFreeze.joined(separator: ", ")
-        return "Apple apps, Docker Desktop and apps agents rely on, such as editors, terminals, "
-            + "browsers and meeting apps, keep running. Would freeze now: \(now)."
+        let now = wouldFreeze.isEmpty ? L10n.tr("nothing else") : wouldFreeze.joined(separator: ", ")
+        return L10n.tr("Apple apps, Docker Desktop and apps agents rely on, such as editors, terminals, browsers and meeting apps, keep running. Would freeze now: %@", now)
     }
 
     /// Same planner as the lid-close action, over the apps running now.

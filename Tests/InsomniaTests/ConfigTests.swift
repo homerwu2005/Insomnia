@@ -128,6 +128,12 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.launchAtLoginInstall, "hash|/Applications/Insomnia.app[31m")
     }
 
+    func testLanguageDefaultsToChineseAndUnknownValuesFallBack() throws {
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data("{}".utf8)).language, .chinese)
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"language":"english"}"#.utf8)).language, .english)
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"language":"klingon"}"#.utf8)).language, .chinese)
+    }
+
     func testTodayHourClampsOnDecode() throws {
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"todayEndHour":30}"#.utf8)).todayEndHour, 23)
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"todayEndHour":-1}"#.utf8)).todayEndHour, 0)
@@ -147,6 +153,7 @@ final class ConfigTests: XCTestCase {
     func testEveryFieldSurvivesACodableRoundTrip() throws {
         var config = Config()
         config.menuBarMode = .minimal
+        config.language = .english
         config.oneClickStart = true
         config.doubleClickToggles = false
         config.presets = [60, 75.5, 12345]

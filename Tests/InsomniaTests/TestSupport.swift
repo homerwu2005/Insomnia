@@ -1023,6 +1023,7 @@ struct Harness {
         lidSleep = FakeClosedLidSleep(sleepGuard: guardFake, recoveryLock: home.paths.recoveryLock)
         lidWatcher = FakeLidWatcher()
         processes = FakeProcessTable()
+        L10n.language = .english
     }
 
     /// The lid moves and stays there past the debounce: the reading
@@ -1067,7 +1068,7 @@ struct Harness {
         let c = clock
         let lid = clamshell
         let table = processes
-        return SessionManager(
+        let manager = SessionManager(
             paths: home.paths,
             sleepGuard: sleepGuard ?? guardFake,
             processControl: procs,
@@ -1096,6 +1097,8 @@ struct Harness {
             keptRecheckSlowDelay: keptRecheckSlowDelay,
             bootSession: bootSession
         )
+        L10n.language = .english
+        return manager
     }
 }
 
