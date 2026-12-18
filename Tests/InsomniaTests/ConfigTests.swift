@@ -128,6 +128,11 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.launchAtLoginInstall, "hash|/Applications/Insomnia.app[31m")
     }
 
+    func testTodayHourClampsOnDecode() throws {
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"todayEndHour":30}"#.utf8)).todayEndHour, 23)
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"todayEndHour":-1}"#.utf8)).todayEndHour, 0)
+    }
+
     func testDurationAndPresetBoundsOnDecode() throws {
         let json = #"{"maxDuration":1e300,"defaultPreset":-10,"presets":[0,60,1e300,3600]}"#
         let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))

@@ -192,6 +192,13 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    func testTodayHourLabelIsBeijing24Hour() {
+        XCTAssertEqual(SettingsView.hourLabel(0), "00:00")
+        XCTAssertEqual(SettingsView.hourLabel(19), "19:00")
+        XCTAssertEqual(SettingsView.hourLabel(23), "23:00")
+        XCTAssertEqual(SettingsView.hourLabel(24), "23:00")
+    }
+
     /// The titles of the Settings window's menus, top to bottom. On macOS 27
     /// SwiftUI draws a form's pickers itself, with no NSPopUpButton and no
     /// Accessibility element to read in the test process, so the tests that
