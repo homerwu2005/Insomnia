@@ -380,12 +380,36 @@ final class ProcessIdentityTests: XCTestCase {
             FrozenProcess(pid: 101, startedAt: 1001),
         ], expectedParents: [100: 1, 101: 100, 102: 100])
         XCTAssertEqual(events.value, [
-            "lookup 100", "send 100 STOP",
+            "lookup 100", "send 100 STOP", "lookup 100",
             "lookup 102",
-            "lookup 101", "send 101 STOP",
+            "lookup 101", "send 101 STOP", "lookup 101",
         ])
         XCTAssertEqual(report.suspended, [100, 101])
         XCTAssertEqual(report.skipped, [102])
+    }
+
+    /// A pid reused between the lookup and SIGSTOP is detected on readback:
+    /// the replacement gets SIGCONT and is never claimed as ours.
+    func testSuspendRollsBackAPidReusedBeforeTheStopWasConfirmed() {
+        let sent = Sent([])
+        let kernel = Locked(suspendKernel)
+        let c = SignalProcessControl(
+            stateLookup: { kernel.value[$0].map(ProcessLookup.present) ?? .absent },
+            send: { pid, sig in
+                sent.value.append((pid, sig))
+                if sig == SIGSTOP {
+                    kernel.value[pid] = ProcessSignalState(ppid: 1, stopped: true, startedAt: 9999)
+                }
+                return 0
+            }
+        )
+        let report = c.suspend(
+            [FrozenProcess(pid: 200, startedAt: 1000)],
+            expectedParents: [200: 1]
+        )
+        XCTAssertEqual(sent.value.map(\.sig), [SIGSTOP, SIGCONT])
+        XCTAssertEqual(report.suspended, [])
+        XCTAssertEqual(report.skipped, [200])
     }
 
     // MARK: Planner

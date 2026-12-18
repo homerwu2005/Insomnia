@@ -181,9 +181,20 @@ struct TmuxNudge: Sendable {
             }
             // Send to the concrete pane whose state was just read, never back
             // through the alias: a session or window target re-resolves to
-            // whichever pane is active at send time. The pane's own state
-            // can still change in this window.
+            // whichever pane is active at send time. Re-read the concrete
+            // pane immediately before send-keys. A pane replaced between the
+            // mark check and the send is skipped; the remaining window is
+            // only the time of one tmux call.
             try Task.checkCancellation()
+            let finalState = try await command.run(tmux, server + ["display-message", "-p", "-t", paneId, "-F", paneStateFormat], timeout: 5)
+            guard finalState.succeeded else {
+                Log.error("tmux display-message -t \(paneId) (\(target)) before send: \(finalState.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+                return false
+            }
+            guard case let .ready(finalPaneId) = check(paneState: finalState.stdout, shells: shells), finalPaneId == paneId else {
+                Log.error("tmux nudge to \(target) skipped: pane \(paneId) changed or could not be verified before send")
+                return false
+            }
             let keys = pressEnter ? ["continue", "Enter"] : ["continue"]
             let r = try await command.run(tmux, server + ["send-keys", "-t", paneId] + keys, timeout: 5)
             if !r.succeeded {

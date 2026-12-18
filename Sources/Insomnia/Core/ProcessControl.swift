@@ -106,6 +106,18 @@ struct SignalProcessControl: ProcessSignaling {
             }
             let err = send(p.pid, SIGSTOP)
             if err == 0 {
+                // POSIX cannot make lookup and signal atomic. Read back at
+                // once: if the pid was reused inside that window, SIGCONT
+                // the replacement rather than leaving a foreign process
+                // stopped, and do not claim ownership in the journal.
+                if case let .present(after) = stateLookup(p.pid),
+                   after.identity.bootSession.isEmpty == false,
+                   after.identity != p.identity {
+                    _ = send(p.pid, SIGCONT)
+                    Log.error("SIGSTOP \(p.pid) rolled back: the pid changed identity before the stop was confirmed")
+                    report.skipped.append(p.pid)
+                    continue
+                }
                 report.suspended.append(p.pid)
             } else {
                 if err != ESRCH { Log.error("SIGSTOP \(p.pid) failed: \(String(cString: strerror(err)))") }
