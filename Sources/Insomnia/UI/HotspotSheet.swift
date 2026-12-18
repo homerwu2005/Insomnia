@@ -147,7 +147,7 @@ struct HotspotSheet: View {
                     }
                 }
                 HStack {
-                    TextField(L10n.tr("Pane").l10n, text: $newTmuxTarget, prompt: Text("session:window.pane"))
+                    TextField(L10n.tr("Pane").l10n, text: $newTmuxTarget, prompt: Text(L10n.tr("session:window.pane")))
                         .labelsHidden()
                         .onSubmit(addTmuxTarget)
                     Button(L10n.tr("Add"), action: addTmuxTarget)

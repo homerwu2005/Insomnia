@@ -30,11 +30,11 @@ enum LoginItemStatus: Equatable, Sendable {
     /// For the log and the Settings note.
     var description: String {
         switch self {
-        case .notRegistered: "not registered"
-        case .enabled: "enabled"
-        case .requiresApproval: "waiting for approval"
-        case .notFound: "not found by macOS"
-        case let .unknown(raw): "unknown status \(raw)"
+        case .notRegistered: L10n.tr("not registered")
+        case .enabled: L10n.tr("enabled")
+        case .requiresApproval: L10n.tr("waiting for approval")
+        case .notFound: L10n.tr("not found by macOS")
+        case let .unknown(raw): L10n.tr("unknown status %d", raw)
         }
     }
 }

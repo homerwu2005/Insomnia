@@ -57,13 +57,13 @@ struct Config: Codable, Equatable, Sendable {
     /// length in Settings.
     var presets: [TimeInterval] = Config.defaultPresets
     var defaultPreset: TimeInterval = 4 * 3600
-    /// When on, the default session runs until `todayEndHour` in Beijing
+    /// When on, the default session runs until `workdayEndHour` in Beijing
     /// time instead of `defaultPreset`. The Settings "Default field" picker
-    /// offers Today for this; the default session length then becomes an
+    /// offers Workday for this; the default session length then becomes an
     /// hour picker.
-    var defaultEndsToday: Bool = false
-    /// Beijing hour, 0...23, used by the Today default.
-    var todayEndHour: Int = 19
+    var defaultEndsWorkday: Bool = false
+    /// Beijing hour, 0...23, used by the Workday default.
+    var workdayEndHour: Int = 19
     /// The pill that is focused when the pills open, for a start and for an
     /// extend.
     var defaultFocusField: DurationInput.Field = .hours
@@ -242,6 +242,8 @@ struct Config: Codable, Equatable, Sendable {
 
     private enum LegacyCodingKeys: String, CodingKey {
         case compactMode
+        case defaultEndsToday
+        case todayEndHour
     }
 
     /// Drops C0/C1 controls, DEL and bidi marks, then caps by characters.
@@ -304,9 +306,12 @@ struct Config: Codable, Equatable, Sendable {
             try c.decodeIfPresent(TimeInterval.self, forKey: .defaultPreset),
             fallback: d.defaultPreset
         )
-        defaultEndsToday = try c.decodeIfPresent(Bool.self, forKey: .defaultEndsToday) ?? d.defaultEndsToday
-        let decodedHour = try c.decodeIfPresent(Int.self, forKey: .todayEndHour) ?? d.todayEndHour
-        todayEndHour = min(max(decodedHour, 0), 23)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        defaultEndsWorkday = try c.decodeIfPresent(Bool.self, forKey: .defaultEndsWorkday)
+            ?? (try? legacy.decodeIfPresent(Bool.self, forKey: .defaultEndsToday)) ?? d.defaultEndsWorkday
+        let decodedHour = try c.decodeIfPresent(Int.self, forKey: .workdayEndHour)
+            ?? (try? legacy.decodeIfPresent(Int.self, forKey: .todayEndHour)) ?? d.workdayEndHour
+        workdayEndHour = min(max(decodedHour, 0), 23)
         // A value this build does not know falls back to hours; it must not
         // cost the user the rest of the config.
         defaultFocusField = (try? c.decodeIfPresent(DurationInput.Field.self, forKey: .defaultFocusField)) ?? d.defaultFocusField
@@ -400,14 +405,15 @@ struct LidCloseDefaultsChange: Codable, Equatable, Sendable {
     var turnedOffFreezeAll: Bool
     var turnedOnMute: Bool
 
-    static let title = "Lid-close settings changed"
+    static var title: String { L10n.tr("Lid-close settings changed") }
 
     /// The changes as one clause, for example: "Mute audio" is now on.
     var changes: String {
         var parts: [String] = []
-        if turnedOffFreezeAll { parts.append("\"All other apps\" now keep running when the lid closes") }
-        if turnedOnMute { parts.append("\"Mute audio\" is now on") }
-        return parts.joined(separator: " and ")
+        if turnedOffFreezeAll { parts.append(L10n.tr("\"All other apps\" now keep running when the lid closes")) }
+        if turnedOnMute { parts.append(L10n.tr("\"Mute audio\" is now on")) }
+        if parts.count == 2 { return L10n.tr("%@ and %@", parts[0], parts[1]) }
+        return parts.first ?? ""
     }
 
     private var both: Bool { turnedOffFreezeAll && turnedOnMute }
@@ -416,18 +422,24 @@ struct LidCloseDefaultsChange: Codable, Equatable, Sendable {
     /// All other apps in the Edit Apps sheet.
     private var places: String {
         var parts: [String] = []
-        if turnedOnMute { parts.append("Mute audio is under When the lid closes") }
-        if turnedOffFreezeAll { parts.append("All other apps is behind the Edit Apps\u{2026} button") }
-        return parts.joined(separator: ", and ") + "."
+        if turnedOnMute { parts.append(L10n.tr("Mute audio is under When the lid closes")) }
+        if turnedOffFreezeAll { parts.append(L10n.tr("All other apps is behind the Edit Apps… button")) }
+        let joined = parts.count == 2 ? L10n.tr("%@, and %@", parts[0], parts[1]) : (parts.first ?? "")
+        return joined + "."
     }
 
     var notificationBody: String {
-        "This update changed \(both ? "two lid-close settings" : "a lid-close setting"): \(changes). "
-            + "To change \(both ? "them" : "it") back, choose Settings\u{2026} from the Insomnia menu bar icon. \(places)"
+        if both {
+            return L10n.tr("This update changed two lid-close settings: %@. To change them back, choose Settings… from the Insomnia menu bar icon. %@", changes, places)
+        }
+        return L10n.tr("This update changed a lid-close setting: %@. To change it back, choose Settings… from the Insomnia menu bar icon. %@", changes, places)
     }
 
     var settingsLine: String {
-        "This update changed \(both ? "two lid-close settings" : "a lid-close setting"): \(changes). \(places)"
+        if both {
+            return L10n.tr("This update changed two lid-close settings: %@. %@", changes, places)
+        }
+        return L10n.tr("This update changed a lid-close setting: %@. %@", changes, places)
     }
 }
 

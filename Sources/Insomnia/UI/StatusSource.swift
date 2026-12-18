@@ -201,16 +201,17 @@ enum StatusLines {
     static func actionRows(frozenCount: Int, dockerPaused: Bool, lastGap: TimeInterval?, lowPower: Bool = false) -> [StatusMenu.Item] {
         var rows: [StatusMenu.Item] = []
         if lowPower {
-            rows.append(StatusMenu.Item(title: "Low Power Mode set by Insomnia", kind: .info, symbol: "gauge.with.dots.needle.33percent"))
+            rows.append(StatusMenu.Item(title: L10n.tr("Low Power Mode set by Insomnia"), kind: .info, symbol: "gauge.with.dots.needle.33percent"))
         }
         if frozenCount > 0 {
-            rows.append(StatusMenu.Item(title: frozenCount == 1 ? "1 app frozen" : "\(frozenCount) apps frozen", kind: .info, symbol: "snowflake"))
+            let title = frozenCount == 1 ? L10n.tr("1 app frozen") : L10n.tr("%d apps frozen", frozenCount)
+            rows.append(StatusMenu.Item(title: title, kind: .info, symbol: "snowflake"))
         }
         if dockerPaused {
-            rows.append(StatusMenu.Item(title: "Docker paused", kind: .info, symbol: "shippingbox"))
+            rows.append(StatusMenu.Item(title: L10n.tr("Docker paused"), kind: .info, symbol: "shippingbox"))
         }
         if let gap = lastGap, gap > 0 {
-            rows.append(StatusMenu.Item(title: "Last network gap \(Int(gap.rounded()))s", kind: .info, symbol: "wifi.exclamationmark"))
+            rows.append(StatusMenu.Item(title: L10n.tr("Last network gap %ds", Int(gap.rounded())), kind: .info, symbol: "wifi.exclamationmark"))
         }
         return rows
     }
@@ -222,10 +223,13 @@ enum StatusLines {
         let names: String
         switch browsers.count {
         case 1: names = browsers[0]
-        case 2: names = "\(browsers[0]) and \(browsers[1])"
-        default: names = browsers.dropLast().joined(separator: ", ") + ", and " + browsers.last!
+        case 2: names = L10n.tr("%@ and %@", browsers[0], browsers[1])
+        default:
+            let leading = browsers.dropLast().joined(separator: ", ")
+            names = L10n.tr("%@, and %@", leading, browsers.last!)
         }
-        return "\(names) \(browsers.count == 1 ? "is" : "are") throttled"
+        if browsers.count == 1 { return L10n.tr("%@ is throttled", names) }
+        return L10n.tr("%@ are throttled", names)
     }
 }
 
@@ -247,11 +251,11 @@ enum SleepHeldLine {
     static func line(sessionActive: Bool, sleepHeld: Bool) -> Line? {
         switch (sessionActive, sleepHeld) {
         case (true, true):
-            Line(text: "Sleep held per journal \u{2014} not verified live", isWarning: false)
+            Line(text: L10n.tr("Sleep held per journal — not verified live"), isWarning: false)
         case (true, false):
-            Line(text: "Sleep is not held \u{2014} this session is not keeping the Mac awake", isWarning: true)
+            Line(text: L10n.tr("Sleep is not held — this session is not keeping the Mac awake"), isWarning: true)
         case (false, true):
-            Line(text: "Sleep still held with no session", isWarning: true)
+            Line(text: L10n.tr("Sleep still held with no session"), isWarning: true)
         case (false, false):
             nil
         }
@@ -260,9 +264,9 @@ enum SleepHeldLine {
     static func warning(sessionActive: Bool, sleepHeld: Bool) -> String? {
         switch (sessionActive, sleepHeld) {
         case (true, false):
-            "Sleep is not held, so this session is not keeping the Mac awake"
+            L10n.tr("Sleep is not held, so this session is not keeping the Mac awake")
         case (false, true):
-            "Sleep still held with no session"
+            L10n.tr("Sleep still held with no session")
         case (true, true), (false, false):
             nil
         }
@@ -278,18 +282,18 @@ enum WiFiStatusName {
         let help: String?
     }
 
-    static let hiddenHelp = "macOS hides the network name until Insomnia is allowed to use Location (System Settings \u{203A} Privacy & Security \u{203A} Location Services)."
+    static var hiddenHelp: String { L10n.tr("macOS hides the network name until Insomnia is allowed to use Location (System Settings › Privacy & Security › Location Services).") }
 
     static func display(ssid: String?, locationAuthorized: Bool) -> String? {
         if let ssid, !ssid.isEmpty { return ssid }
-        return locationAuthorized ? nil : "on (name hidden until Location is allowed)"
+        return locationAuthorized ? nil : L10n.tr("on (name hidden until Location is allowed)")
     }
 
     /// The popover's Wi-Fi row: the name, or "On" with the reason as a
     /// tooltip. The menu's line is `display`.
     static func row(ssid: String?, locationAuthorized: Bool) -> Display? {
         if let ssid, !ssid.isEmpty { return Display(text: ssid, help: nil) }
-        return locationAuthorized ? nil : Display(text: "On", help: hiddenHelp)
+        return locationAuthorized ? nil : Display(text: L10n.tr("On"), help: hiddenHelp)
     }
 }
 

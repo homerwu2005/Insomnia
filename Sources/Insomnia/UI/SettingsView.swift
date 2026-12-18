@@ -20,11 +20,11 @@ struct MinimalDurationSetting {
             return false
         }
         guard let duration = DurationParser.seconds(from: text) else {
-            error = "Enter a duration greater than zero, such as 30m or 1h30m."
+            error = L10n.tr("Enter a duration greater than zero, such as 30m or 1h30m.")
             return false
         }
         guard duration <= config.maxDuration else {
-            error = "The duration cannot exceed \(Self.label(for: config.maxDuration))."
+            error = L10n.tr("The duration cannot exceed %@.", Self.label(for: config.maxDuration))
             return false
         }
         error = nil
@@ -129,7 +129,7 @@ struct SettingsView: View {
             }
             Toggle(isOn: manager.binding(\.lockScreenOnLidClose)) {
                 Text(L10n.tr("Lock the screen"))
-                Text("On: closing the lid during a session locks the screen, and opening it asks for your login password. Command-line agents and browser automation keep running; agents that work through the screen, such as computer use, wait until you sign in. Off: the Mac stays signed in with the lid closed. A lid closed on an external display does not lock until the display is unplugged.")
+                Text(L10n.tr("On: closing the lid during a session locks the screen, and opening it asks for your login password. Command-line agents and browser automation keep running; agents that work through the screen, such as computer use, wait until you sign in. Off: the Mac stays signed in with the lid closed. A lid closed on an external display does not lock until the display is unplugged."))
             }
             Toggle(
                 "Turn off the display and keyboard backlight".l10n,
@@ -177,23 +177,15 @@ struct SettingsView: View {
                 floorLevels(through: Config.maxEndFloor, keeping: manager.config.endFloor)
             } label: {
                 Text(L10n.tr("End the session below"))
-                Text(
-                    "Stays below the Low Power Mode level. Moving one onto the other moves it "
-                        + "along, and Never for Low Power Mode turns this off.")
+                Text(L10n.tr("Stays below the Low Power Mode level. Moving one onto the other moves it along, and Never for Low Power Mode turns this off."))
             }
             Toggle(isOn: manager.binding(\.thermalRules)) {
                 Text(L10n.tr("Protect against overheating"))
-                Text(
-                    "Turns on Low Power Mode when the Mac runs hot, and ends the session "
-                        + "if it gets critically hot.")
+                Text(L10n.tr("Turns on Low Power Mode when the Mac runs hot, and ends the session if it gets critically hot."))
             }
             Toggle(isOn: manager.binding(\.thermalHoldUntilNominal)) {
                 Text(L10n.tr("Keep Low Power Mode on until the Mac fully cools"))
-                Text(
-                    "On: Low Power Mode turned on for heat stays on until the thermal state "
-                        + "is back to nominal. Off: it goes off once the state drops below "
-                        + "serious, so full speed comes back sooner, but the mode can switch on "
-                        + "and off again as the Mac heats up.")
+                Text(L10n.tr("On: Low Power Mode turned on for heat stays on until the thermal state is back to nominal. Off: it goes off once the state drops below serious, so full speed comes back sooner, but the mode can switch on and off again as the Mac heats up."))
             }
             .disabled(!manager.config.thermalRules)
         }
@@ -246,7 +238,8 @@ struct SettingsView: View {
     /// outage nudges.
     private var hotspotSummary: String {
         let panes = manager.config.tmuxTargets.count
-        let nudges = panes == 0 ? "" : ", nudges \(panes) tmux \(panes == 1 ? "pane" : "panes")"
+        let nudges = panes == 0 ? "" : L10n.tr(
+            ", nudges %@ tmux %@", String(panes), panes == 1 ? L10n.tr("pane") : L10n.tr("panes"))
         return (hotspotName.isEmpty ? L10n.tr("Not set up") : hotspotName) + nudges
     }
 
@@ -257,7 +250,7 @@ struct SettingsView: View {
                     Text(Self.styleName(style)).tag(style)
                 }
             } label: {
-                Text("Menu bar")
+                Text(L10n.tr("Menu bar"))
                 Text(Self.styleDescription(manager.config.menuBarMode))
             }
             Toggle(isOn: manager.binding(\.doubleClickToggles)) {
@@ -268,23 +261,23 @@ struct SettingsView: View {
             if manager.config.menuBarMode == .minimal {
                 // Every Minimal click adds this length, so any length can be
                 // typed, not only a preset.
-                TextField("Default session length", text: $minimalDuration.text, prompt: Text("1d 2h 30m"))
+                TextField(L10n.tr("Default session length"), text: $minimalDuration.text, prompt: Text(L10n.tr("1d 2h 30m")))
                     .textFieldStyle(.roundedBorder)
                     .focused($minimalDurationFocused)
                     .onSubmit(commitMinimalDuration)
                     .onChange(of: minimalDuration.text) { minimalDuration.error = nil }
                     .onDisappear(perform: commitMinimalDuration)
-                    .help("Days, hours and minutes, such as 1d 2h 30m. Press Return to save.")
+                    .help(L10n.tr("Days, hours and minutes, such as 1d 2h 30m. Press Return to save."))
                 if let error = minimalDuration.error {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
-            } else if manager.config.defaultEndsToday {
-                Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.todayEndHour)) {
+            } else if manager.config.defaultEndsWorkday {
+                Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.workdayEndHour)) {
                     ForEach(0..<24, id: \.self) { hour in
                         Text(Self.hourLabel(hour)).tag(hour)
                     }
                 }
-                .help("The next \(Self.hourLabel(manager.config.todayEndHour)) in Beijing time; tomorrow if that hour has passed")
+                .help(L10n.tr("The next %@ in Beijing time; the next workday if that hour has passed", Self.hourLabel(manager.config.workdayEndHour)))
             } else {
                 Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.defaultPreset)) {
                     ForEach(lengths, id: \.self) { length in
@@ -296,9 +289,9 @@ struct SettingsView: View {
                 ForEach(DurationInput.Field.allCases, id: \.self) { field in
                     Text(field.placeholder).tag(FieldChoice.field(field))
                 }
-                Text(L10n.tr("Today")).tag(FieldChoice.today)
+                Text(L10n.tr("Workday")).tag(FieldChoice.workday)
             }
-            .help(L10n.tr("The pill that is focused when the pills open, or Today for a session ending at the chosen Beijing hour"))
+            .help(L10n.tr("The pill that is focused when the pills open, or Workday for a session ending at the chosen Beijing hour on a Monday-to-Friday day"))
             Picker(L10n.tr("Countdown").l10n, selection: manager.binding(\.countdownStyle)) {
                 Text(L10n.tr("Time left")).tag(CountdownStyle.remaining)
                 Text(L10n.tr("End time")).tag(CountdownStyle.endTime)
@@ -311,10 +304,9 @@ struct SettingsView: View {
                     Text(Self.languageName(language)).tag(language)
                 }
             }
-            .onChange(of: manager.config.language) { L10n.language = manager.config.language }
             Toggle(isOn: manager.binding(\.showMenuBarCountdown)) {
                 Text(L10n.tr("Show the countdown in the menu bar"))
-                Text(L10n.tr("Off: the eye alone shows a session, open while one runs and closed when none does. Right-click it for the time left and End session; click it to add time."))
+                Text(L10n.tr("Off: the eye alone shows a session, open while one runs and closed when none does. Right-click it for the time left and End session."))
             }
             Toggle(L10n.tr("Keep the screen on and unlocked").l10n, isOn: manager.binding(\.keepScreenAwake))
                 .onChange(of: manager.config.keepScreenAwake) { manager.syncScreenAwake() }
@@ -374,13 +366,13 @@ struct SettingsView: View {
     static func doubleClickDescription(_ style: Config.MenuBarMode) -> String {
         switch style {
         case .pills:
-            "On: double-click starts the default length or ends the session; a single click opens the menu and Option-click opens the pills. Off: a click opens the pills."
+            L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the pills. Off: a click opens the pills.")
         case .compact:
-            "On: double-click starts the default length or ends the session; a single click opens the menu and Option-click opens the panel. Off: a click opens the panel."
+            L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the panel. Off: a click opens the panel.")
         case .popover:
-            "On: double-click starts the default length or ends the session; a single click opens the menu and Option-click opens the popover. Off: a click opens the popover."
+            L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the popover. Off: a click opens the popover.")
         case .minimal:
-            "On: double-click starts or ends the session; a single click opens the menu. Hold still ends."
+            L10n.tr("On: double-click starts or ends the session; a plain single click does nothing. Right-click opens the menu. Hold still ends.")
         }
     }
 
@@ -392,20 +384,20 @@ struct SettingsView: View {
 
     private enum FieldChoice: Hashable {
         case field(DurationInput.Field)
-        case today
+        case workday
     }
 
     private var defaultField: Binding<FieldChoice> {
         Binding(
-            get: { manager.config.defaultEndsToday ? .today : .field(manager.config.defaultFocusField) },
+            get: { manager.config.defaultEndsWorkday ? .workday : .field(manager.config.defaultFocusField) },
             set: { choice in
                 manager.updateConfig { config in
                     switch choice {
                     case .field(let field):
-                        config.defaultEndsToday = false
+                        config.defaultEndsWorkday = false
                         config.defaultFocusField = field
-                    case .today:
-                        config.defaultEndsToday = true
+                    case .workday:
+                        config.defaultEndsWorkday = true
                     }
                 }
             }
@@ -436,13 +428,13 @@ struct SettingsView: View {
     @ViewBuilder
     private var releaseCheck: some View {
         HStack {
-            Button(releases.state == .checking ? "Checking" : "Check for updates") { releases.check() }
+            Button(releases.state == .checking ? L10n.tr("Checking") : L10n.tr("Check for updates")) { releases.check() }
                 .disabled(releases.state == .checking)
-            Button("Open releases page") { NSWorkspace.shared.open(GitHubReleaseFetcher.releasesPage) }
+            Button(L10n.tr("Open releases page")) { NSWorkspace.shared.open(GitHubReleaseFetcher.releasesPage) }
         }
         switch releases.state {
         case .idle:
-            Text("Asks GitHub when you click, and installs nothing. To upgrade, run the installer again.")
+            Text(L10n.tr("Asks GitHub when you click, and installs nothing. To upgrade, run the installer again."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .checking:
@@ -453,7 +445,7 @@ struct SettingsView: View {
                 .foregroundStyle(report.standing == .newerStableAvailable ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .textSelection(.enabled)
         case let .failed(reason):
-            Text("Could not check: \(reason)")
+            Text(L10n.tr("Could not check: %@", reason))
                 .font(.caption)
                 .foregroundStyle(.red)
         }
@@ -480,21 +472,17 @@ struct SettingsView: View {
     @ViewBuilder
     private var loginItemNote: some View {
         if let error = loginItem.error {
-            Text("Login item: \(error)").font(.caption).foregroundStyle(.red)
+            Text(L10n.tr("Login item: %@", error)).font(.caption).foregroundStyle(.red)
         } else if loginItem.needsApproval {
             HStack {
-                Text(
-                    "Waiting for approval in System Settings > General > Login Items. "
-                        + "Turn the switch off to withdraw it.")
+                Text(L10n.tr("Waiting for approval in System Settings > General > Login Items. Turn the switch off to withdraw it."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Open Login Items") { loginItem.openLoginItems() }
+                Button(L10n.tr("Open Login Items")) { loginItem.openLoginItems() }
             }
         } else if manager.config.launchAtLogin, !loginItem.isRegistered {
-            Text(
-                "Login item: macOS reports it \(loginItem.status.description). "
-                    + "Turn the switch on to register it again.")
+            Text(L10n.tr("Login item: macOS reports it %@. Turn the switch on to register it again.", loginItem.status.description))
                 .font(.caption)
                 .foregroundStyle(.orange)
         }

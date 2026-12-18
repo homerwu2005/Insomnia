@@ -35,7 +35,7 @@ struct AppBuild: Equatable, Sendable {
         switch (version, build) {
         case let (version?, build?): "\(version) (\(build))"
         case let (version?, nil): version
-        case (nil, _): "no version: this build has no Info.plist"
+        case (nil, _): L10n.tr("no version: this build has no Info.plist")
         }
     }
 }
@@ -189,17 +189,17 @@ struct ReleaseReport: Equatable, Sendable {
         let stable = newestStable.map { "\($0)" }
         let first: String = switch standing {
         case .newerStableAvailable:
-            "A newer stable release exists: \(stable ?? ""). You have \(installed.version ?? "")."
+            L10n.tr("A newer stable release exists: %@. You have %@.", stable ?? "", installed.version ?? "")
         case .upToDate:
-            "You have the newest stable release, \(stable ?? "")."
+            L10n.tr("You have the newest stable release, %@.", stable ?? "")
         case .aheadOfStable:
-            "You have \(installed.version ?? ""), higher than the release marked Latest, \(stable ?? "")."
+            L10n.tr("You have %@, higher than the release marked Latest, %@.", installed.version ?? "", stable ?? "")
         case .noStableRelease:
-            "No stable release is published yet."
+            L10n.tr("No stable release is published yet.")
         case .installedVersionUnknown:
-            "This build has no version to compare. The newest stable release is \(stable ?? "none")."
+            L10n.tr("This build has no version to compare. The newest stable release is %@.", stable ?? "none")
         }
-        let second = newestNightly.map { "Newest nightly: \($0)." } ?? "No nightly is published."
+        let second = newestNightly.map { L10n.tr("Newest nightly: %@.", $0) } ?? L10n.tr("No nightly is published.")
         return first + " " + second
     }
 
@@ -224,9 +224,9 @@ enum ReleaseCheckError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .notHTTP: "the answer was not an HTTP response"
-        case let .status(code): "GitHub answered HTTP \(code)"
-        case .unexpectedAnswer: "GitHub's answer was not a releases list"
+        case .notHTTP: L10n.tr("the answer was not an HTTP response")
+        case let .status(code): L10n.tr("GitHub answered HTTP %d", code)
+        case .unexpectedAnswer: L10n.tr("GitHub's answer was not a releases list")
         }
     }
 }

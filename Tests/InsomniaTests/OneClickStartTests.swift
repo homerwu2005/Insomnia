@@ -623,6 +623,20 @@ final class OneClickStartTests: XCTestCase {
     }
 
     @MainActor
+    func testPlainSingleClickDoesNotToggleTheSession() async {
+        let rig = Rig()
+        rig.manager.config.doubleClickToggles = true
+        // The eye's tap path ignores a plain click; only a second tap inside
+        // the double-click interval toggles. A lone tap leaves the session
+        // and the controls alone.
+        rig.controller.iconTapped(modifiers: [])
+        await settleQueuedRequests()
+        XCTAssertFalse(rig.manager.isActive)
+        XCTAssertFalse(rig.controlsAreOpen)
+        rig.tearDown()
+    }
+
+    @MainActor
     func testOptionDoubleClickDoesNotToggleTheSession() async {
         let rig = Rig()
         rig.manager.config.doubleClickToggles = true

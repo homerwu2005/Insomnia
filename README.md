@@ -118,8 +118,9 @@ file and explains how upgrades replace them.
 6. **Double click.** "Start or end a session with a double click" is on by
    default in Settings > General, under the Menu bar picker. A plain double
    click on the eye starts the default session length when idle and ends a
-   running session. A plain single click opens the right-click menu.
-   Option-click opens the usual controls to pick another length; hold in
+   running session. A plain single click does nothing; right-click opens
+   the menu. Option-click opens the usual controls to pick another length;
+   hold in
    Minimal still ends. If the start is refused, the pills, the panel or the
    popover opens with the reason.
 7. **Sounds.** "Play a sound when you start or end a session" in Settings >

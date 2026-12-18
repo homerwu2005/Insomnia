@@ -188,8 +188,23 @@ final class SettingsTests: XCTestCase {
             let line = SettingsView.doubleClickDescription(style)
             XCTAssertTrue(line.hasPrefix("On: "), line)
             XCTAssertTrue(line.contains("double-click"), line)
-            XCTAssertTrue(line.contains("single click opens the menu"), line)
+            XCTAssertTrue(line.contains("Right-click opens the menu"), line)
+            XCTAssertTrue(line.contains("plain single click does nothing"), line)
         }
+    }
+
+    @MainActor
+    func testChangingConfigLanguageChangesLiveCopy() {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        manager.updateConfig { $0.language = .english }
+        manager.updateConfig { $0.language = .chinese }
+        XCTAssertEqual(L10n.language, .chinese)
+        XCTAssertEqual(SettingsView.doubleClickDescription(.pills), "开启：双击开始默认时长或结束会话；左键单击不执行操作。右键打开菜单，Option-单击打开时长输入框。关闭：单击打开时长输入框。")
+        manager.updateConfig { $0.language = .english }
+        XCTAssertEqual(L10n.language, .english)
+        XCTAssertEqual(StatusMenu.endSessionTitle, "End session")
     }
 
     func testLanguageNamesAreLocalized() {

@@ -88,9 +88,9 @@ struct HotspotPasswordField: Equatable {
     /// SSID typed while the save waited, or either field edited since,
     /// reads "Save": that SSID has no password yet.
     func buttonTitle(ssid: String) -> String {
-        if saving { return "Saving\u{2026}" }
+        if saving { return L10n.tr("Saving…") }
         let showing = stored?.ssid == HotspotSSID.normalized(ssid) && stored?.password == password
-        return showing ? "Saved" : "Save"
+        return showing ? L10n.tr("Saved") : L10n.tr("Save")
     }
 
     /// The user changed the password field. A load still waiting will not
@@ -288,7 +288,7 @@ extension HotspotPasswordField {
         } catch {
             Log.error("could not save hotspot password: \(error.localizedDescription)")
             return .failed(
-                notice: "Could not save the hotspot password: \(error.localizedDescription)")
+                notice: L10n.tr("Could not save the hotspot password: %@", error.localizedDescription))
         }
     }
 }

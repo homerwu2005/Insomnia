@@ -109,8 +109,8 @@ final class SessionManager {
     /// than at the next battery, thermal or lid event.
     var config: Config {
         didSet {
-            if config.floorInputs != oldValue.floorInputs { floorInputsChanged?() }
-        }
+        if config.floorInputs != oldValue.floorInputs { floorInputsChanged?() }
+    }
     }
     /// Minute-granularity remaining time for the popover ("2h 14m").
     private(set) var remainingText: String = ""
@@ -743,7 +743,7 @@ final class SessionManager {
             do {
                 let aside = try store.moveAsideUnreadableConfig(now: clock())
                 configMovedAside = true
-                let message = "config.json could not be read; \(aside.lastPathComponent) keeps the original. Starting with defaults."
+                let message = L10n.tr("config.json could not be read; %@ keeps the original. Starting with defaults.", aside.lastPathComponent)
                 Log.error("config.json: \(message)")
                 notifier.post(title: Self.configFileTitle, body: message)
             } catch {
@@ -878,8 +878,8 @@ final class SessionManager {
         screenAwakeFailure = nil
     }
 
-    private static let screenAwakeHoldFailure = "could not hold the display on until the session ends, so the display can sleep and lock the screen; turn \"Keep the screen on and unlocked\" off and on in Settings to try again"
-    private static let screenAwakeReleaseFailure = "could not release the display hold, so the display stays on and the screen does not lock on its own; quit Insomnia to release it"
+    private static let screenAwakeHoldFailure = "could not hold the display on until the session ends, so the display can sleep and lock the screen; turn \"Keep the screen on and unlocked\" off and on in Settings to try again".l10n
+    private static let screenAwakeReleaseFailure = "could not release the display hold, so the display stays on and the screen does not lock on its own; quit Insomnia to release it".l10n
 
     // MARK: Lifecycle queue
 
@@ -939,14 +939,14 @@ final class SessionManager {
                 case nil:
                     break
                 }
-                self.warnAboutCommand("\(what) skipped, nothing changed: \(stuck.description) is still running and holds the recovery lock until it exits (sudo kill \(stuck.pid) to stop it by hand)")
+                self.warnAboutCommand(L10n.tr("%@ skipped, nothing changed: %@ is still running and holds the recovery lock until it exits (sudo kill %@ to stop it by hand)", what, stuck.description, String(stuck.pid)))
                 return .failure(.commandRunning(pid: stuck.pid))
             }
             let handle: RecoveryLockHandle
             do {
                 handle = try await self.acquireRecoveryLock(self.recoveryLock, self.recoveryLockTimeout)
             } catch {
-                let line = "\(what) skipped, nothing changed: \(error.localizedDescription)\(self.recordedLockHolder(error))"
+                let line = L10n.tr("%@ skipped, nothing changed: %@%@", what, error.localizedDescription, self.recordedLockHolder(error))
                 self.fail(line)
                 // Another process holds the lock. The next settle pass can
                 // replay a lid event for the lid's latest state; without
@@ -1034,7 +1034,7 @@ final class SessionManager {
     /// Returns the line put in the menu.
     private func refuseForUnreadableJournal(_ what: String, _ error: Error) -> String {
         let message = Self.unreadableJournalMessage(error)
-        let line = "\(what) refused, nothing changed: \(message)"
+        let line = L10n.tr("%@ refused, nothing changed: %@", what, message)
         fail(line)
         let detail = error.localizedDescription
         if announcedCorruption != detail {
@@ -1045,7 +1045,7 @@ final class SessionManager {
     }
 
     private static func unreadableJournalMessage(_ error: Error) -> String {
-        "\(error.localizedDescription). Insomnia has changed nothing and will not start, extend or end sessions until the file is fixed or moved by hand; it is the only record of what a previous run changed."
+        L10n.tr("%@. Insomnia has changed nothing and will not start, extend or end sessions until the file is fixed or moved by hand; it is the only record of what a previous run changed.", error.localizedDescription)
     }
 
     /// Keep `handle` until `command` exits, then release it and settle what
@@ -1116,10 +1116,10 @@ final class SessionManager {
                 if state.lowPowerSetByUs { lowPowerWasOurs = true }
                 owedEdits.lowPowerOff = true
                 displayWriteAfterUnreadOff = owed
-                failUncleared("\(command.description) exited 0, but the journal could not be read to clear its entry: \(error.localizedDescription); low power mode is off, and the clear and the display write owed after it (\(owed)) wait for the journal to read again", clear)
+                failUncleared(L10n.tr("%@ exited 0, but the journal could not be read to clear its entry: %@; low power mode is off, and the clear and the display write owed after it (%@) wait for the journal to read again", command.description, error.localizedDescription, String(owed)), clear)
                 return
             }
-            failUncleared("\(command.description) exited 0, but the journal could not be read to clear its entry: \(error.localizedDescription); it will be retried", clear)
+            failUncleared(L10n.tr("%@ exited 0, but the journal could not be read to clear its entry: %@; it will be retried", command.description, error.localizedDescription), clear)
             return
         }
         switch undo {
@@ -1145,7 +1145,7 @@ final class SessionManager {
             try journal(mutate)
             return true
         } catch {
-            failUncleared("\(what) but the journal entry could not be cleared: \(error.localizedDescription); it will be retried", mutate)
+            failUncleared(L10n.tr("%@ but the journal entry could not be cleared: %@; it will be retried", what, error.localizedDescription), mutate)
             return false
         }
     }
@@ -1221,22 +1221,22 @@ final class SessionManager {
     /// the lock and removes it (`exclusive`). Announced once per command.
     private func recordedLockHolder(_ error: Error) -> String {
         guard case .busy? = error as? RecoveryLockError, let record = store.loadUnfinishedCommand() else { return "" }
-        let command = "`\(record.command)`, left running by Insomnia since \(iso(record.since)),"
+        let command = L10n.tr("`%@`, left running by Insomnia since %@,", record.command, iso(record.since))
         switch (record.identity, processLookup(record.pid)) {
         case let (recorded?, .present(live)) where live.identity == recorded:
-            let line = "\(command) still runs as pid \(record.pid) and holds it; stop it by hand with sudo kill \(record.pid)"
+            let line = L10n.tr("%@ still runs as pid %@ and holds it; stop it by hand with sudo kill %@", command, String(record.pid), String(record.pid))
             if announcedLockHolder != record.pid {
                 announcedLockHolder = record.pid
                 notifier.post(
                     title: Self.commandRunningTitle,
-                    body: "The recovery lock is busy: \(line). Insomnia changes nothing until the lock is free."
+                    body: L10n.tr("The recovery lock is busy: %@. Insomnia changes nothing until the lock is free.", line)
                 )
             }
             return "; \(line)"
         case (_?, .absent), (_?, .present):
-            return "; \(command) has exited since, so another process holds it"
+            return "; " + L10n.tr("%@ has exited since, so another process holds it", command)
         case (nil, _), (_?, .unreadable):
-            return "; \(command) may still hold it, but Insomnia cannot confirm that pid \(record.pid) is still that command, so it names no process to stop"
+            return "; " + L10n.tr("%@ may still hold it, but Insomnia cannot confirm that pid %@ is still that command, so it names no process to stop", command, String(record.pid))
         }
     }
 
@@ -1393,10 +1393,10 @@ final class SessionManager {
         } catch {
             Log.error("could not record the command left running in \(paths.unfinishedCommandFile.path): \(error.localizedDescription)")
         }
-        warnAboutCommand("\(error.localizedDescription); Insomnia holds the recovery lock and will not quit until it exits (sudo kill \(error.command.pid) to stop it by hand)")
+        warnAboutCommand(L10n.tr("%@; Insomnia holds the recovery lock and will not quit until it exits (sudo kill %@ to stop it by hand)", error.localizedDescription, String(error.command.pid)))
         notifier.post(
             title: Self.commandRunningTitle,
-            body: "\(error.command.description) did not stop on SIGTERM and is left running, because killing it could leave a root pmset changing power settings outside the transaction. Nothing else was changed and the journal keeps its entries. Insomnia holds the recovery lock until it exits and will not quit or start a session before then. To stop it by hand: sudo kill \(error.command.pid)."
+            body: L10n.tr("%@ did not stop on SIGTERM and is left running, because killing it could leave a root pmset changing power settings outside the transaction. Nothing else was changed and the journal keeps its entries. Insomnia holds the recovery lock until it exits and will not quit or start a session before then. To stop it by hand: sudo kill %@.", error.command.description, String(error.command.pid))
         )
         if let reason {
             pendingEnd = reason
@@ -1481,7 +1481,7 @@ final class SessionManager {
             // appeared or lost its permissions after reconcile, or reconcile
             // could not move it aside. It may be a valid session, and a
             // rollback could not put it back.
-            fail("start refused, nothing changed: session.json could not be read (\(error.localizedDescription)). Remove it or move it out of \(paths.appSupport.path), then start again")
+            fail(L10n.tr("start refused, nothing changed: session.json could not be read (%@). Remove it or move it out of %@, then start again", error.localizedDescription, paths.appSupport.path))
             return false
         }
 
@@ -1490,7 +1490,7 @@ final class SessionManager {
             keptSessionFile = nil
             try journal { $0.sleepDisabledByUs = true }
         } catch {
-            fail("could not write session: \(error.localizedDescription)")
+            fail(L10n.tr("could not write session: %@", error.localizedDescription))
             rollBackStart(journal: journalBefore, session: sessionBefore)
             return false
         }
@@ -1501,7 +1501,7 @@ final class SessionManager {
             try await backstop.arm()
         } catch {
             rollBackStart(journal: journalBefore, session: sessionBefore)
-            fail("could not arm backstop: \(error.localizedDescription)")
+            fail(L10n.tr("could not arm backstop: %@", error.localizedDescription))
             return false
         }
         guard endTicket == ticket else {
@@ -1520,7 +1520,7 @@ final class SessionManager {
             stopTransaction(for: still, thenEnd: .startFailed)
             return false
         } catch {
-            fail("could not disable sleep: \(error.localizedDescription)")
+            fail(L10n.tr("could not disable sleep: %@", error.localizedDescription))
             _ = await performEnd(reason: .startFailed)
             return false
         }
@@ -1585,7 +1585,7 @@ final class SessionManager {
         do {
             try await backstop.arm()
         } catch {
-            fail("could not confirm backstop: \(error.localizedDescription)")
+            fail(L10n.tr("could not confirm backstop: %@", error.localizedDescription))
             return false
         }
         guard endTicket == ticket, session == current else {
@@ -1595,7 +1595,7 @@ final class SessionManager {
         do {
             try store.saveSession(updated)
         } catch {
-            fail("could not write session: \(error.localizedDescription)")
+            fail(L10n.tr("could not write session: %@", error.localizedDescription))
             return false
         }
         session = updated
@@ -1653,7 +1653,7 @@ final class SessionManager {
         case .locked:
             notifier.post(
                 title: Self.notEndedTitle,
-                body: "The recovery lock is held by another process, so nothing was changed. The session is still active; Insomnia retries in \(Int(recoveryRetryDelay)) s."
+                body: L10n.tr("The recovery lock is held by another process, so nothing was changed. The session is still active; Insomnia retries in %d s.", Int(recoveryRetryDelay))
             )
             scheduleEndRetry(reason)
         case .incomplete(agentArmed: false), .sessionRetained:
@@ -1882,8 +1882,8 @@ final class SessionManager {
             do {
                 try store.deleteSession()
             } catch {
-                retainedBecause = "session.json could not be removed (\(error.localizedDescription)); a relaunch would hold sleep again for it."
-                fail("could not remove session.json: \(error.localizedDescription)")
+                retainedBecause = L10n.tr("session.json could not be removed (%@); a relaunch would hold sleep again for it.", error.localizedDescription)
+                fail(L10n.tr("could not remove session.json: %@", error.localizedDescription))
             }
         }
         let stuck = await restoreAll()
@@ -1928,16 +1928,16 @@ final class SessionManager {
                     try await backstop.arm()
                 } catch {
                     armed = false
-                    fail("recovery agent could not be confirmed: \(error.localizedDescription)")
+                    fail(L10n.tr("recovery agent could not be confirmed: %@", error.localizedDescription))
                 }
             }
             if let retainedBecause {
                 // The agent enforces deadlines, it does not remove a live
                 // session file; only this process can, so it stays to retry.
-                let journalNote = dirty ? " Some changes are also still journaled." : ""
+                let journalNote = dirty ? " Some changes are also still journaled.".l10n : ""
                 notifier.post(
                     title: Self.incompleteTitle,
-                    body: "\(retainedBecause)\(journalNote) Insomnia retries in \(Int(recoveryRetryDelay)) s; do not quit until it is gone."
+                    body: L10n.tr("%@%@ Insomnia retries in %@ s; do not quit until it is gone.", retainedBecause, journalNote, String(Int(recoveryRetryDelay)))
                 )
                 scheduleEndRetry(reason)
                 return .sessionRetained
@@ -1956,10 +1956,10 @@ final class SessionManager {
                 Log.info("end: the journal has not taken the clear of a brightness kept after a refused restore and settled in this process; a relaunch would read that entry again and could write its saved value over a 0 set since, so Insomnia keeps it and retries")
             }
             let agentCanFinish = armed && !owedEdits.hidesARestore && owedReadLit == nil && !owedSettlement
-            let unrecorded = [owedSettlement ? "that a brightness kept after a refused restore is settled" : nil,
-                              owedReadLit != nil ? "a reading of the display brightness kept after a refused restore" : nil]
-            let detail = dirty ? (lastError ?? "some changes could not be undone")
-                : "state.json could not record \(unrecorded.compactMap { $0 }.joined(separator: ", nor "))"
+            let unrecorded = [owedSettlement ? "that a brightness kept after a refused restore is settled".l10n : nil,
+                              owedReadLit != nil ? "a reading of the display brightness kept after a refused restore".l10n : nil]
+            let detail = dirty ? (lastError ?? "some changes could not be undone".l10n)
+                : L10n.tr("state.json could not record %@", unrecorded.compactMap { $0 }.joined(separator: ", nor "))
             let retry: String
             if agentCanFinish {
                 // The agent keeps saved output volumes, display brightness
@@ -1973,16 +1973,16 @@ final class SessionManager {
                 let journaled = effectiveState
                 let owesBrightness = journaled.savedDisplayBrightness != nil || journaled.savedKeyboardBrightness != nil
                 var sentences: [String] = []
-                if state.isDirtyApartFromAppOnlyEntries { sentences.append("The recovery agent retries every minute.") }
+                if state.isDirtyApartFromAppOnlyEntries { sentences.append("The recovery agent retries every minute.".l10n) }
                 if owesAudio { sentences.append(Self.audioRetrySentence(recoveryRetryDelay)) }
                 if owesBrightness { sentences.append(Self.brightnessRetrySentence) }
                 retry = sentences.joined(separator: " ")
             } else if owedReadLit != nil || owedSettlement {
-                retry = "Insomnia retries in \(Int(recoveryRetryDelay)) s; do not quit until state.json can be written."
+                retry = L10n.tr("Insomnia retries in %d s; do not quit until state.json can be written.", Int(recoveryRetryDelay))
             } else {
-                retry = "Insomnia retries in \(Int(recoveryRetryDelay)) s; do not quit until it is restored."
+                retry = L10n.tr("Insomnia retries in %d s; do not quit until it is restored.", Int(recoveryRetryDelay))
             }
-            notifier.post(title: Self.incompleteTitle, body: "\(detail). \(retry)")
+            notifier.post(title: Self.incompleteTitle, body: L10n.tr("%@. %@", detail, retry))
             // Reconcile and a failed start reach here without `end()`; the
             // retry is scheduled here so they are covered too (rescheduling
             // from `end()` is harmless).
@@ -2121,7 +2121,7 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil)
                 return false
             } catch {
-                fail("could not enable low power mode: \(error.localizedDescription)")
+                fail(L10n.tr("could not enable low power mode: %@", error.localizedDescription))
                 do {
                     try await sleepGuard.setLowPowerMode(false)
                     clearLowPowerOwnership("low power mode switched off after the failed enable")
@@ -2132,7 +2132,7 @@ final class SessionManager {
                     // (`performLowPowerCheck`).
                     stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
                 } catch {
-                    fail("low power mode may be on and could not be switched off: \(error.localizedDescription); kept in the journal to retry")
+                    fail(L10n.tr("low power mode may be on and could not be switched off: %@; kept in the journal to retry", error.localizedDescription))
                     do { try await backstop.arm() } catch { Log.error("recovery agent could not be confirmed: \(error.localizedDescription)") }
                 }
                 return false
@@ -2227,7 +2227,7 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil, undoes: .sleepRestored)
                 return still.command
             } catch {
-                fail("could not restore sleep: \(error.localizedDescription)")
+                fail(L10n.tr("could not restore sleep: %@", error.localizedDescription))
             }
         }
 
@@ -2244,7 +2244,7 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
                 return still.command
             } catch {
-                fail("could not clear low power mode: \(error.localizedDescription)")
+                fail(L10n.tr("could not clear low power mode: %@", error.localizedDescription))
             }
         } else if effectiveState.displayRestoredUnderLowPower != nil {
             dropDisplayWrite(reason: "the mode was cleared by someone else")
@@ -2296,7 +2296,7 @@ final class SessionManager {
                 do {
                     try journal { $0.appNapOverrides.append(AppNapOverride(bundleId: id, previous: previous)) }
                 } catch {
-                    fail("could not journal the App Nap setting of \(id): \(error.localizedDescription); its preferences are left unchanged")
+                    fail(L10n.tr("could not journal the App Nap setting of %@: %@; its preferences are left unchanged", id, error.localizedDescription))
                     break
                 }
             }
@@ -2306,7 +2306,7 @@ final class SessionManager {
             } catch {
                 // Already journaled: the restore puts the recorded value
                 // back whether or not this write landed.
-                fail("app nap: \(error.localizedDescription); kept in the journal to restore")
+                fail(L10n.tr("app nap: %@; kept in the journal to restore", error.localizedDescription))
             }
         }
         if written > 0 || alreadyOff > 0 {
@@ -2328,10 +2328,10 @@ final class SessionManager {
                 do {
                     try journal { $0.appNapOverrides.removeAll { $0.bundleId == entry.bundleId } }
                 } catch {
-                    fail("App Nap restored for \(entry.bundleId) but the journal entry could not be cleared: \(error.localizedDescription); it will be retried")
+                    fail(L10n.tr("App Nap restored for %@ but the journal entry could not be cleared: %@; it will be retried", entry.bundleId, error.localizedDescription))
                 }
             } catch {
-                fail("could not restore App Nap for \(entry.bundleId): \(error.localizedDescription); kept in the journal to retry")
+                fail(L10n.tr("could not restore App Nap for %@: %@; kept in the journal to retry", entry.bundleId, error.localizedDescription))
             }
         }
         Log.info("app nap restored for \(restored) app(s)")
@@ -2378,7 +2378,7 @@ final class SessionManager {
                 }
                 continue
             } catch {
-                failAudio("could not restore audio on \(device): \(error.localizedDescription); kept in the journal to retry")
+                failAudio(L10n.tr("could not restore audio on %@: %@; kept in the journal to retry", device, error.localizedDescription))
                 retry = true
                 continue
             }
@@ -2408,7 +2408,7 @@ final class SessionManager {
                 }
                 if !cleared { retry = true }
             } catch {
-                failAudio("could not restore audio: \(error.localizedDescription)")
+                failAudio(L10n.tr("could not restore audio: %@", error.localizedDescription))
                 retry = true
             }
         }
@@ -2549,7 +2549,7 @@ final class SessionManager {
             } catch is AudioDeviceMissingError {
                 // Still not connected: the request stands.
             } catch {
-                self.fail("could not check whether \(entry.label) is connected: \(error.localizedDescription); its saved volume stays")
+                self.fail(L10n.tr("could not check whether %@ is connected: %@; its saved volume stays", entry.label, error.localizedDescription))
                 return
             }
             do {
@@ -2557,7 +2557,7 @@ final class SessionManager {
                 self.audioDevicesNotConnected.remove(deviceUID)
                 Log.info("audio: stopped waiting for \(entry.label) as asked; its saved volume \(volumeText(entry.volume)) and mute \(entry.muted) are dropped, and it stays muted")
             } catch {
-                self.fail("could not drop the saved volume of \(entry.label): \(error.localizedDescription)")
+                self.fail(L10n.tr("could not drop the saved volume of %@: %@", entry.label, error.localizedDescription))
             }
         }
     }
@@ -2582,14 +2582,14 @@ final class SessionManager {
             }
             Log.info("resumed \(report.resumed.count) frozen pid(s); \(report.gone.count) gone, \(report.failed.count) failed, \(report.unverifiable.count) unverifiable, \(report.unobserved.count) unobserved")
             if !report.failed.isEmpty {
-                errors.append("could not resume pid(s) \(report.failed.map(String.init).joined(separator: ", ")); kept in the journal to retry")
+                errors.append(L10n.tr("could not resume pid(s) %@; kept in the journal to retry", report.failed.map(String.init).joined(separator: ", ")))
             }
             if !report.unobserved.isEmpty {
-                errors.append("could not read the state of pid(s) \(report.unobserved.map(String.init).joined(separator: ", ")); kept in the journal to retry")
+                errors.append(L10n.tr("could not read the state of pid(s) %@; kept in the journal to retry", report.unobserved.map(String.init).joined(separator: ", ")))
             }
             if !report.unverifiable.isEmpty {
                 let list = report.unverifiable.map(String.init).joined(separator: ", ")
-                errors.append("pid(s) \(list) are stopped but journaled without identity, so Insomnia cannot prove it froze them and will not resume them. Either an older build recorded the pid alone, or a freeze stopped the pid and Insomnia quit, crashed or failed to write before the stop was confirmed in the journal. Check each one first, for example `ps -o pid,stat,lstart,command -p <pid>`, and only if it is a process you expected Insomnia to freeze run `kill -CONT <pid>`; the entry stays in the journal until resumed or gone")
+                errors.append(L10n.tr("pid(s) %@ are stopped but journaled without identity, so Insomnia cannot prove it froze them and will not resume them. Either an older build recorded the pid alone, or a freeze stopped the pid and Insomnia quit, crashed or failed to write before the stop was confirmed in the journal. Check each one first, for example `ps -o pid,stat,lstart,command -p <pid>`, and only if it is a process you expected Insomnia to freeze run `kill -CONT <pid>`; the entry stays in the journal until resumed or gone", list))
             }
         } else if state.dockerFrozen {
             clearUndone("Docker Desktop has no frozen process left") { $0.dockerFrozen = false }
@@ -2637,8 +2637,12 @@ final class SessionManager {
         }
         waiting += owedEdits.clearsWaiting
         if !refused.isEmpty {
-            let one = refused.count == 1
-            errors.append("could not restore the brightness saved before the lid closed on this macOS build. \(refused.joined(separator: " ")) Set \(one ? "the level" : "the levels") with the brightness keys or Control Center; the saved \(one ? "value stays" : "values stay") in the journal for a version that can restore \(one ? "it" : "them")")
+            let joined = refused.joined(separator: " ")
+            if refused.count == 1 {
+                errors.append(L10n.tr("could not restore the brightness saved before the lid closed on this macOS build. %@ Set the level with the brightness keys or Control Center; the saved value stays in the journal for a version that can restore it", joined))
+            } else {
+                errors.append(L10n.tr("could not restore the brightness saved before the lid closed on this macOS build. %@ Set the levels with the brightness keys or Control Center; the saved values stay in the journal for a version that can restore them", joined))
+            }
         }
         if !errors.isEmpty {
             fail(([shownAbove].compactMap { $0 } + errors).joined(separator: ". "))
@@ -2709,7 +2713,7 @@ final class SessionManager {
         do {
             try display.setBrightness(saved)
         } catch {
-            errors.append("could not restore display brightness: \(error.localizedDescription)")
+            errors.append(L10n.tr("could not restore display brightness: %@", error.localizedDescription))
             makeRetryable("display brightness", saved: saved, flag: \.displayRestoreRefused, owed: \.display, errors: &errors)
             return nil
         }
@@ -2727,7 +2731,7 @@ final class SessionManager {
         do {
             try journal(clear)
         } catch {
-            errors.append(unclearedLine("display brightness restored but the journal entry could not be cleared: \(error.localizedDescription); it will be retried", clear))
+            errors.append(unclearedLine(L10n.tr("display brightness restored but the journal entry could not be cleared: %@; it will be retried", error.localizedDescription), clear))
             settleRestored(saved, underLowPower: underLowPower, flag: \.displayRestoreRefused, owed: \.display)
         }
         return saved
@@ -2743,7 +2747,7 @@ final class SessionManager {
                 }
             } catch {
                 owedEdits.keyboard = .discardedZero
-                errors.append("could not clear the obsolete zero keyboard restore: \(error.localizedDescription); it will be retried")
+                errors.append(L10n.tr("could not clear the obsolete zero keyboard restore: %@; it will be retried", error.localizedDescription))
             }
             Log.info("zero keyboard restore discarded without a brightness write")
             return nil
@@ -2768,7 +2772,7 @@ final class SessionManager {
         do {
             try keyboard.setBrightness(saved)
         } catch {
-            errors.append("could not restore keyboard backlight: \(error.localizedDescription)")
+            errors.append(L10n.tr("could not restore keyboard backlight: %@", error.localizedDescription))
             makeRetryable("keyboard backlight", saved: saved, flag: \.keyboardRestoreRefused, owed: \.keyboard, errors: &errors)
             return nil
         }
@@ -2781,7 +2785,7 @@ final class SessionManager {
         do {
             try journal(clear)
         } catch {
-            errors.append(unclearedLine("keyboard backlight restored but the journal entry could not be cleared: \(error.localizedDescription); it will be retried", clear))
+            errors.append(unclearedLine(L10n.tr("keyboard backlight restored but the journal entry could not be cleared: %@; it will be retried", error.localizedDescription), clear))
             settleRestored(saved, flag: \.keyboardRestoreRefused, owed: \.keyboard)
         }
         return saved
@@ -3097,7 +3101,7 @@ final class SessionManager {
     private func announceLidCloseUpdate() {
         guard let change = pendingLidCloseNotice else { return }
         pendingLidCloseNotice = nil
-        notifier.post(title: LidCloseDefaultsChange.title, body: change.notificationBody)
+        notifier.post(title: LidCloseDefaultsChange.title.l10n, body: change.notificationBody.l10n)
     }
 
     /// Settings' Dismiss on the lid-close update line. Saved to config.json,
@@ -3150,7 +3154,7 @@ final class SessionManager {
             do {
                 try await backstop.arm()
             } catch {
-                fail("could not arm recovery agent for the session on disk: \(error.localizedDescription); ending it")
+                fail(L10n.tr("could not arm recovery agent for the session on disk: %@; ending it", error.localizedDescription))
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
@@ -3158,7 +3162,7 @@ final class SessionManager {
                 do {
                     try journal { $0.sleepDisabledByUs = true }
                 } catch {
-                    fail("could not journal sleep guard: \(error.localizedDescription); ending session")
+                    fail(L10n.tr("could not journal sleep guard: %@; ending session", error.localizedDescription))
                     _ = await performEnd(reason: .recoveryUnavailable)
                     return
                 }
@@ -3176,7 +3180,7 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: .recoveryUnavailable)
                 return
             } catch {
-                fail("could not re-apply sleep guard: \(error.localizedDescription); ending session")
+                fail(L10n.tr("could not re-apply sleep guard: %@; ending session", error.localizedDescription))
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
@@ -3288,17 +3292,17 @@ final class SessionManager {
             Log.error("session.json unreadable (\(detail)); moved to \(moved.path) and treated as no session")
             notifier.post(
                 title: Self.sessionFileTitle,
-                body: "session.json is not a valid session file (\(detail)). It was moved to \(moved.path); Insomnia treats it as no session."
+                body: L10n.tr("session.json is not a valid session file (%@). It was moved to %@; Insomnia treats it as no session.", detail, moved.path)
             )
         } catch let moveError {
             // Kept, not deleted. A start is refused while it is there, and
             // every end restores the journal, tries the rename again, and
             // stays unfinished while it fails.
             keptSessionFile = .notASession
-            fail("session.json unreadable (\(detail)) and could not be moved aside: \(moveError.localizedDescription); left in place and treated as no session")
+            fail(L10n.tr("session.json unreadable (%@) and could not be moved aside: %@; left in place and treated as no session", detail, moveError.localizedDescription))
             notifier.post(
                 title: Self.sessionFileTitle,
-                body: "session.json is not a valid session file (\(detail)). It could not be moved aside (\(moveError.localizedDescription)) and was left in place; Insomnia treats it as no session. Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of \(paths.appSupport.path)."
+                body: L10n.tr("session.json is not a valid session file (%@). It could not be moved aside (%@) and was left in place; Insomnia treats it as no session. Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.", detail, moveError.localizedDescription, paths.appSupport.path)
             )
         }
     }
@@ -3307,20 +3311,20 @@ final class SessionManager {
     /// opened; a FIFO or a file without read permission moves the same way.
     /// The restore of a dirty journal reports its own outcome.
     private func moveAsideSessionThatCannotBeRead(_ detail: String) {
-        let expired = "session.json could not be read (\(detail)), so its end time is unknown. Insomnia treats the session as expired and undoes what its journal recorded."
+        let expired = L10n.tr("session.json could not be read (%@), so its end time is unknown. Insomnia treats the session as expired and undoes what its journal recorded.", detail)
         do {
             let moved = try store.moveAsideUnreadableSession(now: clock())
             Log.error("session.json could not be read (\(detail)); treated as expired and moved, unopened, to \(moved.path)")
-            notifier.post(title: Self.sessionFileTitle, body: "\(expired) The file was moved, unopened, to \(moved.path).")
+            notifier.post(title: Self.sessionFileTitle, body: L10n.tr("%@ The file was moved, unopened, to %@.", expired, moved.path))
         } catch let moveError {
             // Kept, not deleted. A start is refused while it is there, and
             // every end restores the journal, tries the rename again, and
             // stays unfinished while it fails.
             keptSessionFile = .cannotBeRead
-            fail("session.json could not be read (\(detail)) and could not be moved aside: \(moveError.localizedDescription); treated as expired and left in place")
+            fail(L10n.tr("session.json could not be read (%@) and could not be moved aside: %@; treated as expired and left in place", detail, moveError.localizedDescription))
             notifier.post(
                 title: Self.sessionFileTitle,
-                body: "\(expired) The file could not be moved aside (\(moveError.localizedDescription)) and was left in place. If it became readable there, a relaunch would resume it, so Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of \(paths.appSupport.path)."
+                body: L10n.tr("%@ The file could not be moved aside (%@) and was left in place. If it became readable there, a relaunch would resume it, so Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.", expired, moveError.localizedDescription, paths.appSupport.path)
             )
         }
     }
@@ -3342,20 +3346,20 @@ final class SessionManager {
             switch kept {
             case .cannotBeRead:
                 Log.info("session.json that could not be read moved, unopened, to \(moved.path)")
-                notifier.post(title: Self.sessionFileTitle, body: "session.json, which could not be read, was moved, unopened, to \(moved.path).")
+                notifier.post(title: Self.sessionFileTitle, body: L10n.tr("session.json, which could not be read, was moved, unopened, to %@.", moved.path))
             case .notASession:
                 Log.info("session.json that is not a session moved to \(moved.path)")
-                notifier.post(title: Self.sessionFileTitle, body: "session.json, which is not a valid session file, was moved to \(moved.path).")
+                notifier.post(title: Self.sessionFileTitle, body: L10n.tr("session.json, which is not a valid session file, was moved to %@.", moved.path))
             }
             return nil
         } catch {
             switch kept {
             case .cannotBeRead:
-                fail("session.json could not be read and still could not be moved aside: \(error.localizedDescription)")
-                return "session.json could not be read or moved aside (\(error.localizedDescription)). If it became readable where it is, a relaunch would resume it and hold sleep again. Remove it or move it out of \(paths.appSupport.path)."
+                fail(L10n.tr("session.json could not be read and still could not be moved aside: %@", error.localizedDescription))
+                return L10n.tr("session.json could not be read or moved aside (%@). If it became readable where it is, a relaunch would resume it and hold sleep again. Remove it or move it out of %@.", error.localizedDescription, paths.appSupport.path)
             case .notASession:
-                fail("session.json is not a session and still could not be moved aside: \(error.localizedDescription); left in place")
-                return "session.json is not a valid session file and could not be moved aside (\(error.localizedDescription)). Where it is, every launch and the recovery agent read it again. Remove it or move it out of \(paths.appSupport.path)."
+                fail(L10n.tr("session.json is not a session and still could not be moved aside: %@; left in place", error.localizedDescription))
+                return L10n.tr("session.json is not a valid session file and could not be moved aside (%@). Where it is, every launch and the recovery agent read it again. Remove it or move it out of %@.", error.localizedDescription, paths.appSupport.path)
             }
         }
     }
@@ -3377,7 +3381,7 @@ final class SessionManager {
         Log.info("reconcile: \(Self.foreignSleepLine)")
         notifier.post(
             title: Self.foreignSleepTitle,
-            body: "pmset reports SleepDisabled 1, but Insomnia has no session and did not set it, so it is left alone. To re-enable sleep: \(Self.foreignSleepCommand). Ending an Insomnia session also sets it to 0."
+            body: L10n.tr("pmset reports SleepDisabled 1, but Insomnia has no session and did not set it, so it is left alone. To re-enable sleep: %@. Ending an Insomnia session also sets it to 0.", Self.foreignSleepCommand)
         )
     }
 
@@ -3516,7 +3520,7 @@ final class SessionManager {
         announcedSleepNotHeld = true
         notifier.post(
             title: Self.sleepNotHeldTitle,
-            body: "Sleep was turned back on during this session and Insomnia could not turn it off again, so closing the lid will sleep this Mac. Insomnia tries again every 30 seconds."
+            body: "Sleep was turned back on during this session and Insomnia could not turn it off again, so closing the lid will sleep this Mac. Insomnia tries again every 30 seconds.".l10n
         )
     }
 
@@ -3612,7 +3616,7 @@ final class SessionManager {
         do {
             try persistState(before)
         } catch {
-            fail("could not restore the journal after a failed start: \(error.localizedDescription)")
+            fail(L10n.tr("could not restore the journal after a failed start: %@", error.localizedDescription))
         }
         do {
             if let previous {
@@ -3621,7 +3625,7 @@ final class SessionManager {
                 try store.deleteSession()
             }
         } catch {
-            fail("could not restore session.json after a failed start: \(error.localizedDescription)")
+            fail(L10n.tr("could not restore session.json after a failed start: %@", error.localizedDescription))
         }
     }
 
@@ -3741,13 +3745,13 @@ final class SessionManager {
     /// make the call restores it then. Returns the device's line for the
     /// message the caller posts, which tells the user each time.
     private func keepRefusedRestore(_ what: String, saved: Float, why: String, flag: WritableKeyPath<RuntimeState, Bool>) -> String {
-        let line = "\(what) \(saved): \(why)."
+        let line = L10n.tr("%@ %@: %@.", what, String(saved), why)
         guard !state[keyPath: flag] else { return line }
         do {
             try journal { $0[keyPath: flag] = true }
             return line
         } catch {
-            return "\(what) \(saved): \(why); it could not be marked as refused (\(error.localizedDescription)), so it still counts as not restored."
+            return L10n.tr("%@ %@: %@; it could not be marked as refused (%@), so it still counts as not restored.", what, String(saved), why, error.localizedDescription)
         }
     }
 
@@ -3820,7 +3824,7 @@ final class SessionManager {
             try journal(clear)
         } catch {
             owedEdits[keyPath: owed] = .clear(saved)
-            errors.append("\(what) was set since its restore was refused, but the saved value could not be cleared: \(error.localizedDescription); it will be retried")
+            errors.append(L10n.tr("%@ was set since its restore was refused, but the saved value could not be cleared: %@; it will be retried", what, error.localizedDescription))
         }
     }
 
@@ -3856,40 +3860,40 @@ final class SessionManager {
             try journal { $0[keyPath: flag] = false }
         } catch {
             owedEdits[keyPath: owed] = .unflag(saved)
-            errors.append("could not mark the \(what) for retry: \(error.localizedDescription); it still counts as not restored, and Insomnia retries it itself until the journal takes the change")
+            errors.append(L10n.tr("could not mark the %@ for retry: %@; it still counts as not restored, and Insomnia retries it itself until the journal takes the change", what, error.localizedDescription))
         }
     }
     private func iso(_ d: Date) -> String {
         ISO8601DateFormatter().string(from: d)
     }
 
-    static let incompleteTitle = "Restore incomplete"
-    static let notEndedTitle = "Session not ended"
-    static let journalTitle = "Recovery journal unreadable"
-    static let commandRunningTitle = "Power command still running"
-    static let sessionFileTitle = "Session file unreadable"
-    static let configFileTitle = "Settings file unreadable"
-    static let endPendingRefusal = "start refused: the previous session is still being ended; retrying shortly"
-    static let extendEndPendingRefusal = "extend refused: the session is still being ended; retrying the end shortly"
+    static let incompleteTitle = "Restore incomplete".l10n
+    static let notEndedTitle = "Session not ended".l10n
+    static let journalTitle = "Recovery journal unreadable".l10n
+    static let commandRunningTitle = "Power command still running".l10n
+    static let sessionFileTitle = "Session file unreadable".l10n
+    static let configFileTitle = "Settings file unreadable".l10n
+    static let endPendingRefusal = "start refused: the previous session is still being ended; retrying shortly".l10n
+    static let extendEndPendingRefusal = "extend refused: the session is still being ended; retrying the end shortly".l10n
     /// Taken down when the end they wait for finishes or is handed to the
     /// recovery agent.
     static let endPendingRefusals: Set<String> = [endPendingRefusal, extendEndPendingRefusal]
-    static let foreignSleepTitle = "Sleep is disabled by something else"
-    static let sleepNotHeldTitle = "Sleep is back on"
+    static let foreignSleepTitle = "Sleep is disabled by something else".l10n
+    static let sleepNotHeldTitle = "Sleep is back on".l10n
     static let foreignSleepCommand = "sudo pmset -a disablesleep 0"
-    static let foreignSleepLine = "Sleep is disabled by something other than Insomnia; to re-enable it: \(foreignSleepCommand)"
+    static let foreignSleepLine = L10n.tr("Sleep is disabled by something other than Insomnia; to re-enable it: %@", foreignSleepCommand)
 
     private static func endTitle(_ reason: EndReason, had: Bool) -> String {
         switch reason {
-        case .backstop: "Sleep restored"
-        case .startFailed: "Session not started"
-        default: had ? "Session ended" : "Session restored"
+        case .backstop: "Sleep restored".l10n
+        case .startFailed: "Session not started".l10n
+        default: had ? "Session ended".l10n : "Session restored".l10n
         }
     }
 
     private func endBody(_ reason: EndReason, waiting: [SavedAudioOutput]) -> String {
         let body = endBody(reason, outputsWaiting: !waiting.isEmpty)
-        return waiting.isEmpty ? body : "\(body) \(Self.stillMutedSentence(waiting))"
+        return waiting.isEmpty ? body : L10n.tr("%@ %@", body, Self.stillMutedSentence(waiting))
     }
 
     /// The end notification's sentence about output devices that were not
@@ -3897,40 +3901,41 @@ final class SessionManager {
     nonisolated static func stillMutedSentence(_ waiting: [SavedAudioOutput]) -> String {
         let names = waiting.map(\.label)
         if names.count == 1 {
-            return "\(names[0]) was not connected, so it is still muted. Insomnia restores its volume when it reconnects while Insomnia is running, or at the next launch."
+            return L10n.tr("%@ was not connected, so it is still muted. Insomnia restores its volume when it reconnects while Insomnia is running, or at the next launch.", names[0])
         }
         let list = names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
-        return "\(list) were not connected, so they are still muted. Insomnia restores each one's volume when it reconnects while Insomnia is running, or at the next launch."
+        return L10n.tr("%@ were not connected, so they are still muted. Insomnia restores each one's volume when it reconnects while Insomnia is running, or at the next launch.", list)
     }
 
     /// The incomplete-restore notification's sentence about saved output
     /// volume that could not be restored on a connected device.
     nonisolated static func audioRetrySentence(_ delay: TimeInterval) -> String {
-        "The recovery agent cannot restore output volume. Insomnia tries again in \(Int(delay)) s while it runs, and at its next launch."
+        L10n.tr("The recovery agent cannot restore output volume. Insomnia tries again in %d s while it runs, and at its next launch.", Int(delay))
     }
 
     /// The same for display brightness or keyboard backlight, which the
     /// next end (`restoreAll`) or the launch reconcile restores.
-    nonisolated static let brightnessRetrySentence = "The recovery agent cannot restore display brightness or keyboard backlight. Insomnia tries again when a later session ends, and at its next launch."
+    nonisolated static let brightnessRetrySentence = "The recovery agent cannot restore display brightness or keyboard backlight. Insomnia tries again when a later session ends, and at its next launch.".l10n
 
     /// The menu line for an output device still waiting for its volume.
     nonisolated static func stillMutedLine(_ output: SavedAudioOutput) -> String {
-        "\(output.label) is still muted from a lid close; Insomnia restores it when it reconnects"
+        L10n.tr("%@ is still muted from a lid close; Insomnia restores it when it reconnects", output.label)
     }
 
     private func endBody(_ reason: EndReason, outputsWaiting: Bool) -> String {
         switch reason {
-        case .timer: "Time is up. Sleep is back to normal."
-        case .user: "Ended by you. Sleep is back to normal."
-        case .quit: "Insomnia quit. Sleep is back to normal."
-        case .batteryFloor: "Battery fell below \(config.endFloor)%. Sleep is back to normal."
-        case .batteryUnreadable: "The battery level could not be read twice in a row, so the \(config.endFloor)% floor could not be applied. Sleep is back to normal."
-        case .thermalCritical: "Thermal state is critical. Sleep is back to normal."
+        case .timer: "Time is up. Sleep is back to normal.".l10n
+        case .user: "Ended by you. Sleep is back to normal.".l10n
+        case .quit: "Insomnia quit. Sleep is back to normal.".l10n
+        case .batteryFloor: L10n.tr("Battery fell below %d%. Sleep is back to normal.", config.endFloor)
+        case .batteryUnreadable: L10n.tr("The battery level could not be read twice in a row, so the %d% floor could not be applied. Sleep is back to normal.", config.endFloor)
+        case .thermalCritical: "Thermal state is critical. Sleep is back to normal.".l10n
         case .backstop: outputsWaiting
-            ? "A previous session left changes behind. Sleep is back to normal."
-            : "A previous session left changes behind; everything has been undone."
-        case .recoveryUnavailable: "Insomnia could not arm its recovery agent for the session found on disk, so it ended the session. Sleep is back to normal."
-        case .startFailed: "Insomnia could not disable sleep, so no session was started. Sleep is back to normal."
+            ? "A previous session left changes behind. Sleep is back to normal.".l10n
+            : "A previous session left changes behind; everything has been undone.".l10n
+        case .recoveryUnavailable: "Insomnia could not arm its recovery agent for the session found on disk, so it ended the session. Sleep is back to normal.".l10n
+        case .startFailed: "Insomnia could not disable sleep, so no session was started. Sleep is back to normal.".l10n
         }
     }
+
 }

@@ -16,6 +16,7 @@ extension SessionManager {
         change(&edited)
         guard edited != config else { return }
         config = edited
+        L10n.language = config.language
         do {
             try store.saveConfig(config)
         } catch {

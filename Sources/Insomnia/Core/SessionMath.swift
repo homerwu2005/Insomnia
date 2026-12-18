@@ -13,34 +13,44 @@ enum SessionMath {
         return min(max(duration, minimumDuration), upper)
     }
 
-    /// The default session length: a fixed preset, or the next `hour:00` in
-    /// Beijing time when Today is the default field.
+    /// The default session length: a fixed preset, or the next `hour:00` on
+    /// a Beijing workday when Workday is the default field.
     static func defaultDuration(
-        endsToday: Bool,
+        endsWorkday: Bool,
         hour: Int,
         preset: TimeInterval,
         now: Date,
         timeZone: TimeZone
     ) -> TimeInterval {
-        endsToday
-            ? seconds(untilTodayHour: hour, now: now, timeZone: timeZone)
+        endsWorkday
+            ? seconds(untilWorkdayHour: hour, now: now, timeZone: timeZone)
             : preset
     }
 
-    /// Seconds from `now` to the next `hour:00` in Beijing time. The clock
-    /// and calendar are injected so tests can pin a local time and DST is
-    /// irrelevant: Beijing has no daylight saving time.
-    static func seconds(untilTodayHour hour: Int, now: Date, timeZone: TimeZone) -> TimeInterval {
+    /// Seconds from `now` to the next `hour:00` on a Monday-to-Friday day in
+    /// Beijing time. If today is a weekend, or the hour has passed, the next
+    /// workday is used. The clock and calendar are injected so tests can pin
+    /// a local time; Beijing has no daylight saving time.
+    static func seconds(untilWorkdayHour hour: Int, now: Date, timeZone: TimeZone) -> TimeInterval {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let clamped = min(max(hour, 0), 23)
         let components = calendar.dateComponents([.era, .year, .month, .day], from: now)
-        guard let startOfDay = calendar.date(from: components),
-              let target = calendar.date(bySettingHour: clamped, minute: 0, second: 0, of: startOfDay) else {
-            return minimumDuration
+        guard var startOfDay = calendar.date(from: components) else { return minimumDuration }
+        for _ in 0..<8 {
+            guard let target = calendar.date(bySettingHour: clamped, minute: 0, second: 0, of: startOfDay) else {
+                return minimumDuration
+            }
+            let weekday = calendar.component(.weekday, from: startOfDay)
+            if weekday >= 2, weekday <= 6, target > now {
+                return max(target.timeIntervalSince(now), minimumDuration)
+            }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: startOfDay) else {
+                return minimumDuration
+            }
+            startOfDay = next
         }
-        let due = target > now ? target : calendar.date(byAdding: .day, value: 1, to: target) ?? target
-        return max(due.timeIntervalSince(now), minimumDuration)
+        return minimumDuration
     }
 
     /// End time for a session starting at `start`.

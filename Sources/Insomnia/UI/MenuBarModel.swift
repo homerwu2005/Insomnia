@@ -57,12 +57,12 @@ final class MenuBarModel {
 
     /// What the item reads while a start is pending and there is no
     /// projected countdown to show.
-    static let startingText = "Starting\u{2026}"
+    static var startingText: String { L10n.tr("Starting…") }
     /// What the Compact panel and the popover read through an end.
-    static let endingText = "Ending\u{2026}"
+    static var endingText: String { L10n.tr("Ending…") }
     /// What the item reads next to the pills after the manager refused a
     /// start. Short on purpose: the full reason is in the right-click menu.
-    static let startFailedText = "Couldn\u{2019}t start"
+    static var startFailedText: String { L10n.tr("Couldn’t start") }
 
     var phase: Phase = .idle
     /// Compensates for native status-item resizing so the Pills eye travels

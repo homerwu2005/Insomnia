@@ -134,9 +134,15 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"language":"klingon"}"#.utf8)).language, .chinese)
     }
 
+    func testWorkdayReadsTheEarlierTodayKeys() throws {
+        let c = try Store.makeDecoder().decode(Config.self, from: Data(#"{"defaultEndsToday":true,"todayEndHour":7}"#.utf8))
+        XCTAssertTrue(c.defaultEndsWorkday)
+        XCTAssertEqual(c.workdayEndHour, 7)
+    }
+
     func testTodayHourClampsOnDecode() throws {
-        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"todayEndHour":30}"#.utf8)).todayEndHour, 23)
-        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"todayEndHour":-1}"#.utf8)).todayEndHour, 0)
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"workdayEndHour":30}"#.utf8)).workdayEndHour, 23)
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"workdayEndHour":-1}"#.utf8)).workdayEndHour, 0)
     }
 
     func testDurationAndPresetBoundsOnDecode() throws {
@@ -158,8 +164,8 @@ final class ConfigTests: XCTestCase {
         config.doubleClickToggles = false
         config.presets = [60, 75.5, 12345]
         config.defaultPreset = 75.5
-        config.defaultEndsToday = true
-        config.todayEndHour = 7
+        config.defaultEndsWorkday = true
+        config.workdayEndHour = 7
         config.defaultFocusField = .minutes
         config.countdownStyle = .endTime
         config.maxDuration = 123_456

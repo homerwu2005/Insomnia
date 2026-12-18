@@ -1496,12 +1496,12 @@ a session with a double click" (`doubleClickToggles`), on by default. Off,
 every style works as this section describes. On, a plain double click on
 the eye starts the default preset when no session runs, no start is pending
 and no end is restoring; a double click while a session runs ends it. A
-plain single click opens the menu. The start takes the same path as a typed
+plain single click does nothing; right-click opens the menu. The start
+takes the same path as a typed
 one and asks for the default preset. Other clicks work as follows:
 
 - Option-click opens the pills, the panel or the popover, so any length is
-  still one click away. In Popover a right-click or a Control-click opens
-  the popover too. On macOS 27 a click carries no keys, so the keys held
+  still one click away. In Popover a Control-click opens the popover too. On macOS 27 a click carries no keys, so the keys held
   as the app handles it count; a click the app handles more than 50 ms
   late, after a stall, counts as an Option-click, since Option can be up
   by then.

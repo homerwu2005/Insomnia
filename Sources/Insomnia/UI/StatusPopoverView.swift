@@ -119,10 +119,12 @@ struct StatusPopoverView: View {
                 ? .dateTime.hour().minute()
                 : .dateTime.weekday(.abbreviated).hour().minute()
             let until = session.endsAt.formatted(style)
-            return remaining.isEmpty ? "Awake until \(until)" : "Awake until \(until), \(remaining) left"
+            return remaining.isEmpty
+                ? L10n.tr("Awake until %@", until)
+                : L10n.tr("Awake until %@, %@ left", until, remaining)
         }
         if phase == .starting { return MenuBarModel.startingText }
-        return "Not keeping your Mac awake"
+        return L10n.tr("Not keeping your Mac awake")
     }
 
     private var header: some View {
@@ -163,7 +165,7 @@ struct StatusPopoverView: View {
                         hoverFill: true,
                         action: actions.holdToEnd
                     )
-                    Text("Hold to end the session")
+                    Text(L10n.tr("Hold to end the session"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -290,7 +292,7 @@ struct StatusPopoverView: View {
         .contentShape(Rectangle())
         .onTapGesture { toggle(text, when: summary.full != nil) }
         .help(summary.full ?? "")
-        .accessibilityLabel("Start failed: \(summary.short)")
+        .accessibilityLabel(L10n.tr("Start failed: %@", summary.short))
         .accessibilityHint(summary.full ?? "")
     }
 

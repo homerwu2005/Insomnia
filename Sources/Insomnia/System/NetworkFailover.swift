@@ -227,11 +227,11 @@ enum HotspotPasswordProblem: Equatable, Sendable {
     var explanation: String {
         switch self {
         case .missing:
-            "No hotspot password is saved. Enter it in Settings."
+            "No hotspot password is saved. Enter it in Settings.".l10n
         case .unreadable:
-            "This build of Insomnia can't read the saved hotspot password (it was saved by another build, or the login keychain is locked). Enter it again in Settings."
+            "This build of Insomnia can't read the saved hotspot password (it was saved by another build, or the login keychain is locked). Enter it again in Settings.".l10n
         case let .error(message):
-            "The hotspot password can't be read: \(message)"
+            L10n.tr("The hotspot password can't be read: %@", message)
         }
     }
 
@@ -241,11 +241,11 @@ enum HotspotPasswordProblem: Equatable, Sendable {
     var menuLine: String {
         switch self {
         case .missing:
-            "Hotspot password not saved: enter it in Settings"
+            "Hotspot password not saved: enter it in Settings".l10n
         case .unreadable:
-            "Hotspot password unreadable by this build: enter it again in Settings"
+            "Hotspot password unreadable by this build: enter it again in Settings".l10n
         case let .error(message):
-            "Hotspot password unreadable: \(message)"
+            L10n.tr("Hotspot password unreadable: %@", message)
         }
     }
 
@@ -256,9 +256,9 @@ enum HotspotPasswordProblem: Equatable, Sendable {
         case .missing:
             nil
         case .unreadable:
-            "This build of Insomnia can't read the saved password: it was saved by another build, or the login keychain is locked. Enter it again and save. macOS may ask you to allow Insomnia to replace the old item."
+            "This build of Insomnia can't read the saved password: it was saved by another build, or the login keychain is locked. Enter it again and save. macOS may ask you to allow Insomnia to replace the old item.".l10n
         case let .error(message):
-            "The saved password can't be read: \(message)"
+            L10n.tr("The saved password can't be read: %@", message)
         }
     }
 }
@@ -1132,7 +1132,7 @@ final class NetworkFailover {
         Log.error("hotspot join skipped: \(problem.explanation)")
         passwordReport = HotspotPasswordReport(ssid: ssid, problem: problem)
         guard notifiedThisOutage.insert(ssid).inserted else { return }
-        notifier.post(title: "Hotspot not joined", body: problem.explanation)
+        notifier.post(title: "Hotspot not joined".l10n, body: problem.explanation)
     }
 
     private func recovered(start: Date, gap: TimeInterval) async {
@@ -1152,10 +1152,10 @@ final class NetworkFailover {
             }
             // A keystroke that went out before the stop is still reported.
             if !stopped || count > 0 {
-                let panes = count == 1 ? "1 tmux pane" : "\(count) tmux panes"
+                let panes = count == 1 ? "1 tmux pane".l10n : L10n.tr("%d tmux panes", count)
                 notifier.post(
-                    title: "Network recovered",
-                    body: "Network was down \(FailoverMachine.humanGap(gap)). Nudged \(panes). Check GUI agents."
+                    title: "Network recovered".l10n,
+                    body: L10n.tr("Network was down %@. Nudged %@. Check GUI agents.", FailoverMachine.humanGap(gap), panes)
                 )
             }
         }

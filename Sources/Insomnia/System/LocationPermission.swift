@@ -42,11 +42,11 @@ final class LocationPermission: NSObject, @preconcurrency CLLocationManagerDeleg
 
     var statusDescription: String {
         switch authorizationStatus {
-        case .authorizedAlways: "Allowed"
-        case .denied: "Denied"
-        case .restricted: "Restricted"
-        case .notDetermined: "Not requested"
-        @unknown default: "Unknown"
+        case .authorizedAlways: L10n.tr("Allowed")
+        case .denied: L10n.tr("Denied")
+        case .restricted: L10n.tr("Restricted")
+        case .notDetermined: L10n.tr("Not requested")
+        @unknown default: L10n.tr("Unknown")
         }
     }
 

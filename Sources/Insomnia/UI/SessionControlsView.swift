@@ -91,8 +91,8 @@ struct SessionRunningControls: View {
     /// clock time, which is not a time left. Static so it can be pinned
     /// without a view.
     static func countdownLabel(isStarting: Bool, style: CountdownStyle) -> String {
-        if isStarting { return "Starting session" }
-        return style == .endTime ? "Ends at" : "Time remaining"
+        if isStarting { return L10n.tr("Starting session") }
+        return style == .endTime ? L10n.tr("Ends at") : L10n.tr("Time remaining")
     }
 
     var body: some View {
@@ -110,10 +110,10 @@ struct SessionRunningControls: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled || isStarting)
         .transition(Motion.countdownTransition(reduceMotion: reduceMotion))
-        .help("Click to add time")
+        .help(L10n.tr("Click to add time"))
         .accessibilityLabel(Self.countdownLabel(isStarting: isStarting, style: style))
         .accessibilityValue(text)
-        .accessibilityHint("Activate to add time")
+        .accessibilityHint(L10n.tr("Activate to add time"))
 
         if showEnd {
             HoldToEndButton(
