@@ -143,6 +143,7 @@ final class ConfigTests: XCTestCase {
         var config = Config()
         config.menuBarMode = .minimal
         config.oneClickStart = true
+        config.doubleClickToggles = false
         config.presets = [60, 75.5, 12345]
         config.defaultPreset = 75.5
         config.defaultEndsToday = true

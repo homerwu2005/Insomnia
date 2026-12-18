@@ -179,19 +179,17 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    /// The one-click switch's line says what a click does with it on and
-    /// off in each style, and that Minimal, where it is greyed out, ignores
-    /// it.
-    func testTheOneClickLineSaysWhatAClickDoesInEachStyle() {
-        let lines = Config.MenuBarMode.allCases.map(SettingsView.oneClickDescription)
+    /// The double-click switch's line says what a click does with it on and
+    /// off in each style. Option-click keeps the direct controls.
+    func testTheDoubleClickLineSaysWhatAClickDoesInEachStyle() {
+        let lines = Config.MenuBarMode.allCases.map(SettingsView.doubleClickDescription)
         XCTAssertEqual(Set(lines).count, lines.count)
-        for style in [Config.MenuBarMode.pills, .compact, .popover] {
-            let line = SettingsView.oneClickDescription(style)
+        for style in Config.MenuBarMode.allCases {
+            let line = SettingsView.doubleClickDescription(style)
             XCTAssertTrue(line.hasPrefix("On: "), line)
-            XCTAssertTrue(line.contains("Option-click"), line)
-            XCTAssertTrue(line.contains(" Off: "), line)
+            XCTAssertTrue(line.contains("double-click"), line)
+            XCTAssertTrue(line.contains("single click opens the menu"), line)
         }
-        XCTAssertTrue(SettingsView.oneClickDescription(.minimal).contains("does nothing in Minimal"))
     }
 
     /// The titles of the Settings window's menus, top to bottom. On macOS 27

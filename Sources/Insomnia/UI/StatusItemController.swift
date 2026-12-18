@@ -76,6 +76,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// Stable identity across all modes, including Compact.
     var nativeStatusItem: NSStatusItem { statusItem }
     private var hostingView: StatusHostingView?
+    /// A plain single click waits for the double-click window before it
+    /// opens the menu.
+    private var singleClickMenuWork: DispatchWorkItem?
     private var widthWriter: StatusWidthWriter?
     private(set) var compactDropdown: CompactDropdownController?
     private var appliedMenuBarMode: Config.MenuBarMode?
@@ -599,6 +602,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         )
         let host = Self.makeHostingView(root)
         host.onRightMouseDown = { [weak self] event in self?.showMenu(event: event) }
+        host.onDoubleClickIcon = { [weak self] in
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.iconDoubleTapped() }
+        }
         host.heldModifiers = heldModifiers
         host.translatesAutoresizingMaskIntoConstraints = true
         // The height follows the button; the width is set from the layout
@@ -830,7 +837,43 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// held now.
     private func eyeTapped() {
         let click = hostingView?.takeClickModifiers() ?? []
-        iconTapped(modifiers: click.union(heldModifiers()))
+        let modifiers = click.union(heldModifiers())
+        if manager.config.doubleClickToggles,
+           !modifiers.contains(.option), !modifiers.contains(.control) {
+            queueSingleClickMenu()
+        } else {
+            iconTapped(modifiers: modifiers)
+        }
+    }
+
+    /// AppKit reports the second press of a double click before SwiftUI
+    /// delivers the first tap. Hold a plain single click briefly so the
+    /// double click can cancel it instead of opening a menu that would
+    /// swallow the second press.
+    private func queueSingleClickMenu() {
+        singleClickMenuWork?.cancel()
+        let work = DispatchWorkItem(block: {})
+        work.notify(queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.singleClickMenuWork === work else { return }
+                self.singleClickMenuWork = nil
+                self.openMenuFromIcon()
+            }
+        }
+        singleClickMenuWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
+    }
+
+    private func openMenuFromIcon() {
+        guard let button, let window = button.window else { return }
+        let point = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let event = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ) ?? NSApp.currentEvent
+        guard let event else { return }
+        showMenu(from: button, event: event)
     }
 
     /// VoiceOver's press on the eye in Pills and Compact. No mouse click
@@ -839,6 +882,24 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// the countdown).
     private func eyeActivated() {
         iconTapped(modifiers: heldModifiers())
+    }
+
+    /// A plain double click toggles the default session: start from idle,
+    /// end from running. Option keeps the old single-click entry to the
+    /// controls, so a double click with Option does not change a session.
+    @discardableResult
+    func iconDoubleTapped(modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> Bool {
+        guard manager.config.doubleClickToggles else { return false }
+        singleClickMenuWork?.cancel()
+        singleClickMenuWork = nil
+        guard !modifiers.contains(.option), !modifiers.contains(.control) else { return false }
+        if manager.isActive || model.phase == .running {
+            endPresentedSession()
+            return true
+        }
+        guard model.phase == .idle, !sessionEndPending,
+              !model.endUnderway(manager), !compactModel.isBusy else { return false }
+        return startDefaultLength()
     }
 
     /// `modifiers` are the keys held for the click: Option keeps a
@@ -957,7 +1018,18 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     @objc private func buttonClicked() {
         guard manager.config.menuBarMode == .popover else { return }
-        popoverClicked(NSApp.currentEvent)
+        let event = NSApp.currentEvent
+        if manager.config.doubleClickToggles,
+           event?.type == .leftMouseDown,
+           let event, !event.modifierFlags.contains(.option), !event.modifierFlags.contains(.control) {
+            if event.clickCount >= 2 {
+                iconDoubleTapped(modifiers: event.modifierFlags)
+            } else {
+                queueSingleClickMenu()
+            }
+            return
+        }
+        popoverClicked(event)
     }
 
     /// A plain left click on the closed popover's item starts the default
@@ -2407,6 +2479,9 @@ private struct EventBox: @unchecked Sendable {
 
 final class StatusHostingView: NSHostingView<StatusRootView> {
     var onRightMouseDown: ((NSEvent) -> Void)?
+    /// A plain double click on the icon, before SwiftUI sees the second tap.
+    /// Returns true when the controller handled the double click.
+    var onDoubleClickIcon: (() -> Bool)?
     /// Popover style: every click goes to the status bar button under this
     /// view, which toggles the popover, and nothing here sees it. The other
     /// styles leave it false.
@@ -2490,6 +2565,12 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
                 let event = incoming.event!
                 self.notePress(event)
                 if self.takesMenuGesture(event) { return EventBox(nil) }
+                if event.type == .leftMouseDown, event.clickCount >= 2,
+                   !event.modifierFlags.contains(.option),
+                   !event.modifierFlags.contains(.control),
+                   self.isOnThisView(event) {
+                    if self.onDoubleClickIcon?() == true { return EventBox(nil) }
+                }
                 // Only macOS 27 relays the click: on macOS 26 every event is already
                 // where it happened, and the pointer may have moved since it was queued.
                 let handed = self.osMajorVersion >= 27 ? self.route(event) : event

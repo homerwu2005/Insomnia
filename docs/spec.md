@@ -110,8 +110,9 @@ recovery; newly written journals use `frozenProcesses`.
   the session ends at instead (Settings, section 10), and no timer runs.
 - Click the cup/countdown to enter an extension; hold the end control to end.
   Right-click opens the status, browser actions, Settings, and Quit menu.
-  With "Start a session with one click" on, a click with no session starts
-  the default preset instead (sections 10 and 11).
+  With "Start or end a session with a double click" on, a double click
+  starts the default preset when idle and ends a running session; a single
+  click opens the menu (sections 10 and 11).
 - "Show the countdown in the menu bar" (`showMenuBarCountdown`, default on,
   also for a config.json without the key). Off: the status item is the eye
   alone, open while a session runs and closed otherwise, with no countdown
@@ -1368,11 +1369,10 @@ older build is tightened when the app reads it:
 - menu bar style (`menuBarMode`): Pills, Compact, Minimal or Popover
   (section 11). The countdown switch applies to Pills and Popover; Compact
   and Minimal never show a countdown in the bar.
-- start a session with one click (`oneClickStart`), default off, also for
-  a config.json without the key. The row sits right under the Menu bar
-  picker, with one line on what a click does with the switch on and off in
-  the chosen style. With Minimal chosen the row is greyed out and its line
-  says the switch does nothing there (section 11, One-click start).
+- start or end a session with a double click (`doubleClickToggles`), default
+  on, also for a config.json without the key. The row sits right under the
+  Menu bar picker, with one line on what a click does with the switch on and
+  off in the chosen style (section 11, Double-click toggle).
 - keep the screen on and unlocked on/off (default off; section 2)
 - play a sound when you start or end a session (`sessionSounds`), default
   off, also for a config.json without the key. Off, Insomnia generates,
@@ -1491,13 +1491,13 @@ removing, or reinserting the item. This keeps the same identity for macOS and
 menu-bar managers such as Thaw; a separately inserted Compact item is no longer
 needed.
 
-**One-click start.** A switch under the Menu bar picker, "Start a session
-with one click" (`oneClickStart`), off by default. Off, every style works
-as this section describes. On, in Pills, Compact and Popover, a plain left
-click on the eye starts the default preset when no session runs, no start
-is pending and no end is restoring. The start takes the same path as a
-typed one and asks for the default preset. Every other click does what it
-does with the switch off:
+**Double-click toggle.** A switch under the Menu bar picker, "Start or end
+a session with a double click" (`doubleClickToggles`), on by default. Off,
+every style works as this section describes. On, a plain double click on
+the eye starts the default preset when no session runs, no start is pending
+and no end is restoring; a double click while a session runs ends it. A
+plain single click opens the menu. The start takes the same path as a typed
+one and asks for the default preset. Other clicks work as follows:
 
 - Option-click opens the pills, the panel or the popover, so any length is
   still one click away. In Popover a right-click or a Control-click opens
@@ -1505,8 +1505,8 @@ does with the switch off:
   as the app handles it count; a click the app handles more than 50 ms
   late, after a stall, counts as an Option-click, since Option can be up
   by then.
-- A click during a session opens the extension (Pills), the panel
-  (Compact) or the popover. A click never ends a session.
+- A double click during a session ends it. Option-click opens the extension
+  (Pills), the panel (Compact) or the popover.
 - A click while a start is pending or an end is restoring asks for nothing
   more.
 - A default preset that no session can hold (not finite, not above zero,
@@ -1524,7 +1524,7 @@ retries the same length, to the second, also after a time was typed there
 earlier; in Pills another click on the eye does too. Typing there goes to
 the default field from Settings, not to the field focused when the pills
 or the panel last closed. In Popover, Start
-and Return stay off until a time is typed, and a chip retries. A one-click
+and Return stay off until a time is typed, and a chip retries. A double-click
 start that goes through with a warning (an agent app's App Nap setting
 that could not be written, say) has spent its length: Compact shows the
 running session with the warning, and a click on its countdown opens

@@ -261,9 +261,9 @@ struct SettingsView: View {
                 Text("Menu bar")
                 Text(Self.styleDescription(manager.config.menuBarMode))
             }
-            Toggle(isOn: manager.binding(\.oneClickStart)) {
-                Text("Start a session with one click")
-                Text(Self.oneClickDescription(manager.config.menuBarMode))
+            Toggle(isOn: manager.binding(\.doubleClickToggles)) {
+                Text("Start or end a session with a double click")
+                Text(Self.doubleClickDescription(manager.config.menuBarMode))
             }
             .disabled(manager.config.menuBarMode == .minimal)
             if manager.config.menuBarMode == .minimal {
@@ -357,19 +357,25 @@ struct SettingsView: View {
         }
     }
 
-    /// One line under the one-click switch on what a click does with it on
-    /// and off in the chosen style.
-    static func oneClickDescription(_ style: Config.MenuBarMode) -> String {
+    /// One line under the double-click switch. A plain single click opens
+    /// the menu; Option-click keeps the direct controls of the old style.
+    static func doubleClickDescription(_ style: Config.MenuBarMode) -> String {
         switch style {
         case .pills:
-            "On: with no session running, a click starts the default length and Option-click opens the pills. Off: a click opens the pills."
+            "On: double-click starts the default length or ends the session; a single click opens the menu and Option-click opens the pills. Off: a click opens the pills."
         case .compact:
-            "On: with no session running, a click starts the default length and Option-click opens the panel. Off: a click opens the panel."
+            "On: double-click starts the default length or ends the session; a single click opens the menu and Option-click opens the panel. Off: a click opens the panel."
         case .popover:
-            "On: with no session running, a click starts the default length, and Option-click or right-click opens the popover. Off: a click opens the popover."
+            "On: double-click starts the default length or ends the session; a single click opens the menu and Option-click opens the popover. Off: a click opens the popover."
         case .minimal:
-            "Minimal adds the default length on every click, so this switch does nothing in Minimal."
+            "On: double-click starts or ends the session; a single click opens the menu. Hold still ends."
         }
+    }
+
+    /// Kept for older tests and callers that still ask for the one-click
+    /// wording; the setting now controls double click.
+    static func oneClickDescription(_ style: Config.MenuBarMode) -> String {
+        doubleClickDescription(style)
     }
 
     private enum FieldChoice: Hashable {

@@ -603,6 +603,36 @@ final class OneClickStartTests: XCTestCase {
         await rig.manager.end(reason: .user)
     }
 
+    // MARK: Double click
+
+    /// With the new switch on, a double click starts from idle and ends a
+    /// running session. Option never changes a session.
+    @MainActor
+    func testDoubleClickTogglesTheSession() async throws {
+        for style in Self.styles + [.minimal] {
+            let rig = Rig(style)
+            rig.manager.config.doubleClickToggles = true
+            rig.controller.iconDoubleTapped()
+            var started = await waitUntil { rig.manager.isActive && !rig.model.minimalBusy }
+            XCTAssertTrue(started, "\(style), start")
+            rig.controller.iconDoubleTapped()
+            let ended = await waitUntil { !rig.manager.isActive }
+            XCTAssertTrue(ended, "\(style), end")
+            rig.tearDown()
+        }
+    }
+
+    @MainActor
+    func testOptionDoubleClickDoesNotToggleTheSession() async {
+        let rig = Rig()
+        rig.manager.config.doubleClickToggles = true
+        rig.controller.iconDoubleTapped(modifiers: .option)
+        await settleQueuedRequests()
+        XCTAssertFalse(rig.manager.isActive)
+        XCTAssertFalse(rig.h.backstop.arms > 0)
+        rig.tearDown()
+    }
+
     // MARK: Minimal
 
     /// Minimal adds the default length on every click, so the switch

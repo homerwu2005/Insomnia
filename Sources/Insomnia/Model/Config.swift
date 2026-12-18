@@ -37,6 +37,11 @@ struct Config: Codable, Equatable, Sendable {
     /// controls. Minimal adds the default length on every click, so it
     /// ignores this. Off by default, and for a config.json without the key.
     var oneClickStart: Bool = false
+    /// When on, a plain double click starts the default session from idle
+    /// and ends it from running. The plain single click opens the menu.
+    /// Kept beside the legacy one-click flag so older configs load with the
+    /// new behaviour.
+    var doubleClickToggles: Bool = true
 
     // Session
     /// Preset durations in seconds, the choices for the default session
@@ -282,6 +287,7 @@ struct Config: Codable, Equatable, Sendable {
             menuBarMode = try legacy.decodeIfPresent(Bool.self, forKey: .compactMode) == true ? .compact : .pills
         }
         oneClickStart = try c.decodeIfPresent(Bool.self, forKey: .oneClickStart) ?? d.oneClickStart
+        doubleClickToggles = try c.decodeIfPresent(Bool.self, forKey: .doubleClickToggles) ?? d.doubleClickToggles
         let decodedPresets = try c.decodeIfPresent([TimeInterval].self, forKey: .presets) ?? d.presets
         presets = Config.boundedDurations(decodedPresets, fallback: d.presets)
         defaultPreset = Config.boundedDuration(
