@@ -279,6 +279,13 @@ struct SettingsView: View {
                 if let error = minimalDuration.error {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
+            } else if manager.config.defaultEndsToday {
+                Picker("Default session length", selection: manager.binding(\.todayEndHour)) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Text(Self.hourLabel(hour)).tag(hour)
+                    }
+                }
+                .help("The next \(Self.hourLabel(manager.config.todayEndHour)) in Beijing time; tomorrow if that hour has passed")
             } else {
                 Picker("Default session length", selection: manager.binding(\.defaultPreset)) {
                     ForEach(lengths, id: \.self) { length in
@@ -286,12 +293,13 @@ struct SettingsView: View {
                     }
                 }
             }
-            Picker("Default field", selection: manager.binding(\.defaultFocusField)) {
+            Picker("Default field", selection: defaultField) {
                 ForEach(DurationInput.Field.allCases, id: \.self) { field in
-                    Text(field.placeholder).tag(field)
+                    Text(field.placeholder).tag(FieldChoice.field(field))
                 }
+                Text("Today").tag(FieldChoice.today)
             }
-            .help("The pill that is focused when the pills open")
+            .help("The pill that is focused when the pills open, or Today for a session ending at the chosen Beijing hour")
             Picker("Countdown", selection: manager.binding(\.countdownStyle)) {
                 Text("Time left").tag(CountdownStyle.remaining)
                 Text("End time").tag(CountdownStyle.endTime)
@@ -362,6 +370,32 @@ struct SettingsView: View {
         case .minimal:
             "Minimal adds the default length on every click, so this switch does nothing in Minimal."
         }
+    }
+
+    private enum FieldChoice: Hashable {
+        case field(DurationInput.Field)
+        case today
+    }
+
+    private var defaultField: Binding<FieldChoice> {
+        Binding(
+            get: { manager.config.defaultEndsToday ? .today : .field(manager.config.defaultFocusField) },
+            set: { choice in
+                manager.updateConfig { config in
+                    switch choice {
+                    case .field(let field):
+                        config.defaultEndsToday = false
+                        config.defaultFocusField = field
+                    case .today:
+                        config.defaultEndsToday = true
+                    }
+                }
+            }
+        )
+    }
+
+    static func hourLabel(_ hour: Int) -> String {
+        String(format: "%02d:00", min(max(hour, 0), 23))
     }
 
     /// The presets, plus a default that is no longer one of them.

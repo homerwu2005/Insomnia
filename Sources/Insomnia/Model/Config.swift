@@ -43,6 +43,13 @@ struct Config: Codable, Equatable, Sendable {
     /// length in Settings.
     var presets: [TimeInterval] = Config.defaultPresets
     var defaultPreset: TimeInterval = 4 * 3600
+    /// When on, the default session runs until `todayEndHour` in Beijing
+    /// time instead of `defaultPreset`. The Settings "Default field" picker
+    /// offers Today for this; the default session length then becomes an
+    /// hour picker.
+    var defaultEndsToday: Bool = false
+    /// Beijing hour, 0...23, used by the Today default.
+    var todayEndHour: Int = 19
     /// The pill that is focused when the pills open, for a start and for an
     /// extend.
     var defaultFocusField: DurationInput.Field = .hours
@@ -281,6 +288,9 @@ struct Config: Codable, Equatable, Sendable {
             try c.decodeIfPresent(TimeInterval.self, forKey: .defaultPreset),
             fallback: d.defaultPreset
         )
+        defaultEndsToday = try c.decodeIfPresent(Bool.self, forKey: .defaultEndsToday) ?? d.defaultEndsToday
+        let decodedHour = try c.decodeIfPresent(Int.self, forKey: .todayEndHour) ?? d.todayEndHour
+        todayEndHour = min(max(decodedHour, 0), 23)
         // A value this build does not know falls back to hours; it must not
         // cost the user the rest of the config.
         defaultFocusField = (try? c.decodeIfPresent(DurationInput.Field.self, forKey: .defaultFocusField)) ?? d.defaultFocusField

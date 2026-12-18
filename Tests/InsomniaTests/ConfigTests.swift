@@ -145,6 +145,8 @@ final class ConfigTests: XCTestCase {
         config.oneClickStart = true
         config.presets = [60, 75.5, 12345]
         config.defaultPreset = 75.5
+        config.defaultEndsToday = true
+        config.todayEndHour = 7
         config.defaultFocusField = .minutes
         config.countdownStyle = .endTime
         config.maxDuration = 123_456

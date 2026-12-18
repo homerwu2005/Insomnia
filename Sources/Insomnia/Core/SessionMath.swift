@@ -13,6 +13,36 @@ enum SessionMath {
         return min(max(duration, minimumDuration), upper)
     }
 
+    /// The default session length: a fixed preset, or the next `hour:00` in
+    /// Beijing time when Today is the default field.
+    static func defaultDuration(
+        endsToday: Bool,
+        hour: Int,
+        preset: TimeInterval,
+        now: Date,
+        timeZone: TimeZone
+    ) -> TimeInterval {
+        endsToday
+            ? seconds(untilTodayHour: hour, now: now, timeZone: timeZone)
+            : preset
+    }
+
+    /// Seconds from `now` to the next `hour:00` in Beijing time. The clock
+    /// and calendar are injected so tests can pin a local time and DST is
+    /// irrelevant: Beijing has no daylight saving time.
+    static func seconds(untilTodayHour hour: Int, now: Date, timeZone: TimeZone) -> TimeInterval {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let clamped = min(max(hour, 0), 23)
+        let components = calendar.dateComponents([.era, .year, .month, .day], from: now)
+        guard let startOfDay = calendar.date(from: components),
+              let target = calendar.date(bySettingHour: clamped, minute: 0, second: 0, of: startOfDay) else {
+            return minimumDuration
+        }
+        let due = target > now ? target : calendar.date(byAdding: .day, value: 1, to: target) ?? target
+        return max(due.timeIntervalSince(now), minimumDuration)
+    }
+
     /// End time for a session starting at `start`.
     static func endsAt(start: Date, duration: TimeInterval, maxDuration: TimeInterval) -> Date {
         start.addingTimeInterval(clamp(duration, maxDuration: maxDuration))

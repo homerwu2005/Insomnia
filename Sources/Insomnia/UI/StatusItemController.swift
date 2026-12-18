@@ -352,7 +352,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func compactSubmit() {
         guard manager.config.compactMode, !compactModel.isBusy, !compactModel.isEnding, model.phase != .starting else { return }
         let mode: MenuBarModel.Mode = manager.isActive ? .extend : .start
-        switch MenuBarModel.commitAction(mode: mode, typed: compactModel.entry.submittedTotal, defaultPreset: manager.config.defaultPreset) {
+        switch MenuBarModel.commitAction(mode: mode, typed: compactModel.entry.submittedTotal, defaultPreset: defaultDuration) {
         case let .run(duration):
             compactModel.error = nil
             model.input = compactModel.entry.input
@@ -435,7 +435,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private func minimalTap() {
         guard manager.config.menuBarMode == .minimal,
               !model.minimalBusy, !compactModel.isBusy, !sessionEndPending, model.phase != .starting else { return }
-        let duration = manager.config.defaultPreset
+        let duration = defaultDuration
         guard Self.canRequest(duration) else { return }
         keepForRetry(duration)
         model.startError = nil
@@ -899,12 +899,27 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             && !sessionEndPending && !model.endUnderway(manager) && !compactModel.isBusy
     }
 
+    /// The default length for a click or bare Enter: a preset or the next
+    /// Beijing `hour:00` when Today is selected. The calendar is fixed to
+    /// Asia/Shanghai, so the machine's time zone cannot move the deadline.
+    private var defaultDuration: TimeInterval {
+        SessionMath.defaultDuration(
+            endsToday: manager.config.defaultEndsToday,
+            hour: manager.config.todayEndHour,
+            preset: manager.config.defaultPreset,
+            now: clock(),
+            timeZone: Self.beijing
+        )
+    }
+
+    static let beijing = TimeZone(identifier: "Asia/Shanghai") ?? .gmt
+
     /// One click starts the default length. Like a Minimal click, it asks
     /// only for a length the manager can record, and keeps that length for
     /// a retry: a refused 30 days and 1 minute is retried as that, not as
     /// the 30 days the pills can show. False when nothing was asked for.
     private func startDefaultLength() -> Bool {
-        let duration = manager.config.defaultPreset
+        let duration = defaultDuration
         guard Self.canRequest(duration) else { return false }
         keepForRetry(duration)
         // The pills open on a refusal with this length and keep the field
@@ -1476,7 +1491,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             model.rejectBounce += 1
             return
         }
-        switch MenuBarModel.commitAction(mode: mode, typed: typed, defaultPreset: manager.config.defaultPreset) {
+        switch MenuBarModel.commitAction(mode: mode, typed: typed, defaultPreset: defaultDuration) {
         case let .run(duration):
             // As the Compact panel does: a style change before the manager
             // answers hands the value to the new style, and the pills
@@ -1666,7 +1681,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // Nothing to commit once the monitors are down: Enter has already
         // been pressed (or Esc), and the slots are retracting.
         guard keyCatcher != nil else { return }
-        switch MenuBarModel.commitAction(mode: mode, typed: model.submittedTotal, defaultPreset: manager.config.defaultPreset) {
+        switch MenuBarModel.commitAction(mode: mode, typed: model.submittedTotal, defaultPreset: defaultDuration) {
         case let .run(duration):
             run(mode: mode, duration: duration)
         case .reject:
