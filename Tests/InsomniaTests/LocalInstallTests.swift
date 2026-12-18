@@ -101,6 +101,15 @@ final class LocalInstallTests: XCTestCase {
         }
     }
 
+    /// SwiftUI's @State macros need the plugin from full Xcode, not from the
+    /// Command Line Tools. build-app.sh must detect that plugin and select a
+    /// Developer directory that has it before it calls swift.
+    func testBuildAppSelectsFullXcodeForSwiftUIMacros() throws {
+        let build = try text("scripts/build-app.sh")
+        XCTAssertTrue(build.contains("libSwiftUIMacros.dylib"), "build-app.sh has no plugin check")
+        XCTAssertTrue(build.contains("export DEVELOPER_DIR=\"$XCODE_APP_DEVELOPER\""), "build-app.sh does not switch to full Xcode")
+    }
+
     /// The scripts take sibling scripts from their own folder only; a path
     /// built from the parent of the script's folder would run whatever
     /// another account put there. RecoveryScriptTests runs both from a zip

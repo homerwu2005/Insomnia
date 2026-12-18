@@ -29,6 +29,28 @@ SED=/usr/bin/sed
 
 ROOT="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# SwiftUI's @State/FocusState macros are implemented by a plugin shipped with
+# full Xcode's macOS SDK. The Command Line Tools Swift can compile the source
+# but does not provide that plugin, so a build with xcode-select pointed at
+# /Library/Developer/CommandLineTools fails with "plugin for module
+# SwiftUIMacros not found". Use the full Xcode developer dir when it is
+# installed, even when the active developer dir is the CLT. An explicit
+# DEVELOPER_DIR that already has the plugin is left alone.
+MACOS_SWIFTUI_MACROS="Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib"
+XCODE_APP_DEVELOPER=/Applications/Xcode.app/Contents/Developer
+active_developer="${DEVELOPER_DIR:-}"
+if [[ -z "$active_developer" ]]; then
+  active_developer="$(/usr/bin/xcode-select -p 2>/dev/null || true)"
+fi
+if [[ ! -f "$active_developer/$MACOS_SWIFTUI_MACROS" ]]; then
+  if [[ ! -f "$XCODE_APP_DEVELOPER/$MACOS_SWIFTUI_MACROS" ]]; then
+    echo "A full Xcode installation with SwiftUI macro plugins is required (not just Command Line Tools)." >&2
+    echo "Install Xcode, or set DEVELOPER_DIR to a Developer directory containing $MACOS_SWIFTUI_MACROS." >&2
+    exit 1
+  fi
+  export DEVELOPER_DIR="$XCODE_APP_DEVELOPER"
+fi
+
 usage() { echo "usage: $0 --output DIR" >&2; }
 OUTPUT=""
 while (( $# )); do
