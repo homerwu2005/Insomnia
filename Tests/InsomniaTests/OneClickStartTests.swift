@@ -629,7 +629,10 @@ final class OneClickStartTests: XCTestCase {
         // The eye's tap path ignores a plain click; only a second tap inside
         // the double-click interval toggles. A lone tap leaves the session
         // and the controls alone.
-        rig.controller.iconTapped(modifiers: [])
+        // `iconTapped` is the legacy single-click entry and still opens the
+        // controls; the menu bar's eye tap is the new path that ignores a
+        // plain click. Drive that path through the root view's callback.
+        rig.controller.eyeTapped()
         await settleQueuedRequests()
         XCTAssertFalse(rig.manager.isActive)
         XCTAssertFalse(rig.controlsAreOpen)

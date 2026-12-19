@@ -70,8 +70,10 @@ enum RunningApps {
     /// WhatsApp, Discord" or "Claude, Conductor, Cursor and 5 more".
     static func summary(of ids: [String]) -> String {
         let names = ids.filter(isInstalled).map(displayName(for:))
-        guard !names.isEmpty else { return "None on this Mac" }
+        guard !names.isEmpty else { return L10n.tr("None on this Mac") }
         let shown = names.prefix(3).joined(separator: ", ")
-        return names.count > 3 ? "\(shown) and \(names.count - 3) more" : shown
+        return names.count > 3
+            ? L10n.tr("%@ and %@ more", shown, String(names.count - 3))
+            : shown
     }
 }

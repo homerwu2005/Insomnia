@@ -207,6 +207,20 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(StatusMenu.endSessionTitle, "End session")
     }
 
+    @MainActor
+    func testMenuAndStaticCopyFollowLanguageSwitch() {
+        let previous = L10n.language
+        defer { L10n.language = previous }
+        L10n.language = .chinese
+        XCTAssertEqual(SessionManager.incompleteTitle, "恢复未完成")
+        XCTAssertEqual(SettingsView.lengthLabel(4 * 3600), "4小时")
+        XCTAssertTrue(ErrorSummary.known.contains { $0.summary == "低电量模式可能仍然开启。" })
+        L10n.language = .english
+        XCTAssertEqual(SessionManager.incompleteTitle, "Restore incomplete")
+        XCTAssertEqual(SettingsView.lengthLabel(4 * 3600), "4 hours")
+        L10n.language = .chinese
+    }
+
     func testLanguageNamesAreLocalized() {
         let previous = L10n.language
         defer { L10n.language = previous }

@@ -402,7 +402,7 @@ enum ErrorSummary {
     static var reinstall: String { " " + L10n.tr("Reinstall with scripts/install.sh.") }
 
     /// Known prefixes and what they mean, most specific first.
-    static let known: [(prefix: String, summary: String)] = [
+    static var known: [(prefix: String, summary: String)] { [
         ("could not arm backstop:", L10n.tr("Couldn’t arm the recovery backstop.")),
         ("could not confirm backstop:", L10n.tr("Couldn’t confirm the recovery backstop.")),
         ("could not arm recovery agent", L10n.tr("Couldn’t arm the recovery backstop.")),
@@ -413,12 +413,12 @@ enum ErrorSummary {
         ("could not journal sleep guard:", L10n.tr("Couldn’t record the sleep setting on disk.")),
         ("could not enable low power mode:", L10n.tr("Couldn’t turn on Low Power Mode.")),
         ("could not clear low power mode:", L10n.tr("Couldn’t turn Low Power Mode back off.")),
-        ("low power mode may be on and could not be switched off:", "Low Power Mode may still be on."),
+        ("low power mode may be on and could not be switched off:", L10n.tr("Low Power Mode may still be on.")),
         ("could not write session:", L10n.tr("Couldn’t save the session to disk.")),
         ("could not remove session.json:", L10n.tr("Couldn’t remove the ended session from disk.")),
         ("start refused:", L10n.tr("Couldn’t start yet.")),
         ("start refused, nothing changed:", L10n.tr("Couldn’t start: the saved session can’t be read.")),
-    ]
+    ] }
 
     static func summarize(_ text: String) -> Summary {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

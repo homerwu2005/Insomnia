@@ -830,7 +830,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// go of Option as they let go of the button. The click's keys are the
     /// press's and the release's flags, which the host kept, with the keys
     /// held now.
-    private func eyeTapped() {
+    func eyeTapped() {
         let click = hostingView?.takeClickModifiers() ?? []
         let modifiers = click.union(heldModifiers())
         if modifiers.contains(.option) || modifiers.contains(.control) || !manager.config.doubleClickToggles {

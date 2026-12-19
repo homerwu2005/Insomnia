@@ -415,11 +415,12 @@ struct SettingsView: View {
 
     /// "30 minutes", "4 hours", "3 days", in the user's locale; tests pass
     /// an English one.
-    static func lengthLabel(_ seconds: TimeInterval, locale: Locale = .autoupdatingCurrent)
-        -> String
-    {
-        Duration.seconds(seconds)
-            .formatted(.units(allowed: [.days, .hours, .minutes], width: .wide).locale(locale))
+    static func lengthLabel(_ seconds: TimeInterval, locale: Locale? = nil) -> String {
+        let chosen = locale ?? (L10n.language == .chinese
+                                ? Locale(identifier: "zh_CN")
+                                : Locale(identifier: "en_US_POSIX"))
+        return Duration.seconds(seconds)
+            .formatted(.units(allowed: [.days, .hours, .minutes], width: .wide).locale(chosen))
     }
 
     /// The update check: one request to GitHub's releases list per click,

@@ -878,8 +878,8 @@ final class SessionManager {
         screenAwakeFailure = nil
     }
 
-    private static let screenAwakeHoldFailure = "could not hold the display on until the session ends, so the display can sleep and lock the screen; turn \"Keep the screen on and unlocked\" off and on in Settings to try again".l10n
-    private static let screenAwakeReleaseFailure = "could not release the display hold, so the display stays on and the screen does not lock on its own; quit Insomnia to release it".l10n
+    private static var screenAwakeHoldFailure: String { L10n.tr("could not hold the display on until the session ends, so the display can sleep and lock the screen; turn \"Keep the screen on and unlocked\" off and on in Settings to try again") }
+    private static var screenAwakeReleaseFailure: String { L10n.tr("could not release the display hold, so the display stays on and the screen does not lock on its own; quit Insomnia to release it") }
 
     // MARK: Lifecycle queue
 
@@ -3867,21 +3867,21 @@ final class SessionManager {
         ISO8601DateFormatter().string(from: d)
     }
 
-    static let incompleteTitle = "Restore incomplete".l10n
-    static let notEndedTitle = "Session not ended".l10n
-    static let journalTitle = "Recovery journal unreadable".l10n
-    static let commandRunningTitle = "Power command still running".l10n
-    static let sessionFileTitle = "Session file unreadable".l10n
-    static let configFileTitle = "Settings file unreadable".l10n
-    static let endPendingRefusal = "start refused: the previous session is still being ended; retrying shortly".l10n
-    static let extendEndPendingRefusal = "extend refused: the session is still being ended; retrying the end shortly".l10n
+    static var incompleteTitle: String { L10n.tr("Restore incomplete") }
+    static var notEndedTitle: String { L10n.tr("Session not ended") }
+    static var journalTitle: String { L10n.tr("Recovery journal unreadable") }
+    static var commandRunningTitle: String { L10n.tr("Power command still running") }
+    static var sessionFileTitle: String { L10n.tr("Session file unreadable") }
+    static var configFileTitle: String { L10n.tr("Settings file unreadable") }
+    static var endPendingRefusal: String { L10n.tr("start refused: the previous session is still being ended; retrying shortly") }
+    static var extendEndPendingRefusal: String { L10n.tr("extend refused: the session is still being ended; retrying the end shortly") }
     /// Taken down when the end they wait for finishes or is handed to the
     /// recovery agent.
-    static let endPendingRefusals: Set<String> = [endPendingRefusal, extendEndPendingRefusal]
-    static let foreignSleepTitle = "Sleep is disabled by something else".l10n
-    static let sleepNotHeldTitle = "Sleep is back on".l10n
+    static var endPendingRefusals: Set<String> { [endPendingRefusal, extendEndPendingRefusal] }
+    static var foreignSleepTitle: String { L10n.tr("Sleep is disabled by something else") }
+    static var sleepNotHeldTitle: String { L10n.tr("Sleep is back on") }
     static let foreignSleepCommand = "sudo pmset -a disablesleep 0"
-    static let foreignSleepLine = L10n.tr("Sleep is disabled by something other than Insomnia; to re-enable it: %@", foreignSleepCommand)
+    static var foreignSleepLine: String { L10n.tr("Sleep is disabled by something other than Insomnia; to re-enable it: %@", foreignSleepCommand) }
 
     private static func endTitle(_ reason: EndReason, had: Bool) -> String {
         switch reason {
@@ -3915,7 +3915,7 @@ final class SessionManager {
 
     /// The same for display brightness or keyboard backlight, which the
     /// next end (`restoreAll`) or the launch reconcile restores.
-    nonisolated static let brightnessRetrySentence = "The recovery agent cannot restore display brightness or keyboard backlight. Insomnia tries again when a later session ends, and at its next launch.".l10n
+    nonisolated static var brightnessRetrySentence: String { L10n.tr("The recovery agent cannot restore display brightness or keyboard backlight. Insomnia tries again when a later session ends, and at its next launch.") }
 
     /// The menu line for an output device still waiting for its volume.
     nonisolated static func stillMutedLine(_ output: SavedAudioOutput) -> String {
