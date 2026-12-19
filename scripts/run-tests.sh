@@ -11,7 +11,6 @@
 # `core`, `ui` and `session` are the daily gates. `scripts` holds the
 # shell/recovery tests that dominate runtime. `full` is the release gate and
 # checks that the run left no real sleep-prevention state behind.
-# Legacy aliases: fast=core, integration=session, slow=scripts, all=full.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,20 +63,20 @@ mode="${1:-}"
 
 cd "$ROOT"
 case "$mode" in
-  core|fast)
+  core)
     "$SWIFT" build --disable-sandbox
     "$SWIFT" test --disable-sandbox --filter "$CORE_FILTER"
     ;;
   ui)
     "$SWIFT" test --disable-sandbox --filter "$UI_FILTER"
     ;;
-  session|integration)
+  session)
     "$SWIFT" test --disable-sandbox --filter "$SESSION_FILTER"
     ;;
-  scripts|slow)
+  scripts)
     "$SWIFT" test --disable-sandbox --filter "$SCRIPTS_FILTER"
     ;;
-  full|all)
+  full)
     "$SWIFT" test --disable-sandbox
     hygiene
     ;;

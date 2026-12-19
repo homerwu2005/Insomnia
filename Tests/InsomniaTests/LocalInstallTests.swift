@@ -157,6 +157,15 @@ final class LocalInstallTests: XCTestCase {
         }
     }
 
+    /// The test runner uses domain names only. Duration-based aliases hide
+    /// what a tier verifies and make the interface look larger than it is.
+    func testRunTestsHasNoLegacyAliases() throws {
+        let runner = try text("scripts/run-tests.sh")
+        for legacy in ["core|fast", "session|integration", "scripts|slow", "full|all", "Legacy aliases"] {
+            XCTAssertFalse(runner.contains(legacy), "run-tests.sh still has \(legacy)")
+        }
+    }
+
     /// The scripts take sibling scripts from their own folder only; a path
     /// built from the parent of the script's folder would run whatever
     /// another account put there. RecoveryScriptTests runs both from a zip
