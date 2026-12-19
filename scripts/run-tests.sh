@@ -2,15 +2,16 @@
 # Test tiers for Insomnia. No network, no release channel.
 #
 # Usage:
-#   scripts/run-tests.sh fast
+#   scripts/run-tests.sh core
 #   scripts/run-tests.sh ui
-#   scripts/run-tests.sh integration
-#   scripts/run-tests.sh slow
-#   scripts/run-tests.sh all
+#   scripts/run-tests.sh session
+#   scripts/run-tests.sh scripts
+#   scripts/run-tests.sh full
 #
-# `fast`, `ui` and `integration` are the daily gates. `slow` holds the
-# script/recovery tests that dominate runtime. `all` is the release gate and
+# `core`, `ui` and `session` are the daily gates. `scripts` holds the
+# shell/recovery tests that dominate runtime. `full` is the release gate and
 # checks that the run left no real sleep-prevention state behind.
+# Legacy aliases: fast=core, integration=session, slow=scripts, all=full.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,12 +20,12 @@ SWIFT=/usr/bin/swift
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
-FAST_FILTER='ConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|HardwarePortsParserTests|RecoveryLockTests|ReleaseCheckTests|BrandingTests|LocalInstallTests'
+CORE_FILTER='ConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|HardwarePortsParserTests|RecoveryLockTests|ReleaseCheckTests|BrandingTests|LocalInstallTests'
 UI_FILTER='SettingsTests|MenuClickEventTests|OneClickStartTests|UIStatusTests|PopoverStyleTests|MinimalModeTests|CompactModeTests|EndSessionMenuTests|StatusMenuWarningTests|StatusMenuGeometryTests|LidCloseCopyTests'
-INTEGRATION_FILTER='ReconcileTests|StillRunningCommandTests|RecoverySafetyTests|PrivilegedCommandLockTests|SleepCheckTests|LaunchdBackstopTests|StoreTests|SessionCommandTests'
-SLOW_FILTER='RecoveryScriptTests|AppEncodedJournalScriptTests'
+SESSION_FILTER='ReconcileTests|StillRunningCommandTests|RecoverySafetyTests|PrivilegedCommandLockTests|SleepCheckTests|LaunchdBackstopTests|StoreTests|SessionCommandTests'
+SCRIPTS_FILTER='RecoveryScriptTests|AppEncodedJournalScriptTests'
 
-usage() { echo "usage: $0 fast|ui|integration|slow|all" >&2; }
+usage() { echo "usage: $0 core|ui|session|scripts|full" >&2; }
 
 hygiene() {
   local rc=0
@@ -63,20 +64,20 @@ mode="${1:-}"
 
 cd "$ROOT"
 case "$mode" in
-  fast)
+  core|fast)
     "$SWIFT" build --disable-sandbox
-    "$SWIFT" test --disable-sandbox --filter "$FAST_FILTER"
+    "$SWIFT" test --disable-sandbox --filter "$CORE_FILTER"
     ;;
   ui)
     "$SWIFT" test --disable-sandbox --filter "$UI_FILTER"
     ;;
-  integration)
-    "$SWIFT" test --disable-sandbox --filter "$INTEGRATION_FILTER"
+  session|integration)
+    "$SWIFT" test --disable-sandbox --filter "$SESSION_FILTER"
     ;;
-  slow)
-    "$SWIFT" test --disable-sandbox --filter "$SLOW_FILTER"
+  scripts|slow)
+    "$SWIFT" test --disable-sandbox --filter "$SCRIPTS_FILTER"
     ;;
-  all)
+  full|all)
     "$SWIFT" test --disable-sandbox
     hygiene
     ;;
