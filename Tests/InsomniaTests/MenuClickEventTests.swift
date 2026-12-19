@@ -75,6 +75,7 @@ final class MenuClickEventTests: XCTestCase {
         let h = Harness()
         let manager = h.makeManager()
         manager.config.oneClickStart = true
+        manager.config.doubleClickToggles = false
         manager.config.menuBarMode = mode
         let controller = StatusItemController(
             manager: manager, status: PlaceholderStatus(), showSettings: {}, appFocus: UIStatusTests.quietFocus,
@@ -91,7 +92,7 @@ final class MenuClickEventTests: XCTestCase {
             model: controller.model, manager: manager,
             onTapIcon: {
                 counts.taps += 1
-                if eyeTapsReachController { controller.iconTapped(modifiers: []) }
+                if eyeTapsReachController { controller.eyeTapped() }
             },
             onTapPill: { _ in }, onTapCountdown: {}, onHoldEnd: { counts.holds += 1 }, onWidthChange: { _ in },
             buttonIsDown: { counts.leftDown }, pointerLocation: { .zero }
@@ -271,6 +272,7 @@ final class MenuClickEventTests: XCTestCase {
         let h = Harness()
         let manager = h.makeManager()
         manager.config.oneClickStart = true
+        manager.config.doubleClickToggles = false
         manager.config.menuBarMode = mode
         let counts = Counts()
         let controller = StatusItemController(

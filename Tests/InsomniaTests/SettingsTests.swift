@@ -222,28 +222,27 @@ final class SettingsTests: XCTestCase {
     }
 
     func testLanguageNamesAreLocalized() {
-        let previous = L10n.language
-        defer { L10n.language = previous }
-        L10n.language = .english
-        XCTAssertEqual(SettingsView.languageName(.english), "English")
-        XCTAssertEqual(SettingsView.languageName(.chinese), "简体中文")
-        L10n.language = .chinese
-        XCTAssertEqual(SettingsView.languageName(.english), "English", "the app name and language name stay in English")
-        XCTAssertEqual(SettingsView.languageName(.chinese), "简体中文")
+        withLanguage(.english) {
+            XCTAssertEqual(SettingsView.languageName(.english), "English")
+            XCTAssertEqual(SettingsView.languageName(.chinese), "简体中文")
+        }
+        withLanguage(.chinese) {
+            XCTAssertEqual(SettingsView.languageName(.english), "English", "the app name and language name stay in English")
+            XCTAssertEqual(SettingsView.languageName(.chinese), "简体中文")
+        }
     }
 
     func testChineseMenuAndOptionCopy() {
-        let previous = L10n.language
-        defer { L10n.language = previous }
-        L10n.language = .chinese
-        XCTAssertEqual(StatusMenu.endSessionTitle, "结束防休眠")
-        XCTAssertEqual(StatusMenu.settingsTitle, "设置…")
-        XCTAssertEqual(StatusMenu.quitTitle, "退出 Insomnia")
-        XCTAssertEqual(StatusMenu.remainingLine("2h 14m"), "剩余时间：2h 14m")
-        XCTAssertEqual(SettingsView.styleName(.pills), "输入框")
-        XCTAssertTrue(SettingsView.styleDescription(.minimal).contains("长按结束"))
-        XCTAssertEqual(DurationInput.Field.hours.placeholder, "小时")
-        XCTAssertEqual("Done".l10n, "完成")
+        withLanguage(.chinese) {
+            XCTAssertEqual(StatusMenu.endSessionTitle, "结束防休眠")
+            XCTAssertEqual(StatusMenu.settingsTitle, "设置…")
+            XCTAssertEqual(StatusMenu.quitTitle, "退出 Insomnia")
+            XCTAssertEqual(StatusMenu.remainingLine("2h 14m"), "剩余时间：2h 14m")
+            XCTAssertEqual(SettingsView.styleName(.pills), "输入框")
+            XCTAssertTrue(SettingsView.styleDescription(.minimal).contains("长按结束"))
+            XCTAssertEqual(DurationInput.Field.hours.placeholder, "小时")
+            XCTAssertEqual("Done".l10n, "完成")
+        }
     }
 
     func testTodayHourLabelIsBeijing24Hour() {

@@ -42,6 +42,9 @@ final class OneClickStartTests: XCTestCase {
             manager = h.makeManager()
             manager.config.menuBarMode = mode
             manager.config.oneClickStart = oneClick
+            // These legacy switch tests exercise one-click behavior through
+            // the real eye tap. New double-click behavior is tested separately.
+            manager.config.doubleClickToggles = false
             let clock = h.clock
             let keys = keys
             controller = StatusItemController(
@@ -69,7 +72,8 @@ final class OneClickStartTests: XCTestCase {
                 )
                 controller.popoverClicked(event)
             } else {
-                controller.iconTapped(modifiers: modifiers)
+                keys.flags = modifiers
+                controller.eyeTapped()
             }
         }
 

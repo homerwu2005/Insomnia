@@ -117,6 +117,46 @@ final class LocalInstallTests: XCTestCase {
         XCTAssertTrue(package.contains(#".unsafeFlags(["-Xlinker", "-w"])"#), "Package.swift has no test linker warning suppression")
     }
 
+    /// Localization keys are the English source strings. Every call must have
+    /// a Chinese mapping, or the selected language silently falls back.
+    func testEveryLocalizationKeyHasChineseCopy() throws {
+        let sourceRoot = repoRoot.appendingPathComponent("Sources/Insomnia", isDirectory: true)
+        let files = try FileManager.default.subpathsOfDirectory(atPath: sourceRoot.path)
+            .filter { $0.hasSuffix(".swift") }
+            .map { sourceRoot.appendingPathComponent($0) }
+        let l10n = try text("Sources/Insomnia/UI/L10n.swift")
+        let dictionary = try XCTUnwrap(l10n.range(of: "private static let zh: [String: String] = ["))
+        let table = String(l10n[dictionary.upperBound...])
+        var used: Set<String> = []
+        for file in files {
+            let body = try String(contentsOf: file, encoding: .utf8)
+            for pattern in [#"L10n\.tr\(\s*"((?:[^"\\]|\\.)*)""#, ##""((?:[^"\\]|\\.)*)"\s*\.l10n"##] {
+                let regex = try NSRegularExpression(pattern: pattern)
+                for match in regex.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
+                    if let range = Range(match.range(at: 1), in: body) {
+                        used.insert(String(body[range]))
+                    }
+                }
+            }
+        }
+        for key in used {
+            XCTAssertTrue(table.contains("\"\(key)\":"), "no Chinese copy for \(key)")
+        }
+    }
+
+    /// A static let translates at first access, which can pin English before
+    /// a user selects Chinese. User-facing copy must be computed.
+    func testNoStaticLocalizedStrings() throws {
+        let sourceRoot = repoRoot.appendingPathComponent("Sources/Insomnia", isDirectory: true)
+        let files = try FileManager.default.subpathsOfDirectory(atPath: sourceRoot.path)
+            .filter { $0.hasSuffix(".swift") }
+        let regex = try NSRegularExpression(pattern: #"static\s+(?:nonisolated\s+)?let[^\n]*(?:\.l10n|L10n\.tr\()"#)
+        for relative in files {
+            let body = try text("Sources/Insomnia/\(relative)")
+            XCTAssertEqual(regex.matches(in: body, range: NSRange(body.startIndex..., in: body)).count, 0, "\(relative) caches localized copy in a static let")
+        }
+    }
+
     /// The scripts take sibling scripts from their own folder only; a path
     /// built from the parent of the script's folder would run whatever
     /// another account put there. RecoveryScriptTests runs both from a zip

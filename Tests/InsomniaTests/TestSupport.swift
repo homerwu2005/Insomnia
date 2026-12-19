@@ -86,6 +86,23 @@ enum ProcessTestHome {
     }
 }
 
+/// Reset process-wide state a test may have changed. Harness calls this at
+/// its boundaries; tests that use `withLanguage` must restore it themselves.
+@MainActor
+func resetTestGlobals() {
+    L10n.language = .english
+}
+
+/// Run a synchronous test body in one language and always restore the
+/// process default. Language is global state; tests must not leak it.
+@MainActor
+func withLanguage<Value>(_ language: Config.Language, _ body: () -> Value) -> Value {
+    let previous = L10n.language
+    L10n.language = language
+    defer { L10n.language = previous }
+    return body()
+}
+
 /// Keeps UI tests off the user's real menu bar and defaults. The item is
 /// still a real `NSStatusItem`, so its button and window exist for geometry
 /// and popover tests, but it is hidden and has no autosave name.
@@ -1023,7 +1040,7 @@ struct Harness {
         lidSleep = FakeClosedLidSleep(sleepGuard: guardFake, recoveryLock: home.paths.recoveryLock)
         lidWatcher = FakeLidWatcher()
         processes = FakeProcessTable()
-        L10n.language = .english
+        resetTestGlobals()
     }
 
     /// The lid moves and stays there past the debounce: the reading
@@ -1097,7 +1114,7 @@ struct Harness {
             keptRecheckSlowDelay: keptRecheckSlowDelay,
             bootSession: bootSession
         )
-        L10n.language = .english
+        resetTestGlobals()
         return manager
     }
 }
