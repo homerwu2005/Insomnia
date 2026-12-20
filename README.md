@@ -92,10 +92,15 @@ file and explains how upgrades replace them.
 ## Using it
 
 1. **Start.** Click the eye in the menu bar, enter days, hours and minutes,
-   and press Enter.
+   and press Enter. With nothing entered, Enter starts the default session
+   length. If Default field is Workday, starting that default turns on
+   Workday mode: it runs Monday to Friday from 07:00 to the configured end
+   hour (19:00 by default). It stays on until you stop it or quit; each
+   workday starts at 07:00 and ends at the configured hour.
 2. **Add time.** Click the eye or the countdown during a session.
 3. **End early.** Press and hold the end control next to the countdown, or
-   right-click the menu bar item and choose **End session**.
+   right-click the menu bar item and choose **End session**. Ending also
+   closes Workday mode.
    To show only the eye, turn off "Show the countdown in the menu bar" in
    Settings. The eye opens while a session runs and closes when it ends,
    and the right-click menu also shows the time left.
@@ -119,7 +124,8 @@ file and explains how upgrades replace them.
    default in Settings > General, under the Menu bar picker. A plain double
    click on the eye starts the default session length when idle and ends a
    running session. A plain single click does nothing; right-click opens
-   the menu. Option-click opens the usual controls to pick another length;
+   the menu. The menu also has **Start session** while idle. Option-click
+   opens the usual controls to pick another length;
    hold in
    Minimal still ends. If the start is refused, the pills, the panel or the
    popover opens with the reason.

@@ -277,11 +277,11 @@ struct SettingsView: View {
                 }
             } else if manager.config.defaultEndsWorkday {
                 Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.workdayEndHour)) {
-                    ForEach(0..<24, id: \.self) { hour in
+                    ForEach(SessionMath.workdayStartHour + 1..<24, id: \.self) { hour in
                         Text(Self.hourLabel(hour)).tag(hour)
                     }
                 }
-                .help(L10n.tr("The next %@ in Beijing time; the next workday if that hour has passed", Self.hourLabel(manager.config.workdayEndHour)))
+                .help(L10n.tr("Workday keeps the Mac awake from 07:00 to %@ in Beijing time, Monday to Friday", Self.hourLabel(manager.config.workdayEndHour)))
             } else {
                 Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.defaultPreset)) {
                     ForEach(lengths, id: \.self) { length in

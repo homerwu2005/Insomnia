@@ -44,6 +44,8 @@ enum StatusMenu {
             /// End the running session. Offered whenever a session runs; with
             /// the menu bar countdown off it stands in for the hold-to-end ring.
             case endSession
+            /// Start the configured default mode: a fixed preset, or Workday.
+            case startSession
             case settings
             case quit
             /// Relaunch this browser with the occlusion flags. Carries the
@@ -59,7 +61,7 @@ enum StatusMenu {
             var isAction: Bool {
                 switch self {
                 case .info, .warning, .separator: false
-                case .endSession, .settings, .quit, .relaunchBrowser, .stopWaitingForOutput: true
+                case .endSession, .startSession, .settings, .quit, .relaunchBrowser, .stopWaitingForOutput: true
                 }
             }
         }
@@ -87,6 +89,7 @@ enum StatusMenu {
     }
 
     static var endSessionTitle: String { L10n.tr("End session") }
+    static var startSessionTitle: String { L10n.tr("Start session") }
     static var settingsTitle: String { L10n.tr("Settings…") }
     static var quitTitle: String { L10n.tr("Quit Insomnia") }
     static let warningSymbol = "exclamationmark.triangle.fill"
@@ -116,6 +119,8 @@ enum StatusMenu {
     /// time. It heads the menu.
     static func items(
         sessionActive: Bool,
+        workdayModeEnabled: Bool = false,
+        workdayStatus: String? = nil,
         sleepHeld: Bool,
         machine: String?,
         network: String? = nil,
@@ -136,6 +141,9 @@ enum StatusMenu {
         }
         if let held = SleepHeldLine.line(sessionActive: sessionActive, sleepHeld: sleepHeld) {
             out.append(Item(title: held.text, kind: held.isWarning ? .warning : .info))
+        }
+        if let workdayStatus = present(workdayStatus) {
+            out.append(Item(title: workdayStatus, kind: .info))
         }
         if let machine = present(machine) {
             out.append(Item(title: machine, kind: .info))
@@ -185,8 +193,10 @@ enum StatusMenu {
         if !out.isEmpty {
             out.append(Item(title: "", kind: .separator))
         }
-        if sessionActive {
+        if sessionActive || workdayModeEnabled {
             out.append(Item(title: endSessionTitle, kind: .endSession))
+        } else {
+            out.append(Item(title: startSessionTitle, kind: .startSession))
         }
         out.append(Item(title: settingsTitle, kind: .settings))
         out.append(Item(title: quitTitle, kind: .quit))
@@ -293,6 +303,7 @@ enum StatusMenu {
         _ items: [Item],
         target: AnyObject?,
         endSession: Selector,
+        startSession: Selector? = nil,
         settings: Selector,
         quit: Selector,
         relaunchBrowser: Selector,
@@ -316,6 +327,14 @@ enum StatusMenu {
                 menu.addItem(entry)
             case .endSession:
                 menu.addItem(action(title: item.title, selector: endSession, key: "", target: target))
+            case .startSession:
+                if let startSession {
+                    menu.addItem(action(title: item.title, selector: startSession, key: "", target: target))
+                } else {
+                    let entry = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
+                    entry.isEnabled = false
+                    menu.addItem(entry)
+                }
             case .settings:
                 menu.addItem(action(title: item.title, selector: settings, key: ",", target: target))
             case .quit:

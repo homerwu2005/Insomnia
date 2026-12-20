@@ -17,6 +17,8 @@ extension SessionManager {
         guard edited != config else { return }
         config = edited
         L10n.language = config.language
+        if !config.defaultEndsWorkday { stopWorkdayMode() }
+        if workdayModeEnabled { evaluateWorkdayMode() }
         do {
             try store.saveConfig(config)
         } catch {

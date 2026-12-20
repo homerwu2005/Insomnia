@@ -57,12 +57,12 @@ struct Config: Codable, Equatable, Sendable {
     /// length in Settings.
     var presets: [TimeInterval] = Config.defaultPresets
     var defaultPreset: TimeInterval = 4 * 3600
-    /// When on, the default session runs until `workdayEndHour` in Beijing
-    /// time instead of `defaultPreset`. The Settings "Default field" picker
-    /// offers Workday for this; the default session length then becomes an
-    /// hour picker.
+    /// When on, the Settings "Default field" picker selects Workday. A
+    /// default start then turns on Workday mode, a process-only recurring
+    /// window from 07:00 to `workdayEndHour` in Beijing time on weekdays.
     var defaultEndsWorkday: Bool = false
-    /// Beijing hour, 0...23, used by the Workday default.
+    /// Beijing end hour for Workday. The window starts at 07:00, so this is
+    /// clamped to 8...23.
     var workdayEndHour: Int = 19
     /// The pill that is focused when the pills open, for a start and for an
     /// extend.
@@ -311,7 +311,7 @@ struct Config: Codable, Equatable, Sendable {
             ?? (try? legacy.decodeIfPresent(Bool.self, forKey: .defaultEndsToday)) ?? d.defaultEndsWorkday
         let decodedHour = try c.decodeIfPresent(Int.self, forKey: .workdayEndHour)
             ?? (try? legacy.decodeIfPresent(Int.self, forKey: .todayEndHour)) ?? d.workdayEndHour
-        workdayEndHour = min(max(decodedHour, 0), 23)
+        workdayEndHour = min(max(decodedHour, SessionMath.workdayStartHour + 1), 23)
         // A value this build does not know falls back to hours; it must not
         // cost the user the rest of the config.
         defaultFocusField = (try? c.decodeIfPresent(DurationInput.Field.self, forKey: .defaultFocusField)) ?? d.defaultFocusField

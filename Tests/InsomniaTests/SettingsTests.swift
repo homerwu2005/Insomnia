@@ -221,6 +221,102 @@ final class SettingsTests: XCTestCase {
         L10n.language = .chinese
     }
 
+    @MainActor
+    private func waitUntil(_ timeout: TimeInterval = 2, _ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            await Task.yield()
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testWorkdayModeStartsInWindowAndStaysOnAfterTimerEnd() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let monday = Calendar(identifier: .gregorian).date(from: DateComponents(
+            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 10
+        ))!
+        h.clock.now = monday
+        let m = h.makeManager()
+        m.updateConfig { $0.defaultEndsWorkday = true }
+
+        m.startWorkdayMode()
+        XCTAssertTrue(m.workdayModeEnabled)
+        let started = await waitUntil { m.isActive }
+        XCTAssertTrue(started)
+        let endsAt = try XCTUnwrap(m.session?.endsAt)
+        XCTAssertEqual(endsAt, Calendar(identifier: .gregorian).date(from: DateComponents(
+            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 19
+        ))!)
+
+        _ = await m.end(reason: .timer)
+        XCTAssertFalse(m.isActive)
+        XCTAssertTrue(m.workdayModeEnabled, "timer end closes the day, not the mode")
+    }
+
+    @MainActor
+    func testWorkdayModeWaitsOutsideWindowAndOnLidOpen() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let monday = Calendar(identifier: .gregorian).date(from: DateComponents(
+            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 6
+        ))!
+        h.clock.now = monday
+        let m = h.makeManager()
+        m.updateConfig { $0.defaultEndsWorkday = true }
+
+        m.startWorkdayMode()
+        await settleQueuedRequests()
+        XCTAssertTrue(m.workdayModeEnabled)
+        XCTAssertFalse(m.isActive)
+
+        h.clock.now = Calendar(identifier: .gregorian).date(from: DateComponents(
+            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 10
+        ))!
+        h.workdayLidWatcher.deliver(closed: false)
+        let started = await waitUntil { m.isActive }
+        XCTAssertTrue(started)
+    }
+
+    @MainActor
+    func testWorkdayWaitingMenuShowsEndInsteadOfStart() {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let early = Calendar(identifier: .gregorian).date(from: DateComponents(
+            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 6
+        ))!
+        h.clock.now = early
+        let m = h.makeManager()
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        let idle = StatusItemController.menuItems(manager: m, status: PlaceholderStatus())
+        XCTAssertTrue(idle.contains { $0.kind == .startSession })
+        XCTAssertFalse(idle.contains { $0.kind == .endSession })
+
+        m.startWorkdayMode()
+        let waiting = StatusItemController.menuItems(manager: m, status: PlaceholderStatus(), now: early)
+        XCTAssertFalse(waiting.contains { $0.kind == .startSession })
+        XCTAssertTrue(waiting.contains { $0.kind == .endSession })
+        XCTAssertTrue(waiting.contains { $0.kind == .info && $0.title.contains("工作日") })
+    }
+
+    @MainActor
+    func testManualStopAndQuitCloseWorkdayMode() async {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let m = h.makeManager()
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        XCTAssertTrue(m.workdayModeEnabled)
+        _ = await m.end(reason: .user)
+        XCTAssertFalse(m.workdayModeEnabled)
+        m.startWorkdayMode()
+        XCTAssertTrue(m.workdayModeEnabled)
+        _ = await m.end(reason: .quit)
+        XCTAssertFalse(m.workdayModeEnabled)
+    }
+
     func testLanguageNamesAreLocalized() {
         withLanguage(.english) {
             XCTAssertEqual(SettingsView.languageName(.english), "English")

@@ -100,6 +100,38 @@ enum TransactionRefusal: Error, Sendable {
 /// before anything irreversible, or leaves its effect journaled for the
 /// end that runs right behind it.
 @MainActor
+protocol WorkdayScheduling: AnyObject {
+    func schedule(at date: Date, _ body: @escaping @MainActor () -> Void)
+    func cancel()
+}
+
+@MainActor
+final class NoopWorkdayScheduler: WorkdayScheduling {
+    func schedule(at date: Date, _ body: @escaping @MainActor () -> Void) {}
+    func cancel() {}
+}
+
+@MainActor
+final class RunLoopWorkdayScheduler: WorkdayScheduling {
+    private var timer: Timer?
+
+    func schedule(at date: Date, _ body: @escaping @MainActor () -> Void) {
+        cancel()
+        let timer = Timer(fire: date, interval: 0, repeats: false) { _ in
+            Task { @MainActor in body() }
+        }
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+    }
+}
+
+@MainActor
 @Observable
 final class SessionManager {
     private(set) var session: Session?
@@ -428,6 +460,10 @@ final class SessionManager {
     /// Runs only while a closed lid's sleep is owed, so that an open in
     /// that time drops it (`oweClosedLidSleep`).
     private let closedLidWatcher: any LidWatching
+    /// Runs while Workday mode is on, so an open can start a session inside
+    /// the window. Separate from `closedLidWatcher`, which only serves an
+    /// owed closed-lid sleep.
+    private let workdayLidWatcher: any LidWatching
     /// The lid is closed at a desk (`LidReading.closedAtDesk`). A closed
     /// lid whose display list cannot be read is not, so a session that
     /// becomes active under it takes it as closed, as in a bag: the
@@ -523,6 +559,12 @@ final class SessionManager {
     @ObservationIgnored private var endRequestedSinceStart = false
 
     @ObservationIgnored private var deadlineTimer: Timer?
+    /// Workday mode is process-only state: quitting closes it. The timer
+    /// fires at the next workday 07:00, then re-evaluates the window.
+    private(set) var workdayModeEnabled = false
+    @ObservationIgnored private let workdayScheduler: any WorkdayScheduling
+    @ObservationIgnored private var workdayNextStart: Date?
+    @ObservationIgnored private var workdayStartPending = false
     @ObservationIgnored private var countdownTimer: Timer?
     @ObservationIgnored private var retryTimer: Timer?
     /// True from the moment every display sleeps until one wakes. Kept
@@ -673,6 +715,8 @@ final class SessionManager {
         clamshell: @escaping @Sendable () -> Bool? = { LidObserver.readClamshellState() },
         closedLidSleep: any ClosedLidSleeping = NoopClosedLidSleep(),
         closedLidWatcher: any LidWatching = NoopLidWatcher(),
+        workdayLidWatcher: any LidWatching = NoopLidWatcher(),
+        workdayScheduler: any WorkdayScheduling = NoopWorkdayScheduler(),
         lidAtDesk: @escaping @Sendable () -> Bool = { LidObserver.readLid() == .closedAtDesk },
         externalDisplay: @escaping @Sendable () -> Bool? = { LidObserver.readExternalDisplay() },
         clock: @escaping @Sendable () -> Date = { Date() },
@@ -702,6 +746,8 @@ final class SessionManager {
         self.clamshell = clamshell
         self.closedLidSleep = closedLidSleep
         self.closedLidWatcher = closedLidWatcher
+        self.workdayLidWatcher = workdayLidWatcher
+        self.workdayScheduler = workdayScheduler
         self.lidAtDesk = lidAtDesk
         self.externalDisplay = externalDisplay
         self.clock = clock
@@ -816,7 +862,9 @@ final class SessionManager {
             displayAssertions: IOPMDisplayAssertions(),
             notifier: notifier,
             closedLidSleep: IOKitClosedLidSleep(),
-            closedLidWatcher: LidObserver()
+            closedLidWatcher: LidObserver(),
+            workdayLidWatcher: LidObserver(),
+            workdayScheduler: RunLoopWorkdayScheduler()
         )
         let services = AppServices(
             paths: paths,
@@ -1425,6 +1473,69 @@ final class SessionManager {
     /// setting may have been applied before the error or timeout), so it is
     /// undone from the journal like an end, and the journal keeps the entry
     /// until that undo is confirmed.
+    /// Workday mode is on: keep evaluating the Beijing workday window and
+    /// start a session at 07:00, or now if the window is already open.
+    /// Calling this while it is on is harmless.
+    func startWorkdayMode() {
+        guard config.defaultEndsWorkday, !quitRequested else { return }
+        if workdayModeEnabled {
+            evaluateWorkdayMode()
+            return
+        }
+        workdayModeEnabled = true
+        workdayLidWatcher.onChange = { [weak self] closed in
+            guard !closed else { return }
+            Task { @MainActor in self?.evaluateWorkdayMode() }
+        }
+        workdayLidWatcher.start(closed: clamshell() ?? false)
+        evaluateWorkdayMode()
+    }
+
+    /// Manual stop and quit close Workday mode. A timer end goes through
+    /// `end(.timer)` and leaves it on for the next workday.
+    func stopWorkdayMode() {
+        guard workdayModeEnabled else { return }
+        workdayModeEnabled = false
+        workdayLidWatcher.onChange = nil
+        workdayLidWatcher.stop()
+        workdayScheduler.cancel()
+        workdayNextStart = nil
+        workdayStartPending = false
+    }
+
+    /// Re-check the window after settings change, lid open, wake or timer.
+    func evaluateWorkdayMode() {
+        guard workdayModeEnabled, config.defaultEndsWorkday, !quitRequested else { return }
+        guard session == nil, pendingEnd == nil, !isEnding, !workdayStartPending else { return }
+        let now = clock()
+        let zone = StatusItemController.beijing
+        guard let remaining = SessionMath.workdayRemaining(
+            now: now, endHour: config.workdayEndHour, timeZone: zone
+        ), remaining >= SessionMath.minimumDuration, clamshell() == false else {
+            scheduleNextWorkdayStart(after: now)
+            return
+        }
+        workdayScheduler.cancel()
+        workdayNextStart = nil
+        workdayStartPending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.start(duration: remaining)
+            self.workdayStartPending = false
+            if self.workdayModeEnabled { self.scheduleNextWorkdayStart(after: self.clock()) }
+        }
+    }
+
+    private func scheduleNextWorkdayStart(after now: Date) {
+        guard workdayModeEnabled else { return }
+        let next = SessionMath.nextWorkdayStart(after: now, timeZone: StatusItemController.beijing)
+        if let workdayNextStart, workdayNextStart == next { return }
+        workdayNextStart = next
+        workdayScheduler.schedule(at: next) { [weak self] in
+            self?.evaluateWorkdayMode()
+        }
+    }
+
     func start(duration: TimeInterval) async {
         _ = await tryStart(duration: duration)
     }
@@ -1628,6 +1739,7 @@ final class SessionManager {
         // past the deadline or the user's end.
         endRequestedSinceStart = true
         syncScreenAwake()
+        if reason == .user || reason == .quit { stopWorkdayMode() }
         if reason == .quit { quitRequested = true }
         // Only an end that finds the session owes the sleep. A retry of an
         // end that has already run (session.json kept in place, a restore
@@ -1678,6 +1790,9 @@ final class SessionManager {
         // Nothing was undone yet. The end that runs later asks.
         case .locked, .journalUnreadable, .privilegedCommandRunning: break
         }
+        // A timer end leaves Workday on; arm the next 07:00 once this end
+        // has settled. A user or quit end already cleared the mode above.
+        if workdayModeEnabled { scheduleNextWorkdayStart(after: clock()) }
         // The app stays to ask, so starts are no longer refused for the quit.
         if reason == .quit, closedLidSleepOwed { quitRequested = false }
         return outcome
@@ -3589,6 +3704,7 @@ final class SessionManager {
             // The end time has no redraw to restart.
             if countdownTimer != nil { Log.info("display awake: countdown redraw restarted") }
         }
+        if !asleep { evaluateWorkdayMode() }
     }
 
     /// Recompute `remainingText` and `countdownText` from the injected clock.

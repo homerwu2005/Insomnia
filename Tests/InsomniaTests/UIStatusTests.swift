@@ -548,6 +548,7 @@ final class UIStatusTests: XCTestCase {
             StatusMenu.Item(title: "\u{26A0} Google Chrome is throttled", kind: .warning),
             StatusMenu.Item(title: "Relaunch Google Chrome unthrottled", kind: .relaunchBrowser(ThrottledBrowser(bundleId: "com.google.Chrome", name: "Google Chrome"))),
             StatusMenu.Item(title: "", kind: .separator),
+            StatusMenu.Item(title: StatusMenu.startSessionTitle, kind: .startSession),
             StatusMenu.Item(title: StatusMenu.settingsTitle, kind: .settings),
             StatusMenu.Item(title: StatusMenu.quitTitle, kind: .quit),
         ])
@@ -573,8 +574,8 @@ final class UIStatusTests: XCTestCase {
         XCTAssertEqual(menu.items[3].representedObject as? ThrottledBrowser, ThrottledBrowser(bundleId: "com.google.Chrome", name: "Google Chrome"))
         XCTAssertTrue(menu.items[3].isEnabled)
         XCTAssertTrue(menu.items[4].isSeparatorItem)
-        XCTAssertEqual(menu.items[5].keyEquivalent, ",")
-        XCTAssertEqual(menu.items[6].keyEquivalent, "q")
+        XCTAssertEqual(menu.items[6].keyEquivalent, ",")
+        XCTAssertEqual(menu.items[7].keyEquivalent, "q")
 
         let combined = StatusMenu.menu(
             [StatusMenu.Item(title: items[0].title + " \u{00B7} " + items[1].title, kind: .info)] + Array(items.dropFirst(2)),
@@ -605,6 +606,7 @@ final class UIStatusTests: XCTestCase {
             XCTAssertEqual(items, [
                 StatusMenu.Item(title: "Lid: open", kind: .info),
                 StatusMenu.Item(title: "", kind: .separator),
+                StatusMenu.Item(title: StatusMenu.startSessionTitle, kind: .startSession),
                 StatusMenu.Item(title: StatusMenu.settingsTitle, kind: .settings),
                 StatusMenu.Item(title: StatusMenu.quitTitle, kind: .quit),
             ])
@@ -622,6 +624,7 @@ final class UIStatusTests: XCTestCase {
             error: ""
         )
         XCTAssertEqual(items, [
+            StatusMenu.Item(title: StatusMenu.startSessionTitle, kind: .startSession),
             StatusMenu.Item(title: StatusMenu.settingsTitle, kind: .settings),
             StatusMenu.Item(title: StatusMenu.quitTitle, kind: .quit),
         ])
@@ -639,7 +642,7 @@ final class UIStatusTests: XCTestCase {
             error: "sudo: a password is required"
         )
         XCTAssertEqual(items.first, StatusMenu.Item(title: "\u{26A0} sudo: a password is required", kind: .warning))
-        XCTAssertEqual(items.map(\.kind), [.warning, .separator, .settings, .quit])
+        XCTAssertEqual(items.map(\.kind), [.warning, .separator, .startSession, .settings, .quit])
     }
 
     /// A hotspot join skipped for want of a password is a warning line in
@@ -665,7 +668,7 @@ final class UIStatusTests: XCTestCase {
         ))
         XCTAssertEqual(
             StatusMenu.items(sessionActive: false, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], hotspotWarning: nil, error: nil).map(\.kind),
-            [.settings, .quit]
+            [.startSession, .settings, .quit]
         )
     }
 

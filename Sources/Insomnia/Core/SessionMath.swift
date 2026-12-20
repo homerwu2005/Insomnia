@@ -13,8 +13,13 @@ enum SessionMath {
         return min(max(duration, minimumDuration), upper)
     }
 
-    /// The default session length: a fixed preset, or the next `hour:00` on
-    /// a Beijing workday when Workday is the default field.
+    /// Beijing workday window starts at 07:00; only the end hour is set in
+    /// Settings. The start is deliberately fixed so Workday has one meaning.
+    static let workdayStartHour = 7
+
+    /// The one-off default session length. Workday is no longer a one-off
+    /// duration: it is a mode with its own start/end evaluation, so this
+    /// helper only chooses a fixed preset now.
     static func defaultDuration(
         endsWorkday: Bool,
         hour: Int,
@@ -22,9 +27,62 @@ enum SessionMath {
         now: Date,
         timeZone: TimeZone
     ) -> TimeInterval {
-        endsWorkday
-            ? seconds(untilWorkdayHour: hour, now: now, timeZone: timeZone)
-            : preset
+        preset
+    }
+
+    /// Whether `now` is inside the Beijing workday window.
+    static func isWithinWorkday(
+        now: Date,
+        endHour: Int,
+        timeZone: TimeZone
+    ) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let weekday = calendar.component(.weekday, from: now)
+        guard weekday >= 2, weekday <= 6 else { return false }
+        let components = calendar.dateComponents([.hour, .minute, .second], from: now)
+        guard let hour = components.hour else { return false }
+        let end = min(max(endHour, workdayStartHour + 1), 23)
+        if hour < workdayStartHour { return false }
+        if hour >= end { return false }
+        return true
+    }
+
+    /// Seconds from `now` to the configured end of the current Beijing
+    /// workday, or nil when `now` is outside the window.
+    static func workdayRemaining(
+        now: Date,
+        endHour: Int,
+        timeZone: TimeZone
+    ) -> TimeInterval? {
+        guard isWithinWorkday(now: now, endHour: endHour, timeZone: timeZone) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components = calendar.dateComponents([.era, .year, .month, .day], from: now)
+        guard let startOfDay = calendar.date(from: components) else { return nil }
+        let end = min(max(endHour, workdayStartHour + 1), 23)
+        guard let due = calendar.date(bySettingHour: end, minute: 0, second: 0, of: startOfDay) else { return nil }
+        return due.timeIntervalSince(now)
+    }
+
+    /// The next Beijing workday 07:00 strictly after `now`.
+    static func nextWorkdayStart(after now: Date, timeZone: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components = calendar.dateComponents([.era, .year, .month, .day], from: now)
+        guard var startOfDay = calendar.date(from: components) else { return now.addingTimeInterval(3600) }
+        for _ in 0..<8 {
+            guard let target = calendar.date(bySettingHour: workdayStartHour, minute: 0, second: 0, of: startOfDay) else {
+                return now.addingTimeInterval(3600)
+            }
+            let weekday = calendar.component(.weekday, from: startOfDay)
+            if weekday >= 2, weekday <= 6, target > now { return target }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: startOfDay) else {
+                return now.addingTimeInterval(3600)
+            }
+            startOfDay = next
+        }
+        return now.addingTimeInterval(3600)
     }
 
     /// Seconds from `now` to the next `hour:00` on a Monday-to-Friday day in

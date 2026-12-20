@@ -18,7 +18,7 @@ struct CompactStatusMenu: View {
                     Text(item.title).font(.caption)
                 case .warning:
                     Text(item.title).font(.caption).foregroundStyle(.orange)
-                case .endSession:
+                case .endSession, .startSession:
                     Button(item.title) { performAction(item.kind) }
                 case .settings:
                     Button(item.title) { performAction(item.kind) }

@@ -354,6 +354,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func compactSubmit() {
         guard manager.config.compactMode, !compactModel.isBusy, !compactModel.isEnding, model.phase != .starting else { return }
         let mode: MenuBarModel.Mode = manager.isActive ? .extend : .start
+        if mode == .start, compactModel.entry.submittedTotal == nil, manager.config.defaultEndsWorkday {
+            manager.startWorkdayMode()
+            return
+        }
         switch MenuBarModel.commitAction(mode: mode, typed: compactModel.entry.submittedTotal, defaultPreset: defaultDuration) {
         case let .run(duration):
             compactModel.error = nil
@@ -478,7 +482,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// The manager invalidates the pending transaction and restores its journal;
     /// a second submission stays blocked until that operation returns.
     private func endPresentedSession() {
-        guard !sessionEndPending, manager.isActive || model.phase == .starting else { return }
+        guard !sessionEndPending, manager.isActive || manager.workdayModeEnabled || model.phase == .starting else { return }
         // Also invalidate a run whose Task has not entered the manager yet.
         // Otherwise it could start after this end captured the lifecycle queue.
         startGeneration += 1
@@ -857,7 +861,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard manager.config.doubleClickToggles else { return false }
         lastPlainIconTap = nil
         guard !modifiers.contains(.option), !modifiers.contains(.control) else { return false }
-        if manager.isActive || model.phase == .running {
+        if manager.isActive || manager.workdayModeEnabled || model.phase == .running {
             endPresentedSession()
             return true
         }
@@ -952,6 +956,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// a retry: a refused 30 days and 1 minute is retried as that, not as
     /// the 30 days the pills can show. False when nothing was asked for.
     private func startDefaultLength() -> Bool {
+        if manager.config.defaultEndsWorkday {
+            manager.startWorkdayMode()
+            return true
+        }
         let duration = defaultDuration
         guard Self.canRequest(duration) else { return false }
         keepForRetry(duration)
@@ -1536,6 +1544,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             model.rejectBounce += 1
             return
         }
+        if mode == .start, typed == nil, manager.config.defaultEndsWorkday {
+            manager.startWorkdayMode()
+            return
+        }
         switch MenuBarModel.commitAction(mode: mode, typed: typed, defaultPreset: defaultDuration) {
         case let .run(duration):
             // As the Compact panel does: a style change before the manager
@@ -1726,6 +1738,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         // Nothing to commit once the monitors are down: Enter has already
         // been pressed (or Esc), and the slots are retracting.
         guard keyCatcher != nil else { return }
+        if mode == .start, model.submittedTotal == nil, manager.config.defaultEndsWorkday {
+            manager.startWorkdayMode()
+            return
+        }
         switch MenuBarModel.commitAction(mode: mode, typed: model.submittedTotal, defaultPreset: defaultDuration) {
         case let .run(duration):
             run(mode: mode, duration: duration)
@@ -2129,6 +2145,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             Self.menuItems(manager: manager, status: status),
             target: self,
             endSession: #selector(menuEndSession),
+            startSession: #selector(menuStartSession),
             settings: #selector(menuOpenSettings),
             quit: #selector(menuQuit),
             relaunchBrowser: #selector(menuRelaunchBrowser(_:)),
@@ -2157,7 +2174,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func menuItems() -> [StatusMenu.Item] {
-        Self.menuItems(manager: manager, status: status)
+        Self.menuItems(manager: manager, status: status, now: clock())
     }
 
     /// The menu's lines from what the session and the status source report
@@ -2166,13 +2183,29 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// does not show it: the countdown is off, so the bar shows only the eye,
     /// or the countdown shows the end time, or the style is Compact or
     /// Minimal, which have no countdown in the bar.
-    static func menuItems(manager: SessionManager, status: any StatusSource) -> [StatusMenu.Item] {
+    static func workdayStatus(manager: SessionManager, now: Date) -> String? {
+        guard manager.workdayModeEnabled else { return nil }
+        let next = SessionMath.nextWorkdayStart(after: now, timeZone: beijing)
+        let formatter = DateFormatter()
+        formatter.timeZone = beijing
+        formatter.locale = Locale(identifier: L10n.language == .chinese ? "zh_CN" : "en_US_POSIX")
+        formatter.dateFormat = L10n.language == .chinese ? "EEE HH:mm" : "EEE HH:mm"
+        return L10n.tr("Workday on · next %@", formatter.string(from: next))
+    }
+
+    static func menuItems(
+        manager: SessionManager,
+        status: any StatusSource,
+        now: Date = Date()
+    ) -> [StatusMenu.Item] {
         let inMenu = manager.isActive
             && (manager.config.menuBarMode != .pills
                 || !manager.config.showMenuBarCountdown
                 || manager.config.countdownStyle == .endTime)
         return StatusMenu.items(
             sessionActive: manager.isActive,
+            workdayModeEnabled: manager.workdayModeEnabled,
+            workdayStatus: Self.workdayStatus(manager: manager, now: now),
             sleepHeld: manager.state.sleepDisabledByUs,
             machine: StatusLines.machine(
                 lidClosed: status.lidClosed,
@@ -2222,8 +2255,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         switch kind {
         case .info, .warning, .separator:
             break
+        case .startSession:
+            _ = startDefaultLength()
         case .endSession:
-            guard manager.isActive else { break }
+            guard manager.isActive || manager.workdayModeEnabled else { break }
             // The same end as each style's hold control.
             if manager.config.menuBarMode == .pills {
                 endNow()
@@ -2273,6 +2308,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// control. A menu kept open after timer expiry must not end an idle session.
     @objc func menuEndSession() {
         performMenuAction(.endSession)
+    }
+
+    @objc func menuStartSession() {
+        performMenuAction(.startSession)
     }
 
     @objc func menuQuit() {

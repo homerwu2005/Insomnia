@@ -1355,7 +1355,9 @@ older build is tightened when the app reads it:
 
 - presets (the choices for the default session length), default preset,
   default field (the pill focused when the pills open: days, hours or
-  minutes; hours by default), countdown (what the menu bar shows during a
+  minutes; hours by default, or Workday), Workday end hour (08:00-23:00,
+  19:00 by default; the start is fixed at 07:00), countdown (what the menu
+  bar shows during a
   session: the time left, or the end time; the time left by default). The
   end time is the clock time in the system's 12 or 24 hour style, with the
   weekday when it is another day and the date a week or more away. No timer

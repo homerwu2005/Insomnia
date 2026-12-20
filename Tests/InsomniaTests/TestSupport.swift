@@ -1020,6 +1020,7 @@ struct Harness {
     let lidSleep: FakeClosedLidSleep
     /// Shared by every manager this harness makes.
     let lidWatcher: FakeLidWatcher
+    let workdayLidWatcher: FakeLidWatcher
     /// Where a test posts `LidObserver.displaysChanged`.
     let displayCenter = NotificationCenter()
     let processes: FakeProcessTable
@@ -1039,6 +1040,7 @@ struct Harness {
         clamshell = FakeClamshell(false)
         lidSleep = FakeClosedLidSleep(sleepGuard: guardFake, recoveryLock: home.paths.recoveryLock)
         lidWatcher = FakeLidWatcher()
+        workdayLidWatcher = FakeLidWatcher()
         processes = FakeProcessTable()
         resetTestGlobals()
     }
@@ -1080,7 +1082,8 @@ struct Harness {
         sleepGuard: (any SleepGuarding)? = nil,
         displayAssertions: (any DisplayAssertionHolding)? = nil,
         bootSession: String = SignalProcessControl.bootSession,
-        clock customClock: (@Sendable () -> Date)? = nil
+        clock customClock: (@Sendable () -> Date)? = nil,
+        workdayWatcher: (any LidWatching)? = nil
     ) -> SessionManager {
         let c = clock
         let lid = clamshell
@@ -1099,6 +1102,7 @@ struct Harness {
             clamshell: { lid.closed },
             closedLidSleep: lidSleep,
             closedLidWatcher: lidWatcher,
+            workdayLidWatcher: workdayWatcher ?? workdayLidWatcher,
             lidAtDesk: { lid.closed == true && lid.atDesk },
             externalDisplay: { lid.externalDisplay },
             clock: customClock ?? { c.now },
