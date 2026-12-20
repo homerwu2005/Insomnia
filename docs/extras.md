@@ -125,12 +125,13 @@ never rotates it, since the rename would move the link and not the file it
 points to, and it logs that once. You set up the link, so trimming the file
 it points to is up to you.
 
-Insomnia makes one kind of network request, and only when you click "Check
-for updates" in Settings > General: two unauthenticated GETs at api.github.com,
-for the release this repository marks Latest and for the first page of its
-releases list, with the installed version as their user agent and nothing
-else about the Mac. It never checks on its own, opens the releases page only
-on request, and never downloads or installs a build.
+Insomnia makes no network requests. It never checks for updates on its own
+or in response to a click. The "Open github page" button in Settings >
+General opens the fixed project page at
+`https://github.com/homerwu2005/Insomnia` in your browser, and nowhere else:
+the URL is built into the app, never read from a network answer. Nothing is
+downloaded or installed; an upgrade is the installer run again
+(docs/install.md, Upgrades).
 
 `INSOMNIA_HOME` relocates app support files, logs, and LaunchAgents for testing,
 but only when `INSOMNIA_RELOCATED_HOME=1` marks the process as a test harness.

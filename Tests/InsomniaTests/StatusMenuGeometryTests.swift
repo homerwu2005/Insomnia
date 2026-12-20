@@ -38,6 +38,16 @@ final class StatusMenuGeometryTests: XCTestCase {
         XCTAssertEqual(fitted.items[2].keyEquivalentModifierMask, .command)
     }
 
+    func testTheCountdownRowKeepsItsCompleteText() throws {
+        _ = NSApplication.shared
+        let text = "Countdown: 2h 14m"
+        let menu = makeMenu([StatusMenu.Item(title: text, kind: .info)])
+        let row = try XCTUnwrap(menu.items[0].view as? StatusMenuLabel)
+        XCTAssertEqual(row.label.stringValue, text)
+        XCTAssertEqual(menu.items[0].accessibilityLabel(), text)
+        XCTAssertLessThanOrEqual(row.label.frame.maxX, row.bounds.maxX)
+    }
+
     func testWarningsKeepTheirCompleteTextAndSemanticColor() throws {
         _ = NSApplication.shared
         let warning = "⚠ Sleep is not held — this session is not keeping the Mac awake"

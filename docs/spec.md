@@ -101,25 +101,22 @@ recovery; newly written journals use `frozenProcesses`.
 
 ### 1. Timed sessions (the only way to keep the Mac awake)
 
-- Time is entered inline in the menu bar as Days / Hours / Minutes pills.
-  Enter with empty fields uses the configured default preset. Maximum 30 days.
-- While active the menu bar shows a second-resolution countdown (to the
-  minute in Popover style, section 11). The redraw
-  timer runs at 1 Hz and stops while the lid is closed or every display
-  sleeps. With the countdown style set to end time it shows the clock time
-  the session ends at instead (Settings, section 10), and no timer runs.
-- Click the cup/countdown to enter an extension; hold the end control to end.
+- Time is entered in a panel opened from the menu bar eye as Days / Hours /
+  Minutes pills. Enter with empty fields uses the configured default preset
+  (the Time setting). Maximum 30 days.
+- While active the menu bar shows the countdown to the minute (section 11).
+  The redraw timer runs at 1 Hz and stops while the lid is closed or every
+  display sleeps. With the countdown style set to end time it shows the
+  clock time the session ends at instead (Settings, section 10), and no
+  timer runs.
+- Click the eye/countdown to enter an extension; hold the end control to end.
   Right-click opens the status, browser actions, Settings, and Quit menu.
   With "Start or end a session with a double click" on, a double click
   starts the default preset when idle and ends a running session; a single
-  click opens the menu (sections 10 and 11).
-- "Show the countdown in the menu bar" (`showMenuBarCountdown`, default on,
-  also for a config.json without the key). Off: the status item is the eye
-  alone, open while a session runs and closed otherwise, with no countdown
-  and no end control. The right-click menu then leads with the time left
-  (minute granularity, "Time left: 2h 14m"), as it does with the end time
-  countdown; End session is there, as for every running session. Clicking
-  the eye still opens an extension.
+  click opens the duration panel (sections 10 and 11).
+- The right-click menu leads with the time left (minute granularity,
+  "Countdown: 2h 14m"), as it does with the end time countdown; End session
+  is there, as for every running session.
 - Session start: write session + state to disk, arm the launchd backstop, and
   only then run `sudo pmset -a disablesleep 1`. A session never starts unless
   the backstop is armed. If pmset fails, or `pmset -g` no longer reads
@@ -127,9 +124,9 @@ recovery; newly written journals use `frozenProcesses`.
   a keep-awake daemon, can set it back to 0), delete the session file and
   surface the error. The
   journal and backstop always exist before sleep is disabled.
-- Sleep check during a session (`SessionManager.checkSleepHeld`, in every
-  style): `pmset -g` is read every 30 s, on the same timer as the
-  brightness sample, and when the popover opens. The read takes no lock.
+- Sleep check during a session (`SessionManager.checkSleepHeld`):
+  `pmset -g` is read every 30 s, on the same timer as the brightness sample.
+  The read takes no lock.
   When SleepDisabled reads 0 while the session holds sleep and nothing is
   ending it, the app takes the session lock, reads the journal from disk
   and the bit again, checks once more that nothing is ending the session,
@@ -144,7 +141,7 @@ recovery; newly written journals use `frozenProcesses`.
   it, while sudo is about to start or pmset runs, does not stop the set:
   the end waits for it, then runs `disablesleep 0` and restores sleep.
   A set that fails is logged, posts "Sleep is back on" once per session
-  and puts up the popover's "Sleep is not held" row; the next check
+  and shows "Sleep is not held" in the status menu; the next check
   tries again. So does a read of 0 that the check cannot follow with a
   set, because the session lock is busy or the read under it fails. Only
   a read of 1 or a set that holds takes the row down. The right-click
@@ -826,7 +823,7 @@ Nothing but `nominal` and the session end bounds the hold: a Mac that stays at
 `fair`, under a long build say, keeps the mode, and the display sample held,
 until the session ends. That is deliberate. A Mac at `fair` after `serious` is
 still carrying the heat, and a release on a timer would bring the cycling back
-at a slower pace. The right-click menu and the popover show the mode and the
+at a slower pace. The right-click menu shows the mode and the
 thermal state meanwhile, and turning the thermal rules off in Settings
 releases it at once.
 
@@ -913,8 +910,7 @@ ends owe nothing.
   or a locked keychain; the file-based keychain cannot tell them apart), and
   a missing item with `errSecItemNotFound`. Either skips the join and sets
   a `HotspotPasswordReport`, the `HotspotPasswordProblem` and the SSID it
-  was read for: a warning line in the right-click menu (a warning row in
-  the menu bar popover in Popover style) and a notice under
+  was read for: a warning line in the right-click menu and a notice under
   the password field in Settings, both only while that SSID is the one
   configured, and one notification per outage and hotspot (re-armed on
   recovery, on stop and when the password is saved). Settings checks the
@@ -1353,28 +1349,26 @@ Battery, If Wi-Fi drops, General), with Edit Apps and the hotspot in sheets. Lik
 lock it is created mode 0600 in a 0700 directory, and a looser file from an
 older build is tightened when the app reads it:
 
-- presets (the choices for the default session length), default preset,
-  default field (the pill focused when the pills open: days, hours or
-  minutes; hours by default, or Workday), Workday end hour (08:00-23:00,
-  19:00 by default; the start is fixed at 07:00), countdown (what the menu
-  bar shows during a
-  session: the time left, or the end time; the time left by default). The
-  end time is the clock time in the system's 12 or 24 hour style, with the
-  weekday when it is another day and the date a week or more away. No timer
-  redraws the status item: the text is formatted again only when the
-  session changes or the time zone, the clock, the day or the locale does.
-  The right-click menu gains a "Time left" line. A change reaches a running
-  session at once. A value this build does not know reads as the time left.
-- show the countdown in the menu bar (`showMenuBarCountdown`) on/off,
-  default on. Off leaves the eye alone in the bar, as the menu bar list
-  above describes.
-- menu bar style (`menuBarMode`): Pills, Compact, Minimal or Popover
-  (section 11). The countdown switch applies to Pills and Popover; Compact
-  and Minimal never show a countdown in the bar.
+- presets (the choices for **Time**, the default session length), default
+  preset, **Run Mode** (Hours or Workday). Hours writes
+  `defaultEndsWorkday = false` and `defaultFocusField = .hours`; Workday
+  writes `defaultEndsWorkday = true` and leaves the other settings alone.
+  Workday end hour (08:00-23:00, 19:00 by default; the start is fixed at
+  07:00), countdown (what the menu bar shows during a session: the time
+  left, or the end time; the time left by default). The end time is the
+  clock time in the system's 12 or 24 hour style, with the weekday when it
+  is another day and the date a week or more away. No timer redraws the
+  status item: the text is formatted again only when the session changes or
+  the time zone, the clock, the day or the locale does. The right-click menu
+  gains a "Countdown: %@" line. A change reaches a running session at once.
+  A value this build does not know reads as the time left.
+- `menuBarMode` is kept in config.json for compatibility but only `compact`
+  exists; any older or unknown value reads as Compact, and the `compactMode`
+  property always reads true and ignores writes (section 11).
 - start or end a session with a double click (`doubleClickToggles`), default
-  on, also for a config.json without the key. The row sits right under the
-  Menu bar picker, with one line on what a click does with the switch on and
-  off in the chosen style (section 11, Double-click toggle).
+  on, also for a config.json without the key. One line under the switch
+  says what a click does with it on and off (section 11, Double-click
+  toggle).
 - keep the screen on and unlocked on/off (default off; section 2)
 - play a sound when you start or end a session (`sessionSounds`), default
   off, also for a config.json without the key. Off, Insomnia generates,
@@ -1449,470 +1443,100 @@ older build is tightened when the app reads it:
   whenever the app becomes active, so an approval or removal made in
   System Settings shows without a relaunch. With the flag off nothing is
   registered or unregistered at launch.
-- version and update check (Settings > General). The version line shows
+- version and project page (Settings > General). The version line shows
   `CFBundleShortVersionString` and `CFBundleVersion` from the running
   bundle's Info.plist, and the launch log line carries the same, so a bug
   report can name the build. A binary from `swift run` has no Info.plist
-  and says so. "Check for updates" still sends two unauthenticated GETs to
-  `api.github.com` when clicked, with the installed version as their user
-  agent and nothing else about the Mac, and never on its own:
-  `repos/krishhgg/Insomnia/releases/latest` for the release GitHub marks
-  Latest (a 404 means none), and the first page of
-  `repos/krishhgg/Insomnia/releases` for the prerelease with the latest
-  `nightly-<date>-<commit>` tag. The app compares the installed version with
-  the stable one and shows both under the button; a failure shows its
-  reason. The result and the failure are logged. "Open releases page" opens
-  the fixed releases URL, never a URL from the answer. This repository no
-  longer publishes releases, so the check normally reports none. Nothing is
-  installed: the upgrade is the installer run again (docs/install.md,
-  Upgrades), because the recovery agent pins the installed build's code
-  requirement and the installer needs the administrator password.
+  and says so. "Open github page" opens the fixed project page at
+  `https://github.com/homerwu2005/Insomnia` with `NSWorkspace.shared.open`.
+  The URL is built into the app, never read from a network answer. Insomnia
+  makes no network requests and never checks for updates on its own or on a
+  click; nothing is downloaded or installed. The upgrade is the installer
+  run again (docs/install.md, Upgrades), because the recovery agent pins
+  the installed build's code requirement and the installer needs the
+  administrator password.
 
-### 11. Menu bar UI: inline time entry
+### 11. Menu bar UI: Compact
 
-Reference: the attached screenshot (coffee icon, then three rounded pill
-fields "Hours", "Minutes", "Seconds", each with a small "?" badge, sitting
-directly in the menu bar). Insomnia copies that interaction and the feel.
+Insomnia always presents Compact: the menu bar carries only the eye, and a
+click opens an arrowless native panel with the same Days / Hours / Minutes
+pills, the running countdown and the hold-to-end control. There is no style
+picker; `menuBarMode` is kept in config.json for compatibility and is always
+`compact`. A config.json from an older build naming Pills, Minimal or
+Popover, or holding an unknown value, reads as Compact and keeps every other
+setting. The `compactMode` compatibility property always reads true and its
+setter does nothing. One persistent NSStatusItem serves every state; the app
+never hides, removes or reinserts it, so macOS and menu-bar managers such as
+Thaw keep the same item identity.
 
-**Idle state.** A single coffee-cup status item. Nothing else in the bar.
+**Idle.** The eye, closed, and nothing else in the bar.
 
-**Entering a time.** Click the icon and the status item *expands in place*
-along the menu bar: three pill fields spring out to the right of the icon,
-one after another with a short stagger.
+**Duration panel.** Clicking the eye opens an arrowless NSPanel just below
+the bar, its left edge aligned with the status button with a 2-point gap.
+It uses the native popover material and window shadow with rounded corners,
+no title bar and no arrow. The app clamps it to the display. Clicking the
+eye again, clicking outside or pressing Escape dismisses it and keeps any
+unfinished duration input. Opening the panel activates Insomnia so typed
+digits reach it; closing it gives focus back to the app the user was in.
+The panel fits only the active row, shrinking for the timer and expanding
+for duration entry or a wrapped error, with a 0.32-second content-size
+animation that Reduce Motion skips.
 
-**Menu bar styles.** Settings > General opens with a Menu bar picker of
-four styles: Pills (the default, the inline entry described here), Compact,
-Minimal and Popover. One line under the picker says what the chosen style
-does. The config key is `menuBarMode`, stored as `pills`, `compact`,
-`minimal` or `popover`. A config without the key reads as Pills, or as
-Compact when an older build's `compactMode` is on. A value this build does
-not know reads as Pills and leaves the rest of the config as it was. All four
-styles share one persistent NSStatusItem, status button, and autosaved menu-bar
-position. Switching modes changes the content and click behavior without hiding,
-removing, or reinserting the item. This keeps the same identity for macOS and
-menu-bar managers such as Thaw; a separately inserted Compact item is no longer
-needed.
+The panel reuses the shared DurationPillsView and SessionRunningControls:
+click to select, type digits, Tab or arrows to move, Delete to erase, Return
+to submit. An empty draft opens on the default focus field from Settings
+(Hours unless changed), on every opening, when the countdown is clicked to
+add time, and after a start, an extension or an end goes through; a draft
+with digits keeps its own focus. Out-of-range digits get the same feedback
+as the old inline pills, with a soft focus glow and a bounce, no text cursor
+or selection.
 
-**Double-click toggle.** A switch under the Menu bar picker, "Start or end
-a session with a double click" (`doubleClickToggles`), on by default. Off,
-every style works as this section describes. On, a plain double click on
-the eye starts the default preset when no session runs, no start is pending
-and no end is restoring; a double click while a session runs ends it. A
-plain single click does nothing; right-click opens the menu. The start
-takes the same path as a typed
-one and asks for the default preset. Other clicks work as follows:
+**Running.** The eye is open, with the countdown beside it to the minute:
+the time left ("2h 31m", "45m", "1d 3h", "<1m") or, with the Countdown
+setting on End time, the clock time the session ends at. Nothing in the bar
+changes every second: the time left is redrawn when its minute text changes,
+the end time only when the session changes, and nothing at all while every
+display sleeps. The right-click menu also carries the time left, as
+"Countdown: %@", and End session. While a start is pending the eye opens at
+once with the projected countdown; a refused start closes it.
 
-- Option-click opens the pills, the panel or the popover, so any length is
-  still one click away. In Popover a Control-click opens the popover too. On macOS 27 a click carries no keys, so the keys held
-  as the app handles it count; a click the app handles more than 50 ms
-  late, after a stall, counts as an Option-click, since Option can be up
-  by then.
-- A double click during a session ends it. Option-click opens the extension
-  (Pills), the panel (Compact) or the popover.
-- A click while a start is pending or an end is restoring asks for nothing
-  more.
-- A default preset that no session can hold (not finite, not above zero,
-  or too large for an Int, as a hand-edited config.json can say) is never
-  asked for. The click opens the controls as with the switch off.
-
-A refused start shows its reason without another click, the way each
-style shows a refused typed start: the pills reopen with the error and
-the default length in the fields, Compact opens its panel with the error
-and the default length in its entry, and Popover opens the popover with
-the reason under the time buttons. Its fields are empty: a time left in
-them from an earlier opening does not come back, though a popover opened
-during the start keeps what was typed in it. In Pills and Compact, Return
-retries the same length, to the second, also after a time was typed there
-earlier; in Pills another click on the eye does too. Typing there goes to
-the default field from Settings, not to the field focused when the pills
-or the panel last closed. In Popover, Start
-and Return stay off until a time is typed, and a chip retries. A double-click
-start that goes through with a warning (an agent app's App Nap setting
-that could not be written, say) has spent its length: Compact shows the
-running session with the warning, and a click on its countdown opens
-empty fields. Minimal ignores
-the switch, because a click there already adds the default length, and
-Settings greys the row out. In Pills, Compact and Minimal a Control-click
-opens the right-click menu and never reaches the eye's click. The status
-view's event monitor takes the press, its drags and its release before
-SwiftUI sees them.
-
-**Compact mode.** Only the eye remains in the menu bar in every session state.
-Clicking it opens an arrowless native NSPanel with
-the same Days / Hours / Minutes pills, or the running countdown and hold-to-end
-control. Return starts or extends a session; clicking the countdown opens
-the fields to add time. Settings and Quit remain in the right-click menu.
-The hold-to-end control appears as soon as a start is submitted, so a pending
-start can be cancelled while the recovery agent and sleep guard prepare.
-Adding time stays disabled while a request is pending, and cancellation stays
-disabled while the resulting restoration finishes. The panel reads the
-session manager's own end state, so it shows every end, whoever started it:
-a hold or the menu's End session in any style, the timer, a battery or
+**End.** The hold-to-end control appears as soon as a start is submitted, so
+a pending start can be cancelled while the recovery agent and sleep guard
+prepare. Adding time stays disabled while a request is pending, and
+cancellation stays disabled while the resulting restoration finishes. The
+panel reads the session manager's own end state, so it shows every end,
+whoever started it: a hold, the menu's End session, the timer, a battery or
 thermal floor, `--session end`, a reconcile or a failed start. From the
 request until the end restores sleep, or hands what is left to an armed
 recovery agent after `disablesleep 0` failed, the panel shows Ending… with
-its countdown and ring disabled and takes no keys, then the pills. That
-includes the wait for a retry after a restore command outlived its timeout,
-or after an end left work that only Insomnia can finish. An end that changed
-nothing leaves the session active: a busy recovery lock (retried in 30 s),
-an unreadable state.json (waits for a person) or a command still holding the
-lock (retried when it exits). The panel then shows Ending… with its
-countdown disabled, because time added then would be ended by the retry or
-refused. Its ring stays enabled to ask for the end again. The Pills style
-keeps its original behavior of showing the end control after session
-confirmation.
-The timer and input fields never widen the menu bar in this mode.
-Clicking outside dismisses the dropdown and retains
-unfinished duration input. Switching modes takes effect immediately without
-ending an active session or cancelling a pending start. The dropdown reuses
-the Pills style's DurationPillsView and SessionRunningControls, including
-PillView, HoldToEndButton, and duration-key handling: click to select,
-type digits, use Tab or arrows to move, Delete to erase, and Return to submit.
-Selection uses the original inline focus ring and bounce; there is no text
-cursor or text selection.
-Out-of-range digits receive the same feedback as in the Pills style. An
-empty draft opens on the default field from Settings, as the Pills do, when
-the panel opens, when the countdown is clicked to add time, and after a
-start, an extension or an end goes through. A draft with digits keeps its
-own focus. The countdown changes its digits in one step, as in the bar.
-The panel uses AppKit's native popover material and window shadow with rounded
-corners. It has no title bar or popover arrow. Its left edge aligns with the
-persistent status button, with a 2-point gap below the menu bar. The app clamps
-the panel to the display when space is limited.
-Opening the panel activates Insomnia, as the Pills do, so typed digits reach
-the panel and not the app in front. Clicking the icon again, clicking outside,
-or pressing Escape dismisses it; switching modes also closes it. Escape, a
-second click on the icon and a mode change give focus back to the app the user
-was in. Switching apps or opening Settings leaves focus where it went. An
-outside click that brings no app forward gives it back. The right-click menu
-gives it back after it closes, if no window of Insomnia took it. During an extension, Escape first returns
-from the input pills to the running countdown, matching the shared controls.
-The window fits only the active row, shrinking for the timer and expanding for
-duration entry or a wrapped error. Its content-size animation uses the same
-0.32-second duration as the original inline folding animation. Reopening
-starts at the current content size, and Reduce Motion skips the spatial resize.
-The same status item keeps its position when switching modes. All presentations
-use the same status rows and action
-handlers, including browser-relaunch confirmation and audio-recovery actions.
+its countdown and ring disabled and takes no keys, then the pills. An end
+that changed nothing leaves the session active: a busy recovery lock
+(retried in 30 s), an unreadable state.json (waits for a person) or a command
+still holding the lock (retried when it exits). The panel then shows Ending…
+with its countdown disabled; its ring stays enabled to ask for the end again.
 
-**Minimal mode.** Only the eye occupies the menu bar, with no dropdown or
-inline editor. An arc with rounded ends and an opening beneath the eye
-appears as soon as a start is submitted. The thick remaining-time arc starts
-full and empties as the remaining fraction decreases, revealing a thinner
-track for elapsed time; an extension updates the session's total span and
-adds to the ring. Confirmation replaces the initial full arc with live
-progress. The arc reads the session's start and end on its own timer, about
-every hundredth of the session and from 2 to 60 seconds apart, so it drains
-with either countdown style. A start, an extension or an end redraws it at
-once. The timer stops while every display sleeps; a wake redraws the arc and
-restarts it. Time running out redraws in one step, and only added time
-animates. The item keeps the same width in every state. The arc and eye share
-one 0.32-second transition when starting and ending; the last progress value
-stays visible as the arc fades out and the eye closes. Reduce Motion uses a
-crossfade without resizing the eye or arc.
+**Double-click toggle.** "Start or end a session with a double click"
+(`doubleClickToggles`) is on by default. A plain double click on the eye
+starts the default Time when idle and ends a running session; a plain single
+click opens the duration panel; right-click opens the menu. Option-click
+opens the panel to pick another length. A click while a start is pending or
+an end is restoring asks for nothing more. A default preset that no session
+can hold is never asked for: the click opens the panel as with the switch
+off. A refused start shows its reason in the panel without another click;
+Return retries the same length. A double-click start that goes through with
+a warning has spent its length, and a click on the countdown opens empty
+fields. The event monitor takes the press, its drags and its release before
+SwiftUI sees them, so a Control-click opens the menu and never reaches the
+eye's click.
 
-A short click starts a session or adds time using the default session length
-from Settings, which Settings shows as a text field (such as 1d 2h 30m) while
-Minimal is chosen. Holding the eye for 0.6 seconds ends
-a session or cancels a pending start; releasing after a completed hold never
-adds time. Dragging away cancels the gesture. When the hold completes, the
-button must still be down and the pointer within 12 points of where the press
-began, as for the end ring: on macOS 27 the release and the drags arrive from
-a poll and may not have been delivered yet. Only that check ends a session: a
-release the app handles 0.6 seconds or more after the press, before the check
-has run (the main thread was busy), may be a click held back, so it ends
-nothing and adds no time. The same rules apply to the end ring in the Compact
-panel. Additional clicks wait for
-pending session work to finish, and an end blocks repeated actions until its
-restoration finishes. Right-click and Control-click retain the
-status menu, Settings, and Quit. In Compact and Minimal the status menu
-carries the time left while a session runs, since the bar has no countdown. Accessibility offers the start/add action,
-an End session action, and the remaining time. Switching modes does not restart
-or end a session.
-
-**Popover mode.** The menu bar carries the eye and, during a session, a
-short countdown; everything else lives in one popover that hangs from the
-icon. The bar never widens while a time is being typed. Popover style has
-no right-click menu: its status, warnings, Settings and Quit are in the
-popover.
-
-**The status item.**
-
-- Idle: the eye, closed. Nothing else in the bar.
-- Running: the eye, open, with the countdown beside it to the minute: the
-  time left ("2h 31m", "45m", "1d 3h", "<1m"; `SessionManager.remainingText`),
-  or, with the countdown style set to end time, the clock time the session
-  ends at. Nothing in the bar changes every second: the time left is
-  redrawn when its minute text changes, the end time only when the session
-  does, and nothing at all while every display sleeps (the manager's
-  redraw timer stops then, and a wake redraws at once). With "Show the
-  countdown in the menu bar" off the item is the eye alone. The popover's
-  header and the item's accessibility value ("Awake, 2h 31m left", or
-  "Awake, ends at 12:40 AM" with the end time) carry the session either
-  way. While a start is pending (the recovery agent and pmset can take
-  seconds) the eye opens at once with the projected countdown; a refused
-  start closes it.
-- The item is as wide as the eye, the countdown and their padding.
-  `NSStatusItem.length` is written from the width the SwiftUI layout
-  reports, and only when it changes: when a session starts or ends, and
-  when the countdown's text changes width, at most once a minute. Opening
-  or closing the popover never moves it. Every length write makes Control
-  Center re-lay out the menu bar and blocks the app's next render commit
-  for 8 to 130 ms (see the menu bar smoothness design spec, revision 4), so
-  nothing writes it per frame.
-
-**The popover.** In Popover style a click on the item, left or right
-(ctrl-click too), toggles one `NSPopover` (arrow pointing up at the icon).
-In the other styles the popover never opens. Switching away from Popover
-style closes it and gives the clicks back to the new style. A start or
-an extend pending in the popover carries over to the new style with its
-duration, from a chip or typed: a start refused after a switch to Pills
-reopens the pills on it, and an extend refused after a switch to Compact
-opens the panel's entry on it. The pills and the panel's entry hold
-whole minutes, so a 90 s chip reads 1m there. Submitting that entry
-unedited asks for 90 s again; after a digit or a backspace in it, the
-submit asks for what is typed. A Minimal click hands on its duration
-the same way. Opening it
-activates the app so its fields take typing, and refreshes the status (lid, battery and watts read
-there and then; the Wi-Fi and browser scans and the foreign-sleep bit
-re-read, filling in as they land). Esc, a click outside, switching apps
-or switching Spaces closes it. Esc, a click on the item, a style change
-and a click outside that brings no app forward (on another menu bar item,
-say) give focus back to the app the user was in, as the Compact panel
-does. Switching apps or Spaces, a click into another app or into
-Settings, and opening Settings leave focus where it went.
-Every click on the item flips it at once, however fast the clicks come:
-the controller's own open/closed state is the only truth, set the moment
-a click lands. Activating the app would bring its other windows
-forward with it, so a Settings window left behind other apps would come
-back with the popover: each of the app's windows under another app's
-window is taken off screen for the activation and put back under the
-window that was just above it. The popover never animates (AppKit holds an animating
-popover on screen for about half a second and puts off a show during
-it), and it is `.applicationDefined`, closed by the controller's own
-mouse-down monitors rather than by AppKit. On current macOS the menu bar
-is drawn by another process, so a click on the item first reaches the
-app as a click outside it (a global mouse-down, the app resigning
-active) and only then as the item's action; anything at the item's
-frame is left to the action, so that click is not taken as both a close
-and a reopen. A start that completes after the popover was closed and
-opened again leaves the new popover open.
-It is a fixed 300 pt wide: long text wraps and the popover grows
-downwards, never sideways. Top to bottom:
-
-1. **Header.** The eye and one line: "Not keeping your Mac awake",
-   "Starting…", "Ending…" through any end, or "Awake until 12:40 AM,
-   2h 31m left" (the weekday is added when the end is on another day).
-2. **Duration.** The popover opens on time buttons alone. Idle: preset
-   chips from `presets` (30m, 1h, 2h, …; a chip starts at once) and a
-   Custom chip, all in one row of equal chips when they fit, otherwise
-   wrapping onto as many rows as they need; a chip never truncates its
-   label. Custom puts out (or away) Days, Hours and Minutes fields with
-   a Start button, and puts the cursor in Hours; the fields are put away
-   again each time the popover opens, unless a refused start left its
-   value in them. Button labels never wrap ("Extend" stays one word on
-   one line). Start (Extend while running) is greyed out, and Enter in a
-   field does nothing, until the fields hold a time: every field in
-   range and the total above zero; it comes alive as the time is typed.
-   With a time typed, Enter in a field starts too. The fields are
-   validated by `DurationInput` (Days up to 30, Hours 0 to 23,
-   Minutes 0 to 59): an out-of-range or non-numeric field gets a red border.
-   Running: extend chips (+30m, +1h) and Custom, which puts out the same
-   fields with an Extend button, and a press-and-hold ring that ends the session
-   only when held for 0.6 s. As for the end ring in the bar, only the
-   ring's own check when it closes ends the session: the button must still
-   be down then and the pointer within 12 points of where the press began.
-   A release the app has not handled yet (the main thread was busy) ends
-   nothing, a click never ends a session, and the ring stops working as
-   the popover closes or an end starts, which cancels a hold in progress.
-   The popover reads the session manager's end state, as the Compact
-   panel does. Through any end, its own or one the manager started (the
-   timer, a floor, `--session end`, a retry), the chips, the fields and
-   Start or Extend are greyed out and Return does nothing. The ring is off
-   through it too, except while an end that changed nothing waits for its
-   retry with the session still active. Then the ring asks for the end
-   again at once.
-   A confirmed start or extend spends the
-   typed value and puts the fields away, but leaves the popover open on
-   the running session: only the user closes it.
-3. **Start error.** When the manager refuses a start, its reason is shown
-   under the fields in system orange, and the typed value stays in the
-   fields for a retry. The same text is not repeated as a warning row
-   while it shows there. Both survive closing and reopening the popover;
-   the next start, or a session coming up, clears them. When the last
-   error is a failed journal clear from undoing the start, it is not the
-   reason: the popover shows "Couldn't start", and that line stays a
-   warning row, which goes once a journal read shows the entry cleared,
-   as when the backstop clears it.
-4. **Status.** Short rows, one fact each, with an SF Symbol: the lid,
-   power (the charge, what the battery is
-   doing, and the time the power source list estimates: "48% · 5.6 W ·
-   2:32 left", "54% · Charging 27 W · 1:10 to full", "Calculating…"
-   while the system is still estimating, as it is for a while
-   after a plug change. Watts carry no sign: the words say which way the
-   power flows, as Stats and `pmset -g batt` do. Under half a watt while
-   charging, as at the charge limit, the draw and the time are left out:
-   "80% · On power adapter"; plugged in but draining, "62% · On power
-   adapter · 5.6 W"), the thermal state when it is above nominal
-   ("Thermal: serious"), whether hotspot failover is set up
-   (`HotspotFailoverRow`, left out while a hotspot password warning
-   shows), Wi-Fi (the
-   network name, or "On" when Location is not allowed, with the reason as
-   a tooltip), and only when they apply, Low Power Mode that Insomnia
-   switched on ("Low Power Mode set by Insomnia"), frozen apps, paused
-   Docker and the last network gap.
-5. **Warnings.** One row each with an orange triangle: a session that is
-   not holding sleep (including one whose sleep check, section 1, could not
-   set SleepDisabled again) or sleep still held with no session
-   (`SleepHeldLine.warning`; a session holding sleep as it should gets no
-   row, since the header already says so), throttled browsers (with a "Relaunch …
-   unthrottled" button per browser, which asks before quitting it), why a
-   relaunch did not happen, the hotspot password problem, a `sudo pmset`
-   left running, the last error, sleep disabled by someone else, and
-   output devices still muted from a lid close (each with a "Stop waiting
-   for …" button). The row order is fixed (`StatusMenu.popoverItems`).
-   Errors read as one short line (`ErrorSummary`: a plain-language line
-   for known prefixes such as "Couldn't arm the recovery backstop.
-   Reinstall with scripts/install.sh.", otherwise the first sentence, cut
-   to about two lines). The original text, paths and all, is the row's
-   tooltip and accessibility hint, and a click opens the row to it. The
-   error strings themselves are unchanged in the log and notifications.
-6. **Footer.** Settings… (Cmd-,) and Quit Insomnia (Cmd-Q). A build with
-   the scripts/simulate-lid.sh watcher compiled in also shows a small
-   muted "Lid simulation build" badge here, the full marker as its
-   tooltip, so it is never mistaken for a normal one.
-
-Battery watts are read from `AppleSmartBattery` (`InstantAmperage` ×
-`Voltage`) on demand when the popover opens. Never continuously polled.
-
-**Look.** The popover is native: system text styles, standard controls,
-SF Symbols, the system popover material, light or dark with the system.
-The popover adds no colours of its own: the brand palette and the
-label-colour hold ring are the same as in the other styles.
-Warnings and errors use the system orange and red. Every button answers
-the pointer the same way: one hover state and one pressed state, shown at
-once with no animation (`PopoverButtonStyle`, which draws the buttons
-itself so no AppKit hover is layered under it). Chips and the warning
-rows' buttons have a soft rounded fill that strengthens under the
-pointer, Start/Extend is the system accent colour and lightens, Settings
-and Quit get a soft fill only under the pointer, and the popover's
-hold-to-end ring gets one behind it (the rings in Pills and the Compact
-panel do not). The popover's spacing, hover and status values live in
-`DesignTokens.swift`; motion lives in `Motion.swift`.
-
-**Popover motion and feel.**
-
-- The eye's blink is a slower spring (response 0.95, damping fraction 0.9
-  opening; 0.8 / 0.95 closing) so the lid lift and the lash hand-over are
-  seen; the pupil scales in from 0.6 on its own bouncier spring 0.2 s later
-  and eases out to 0.6 on close, clipped to the lens.
-- The fields shake on a rejected value with the snappy spring
-  (`.spring(response: 0.25, dampingFraction: 0.6)`).
-- Respect Reduce Motion: springs become short crossfades (0.15 s; the
-  blink 0.3 s), and nothing shakes. (The popover never animates, with or
-  without it.)
-
-```
-☕  ( Days ? ) ( Hours ? ) ( Minutes ? )
-```
-
-- Days · Hours · Minutes rather than the reference's Hours · Minutes · Seconds.
-  Seconds are meaningless for keeping a laptop awake and days are needed.
-  (Flip this in one line if you want the reference exactly.)
-- Each pill is a numeric field. Placeholder text is the unit name; typing
-  replaces it with the number and the pill grows to fit. The pills open on
-  the default field from Settings (hours unless changed). Tab and Shift-Tab
-  move between pills, Enter starts the session, Esc collapses.
-- The "?" badge on each pill is a help affordance: hover shows a tooltip
-  ("Up to 30 days" etc.). It is not an input.
-- The current interface uses inline entry, not the preset-popover proposal
-  from the original design. Empty-field Enter starts the default preset.
-
-**Running state.** On Enter the pills collapse and morph into a compact
-second-resolution countdown next to the icon (or the end time, when Settings
-asks for it). Clicking the cup or countdown opens inline duration entry for an
-extension. Hold the end control to end the session. The right-click menu
-contains status lines (lid, watts, Wi-Fi, frozen apps, Docker), browser
-relaunch actions, End session while running, Settings, and Quit. End session
-uses the same journaled restoration as the hold control; it leaves the app
-open. Wi-Fi occupies its own status row below the lid, power and battery row.
-The right-click menu anchors to the same persistent status button in every mode
-using AppKit's native context-menu presentation. Read-only rows fit their text
-without reserving a keyboard-shortcut column, while action rows retain the
-native shortcut layout and menu padding.
-
-Battery watts are read from `AppleSmartBattery` (`InstantAmperage` ×
-`Voltage`) on demand when status is requested. Never continuously polled.
-
-**Motion and feel.** This is a hard requirement, not polish.
-
-- Everything animates with springs, except the fold that closes the pills
-  (a fixed-duration ease, so the slots can leave the moment the last pill
-  is gone), the pupil shrinking away as the lid drops (a 0.4 s ease-out,
-  no bounce), the Pills style's approximately 0.147-second width reveal,
-  Minimal mode's coordinated 0.32-second ease-in-out transition, and the
-  Reduce Motion crossfades.
-  Baseline: `.spring(response: 0.35, dampingFraction: 0.72)`; pill focus
-  bounce and chip taps use a snappier `.spring(response: 0.25,
-  dampingFraction: 0.6)` with a slight scale overshoot (1.0 → 1.06 → 1.0).
-- The status item's native width is never animated: `NSStatusItem.length` is
-  written once per layout change (`StatusWidthWriter`), to the width the
-  SwiftUI layout of a custom `NSStatusItem` view reports once per open and
-  once per close, as every Apple item does. (Every length write makes
-  Control Center re-lay out the menu bar and blocks the app's next render
-  commit for 8–130 ms, so any per-frame width animation stutters; see the
-  menu bar smoothness design spec, revision 4.) Layout-changing state (the
-  phase, the pill slots, the error label) is set outside any animation
-  transaction, so the layout is computed once per state; the hosting view
-  is laid out at that width, anchored at the leading edge. The Pills style's
-  `StatusItemWidthMotion` compensates for the native window's movement with
-  an in-window translation: growth reserves space immediately, then the eye
-  glides as controls unfold to its right; shrinking retains the reservation
-  until the eye's return settles and then releases space in one write. An
-  interrupted close retargets the visible movement and cancels its obsolete
-  release. Reduce Motion and changes to Compact or Minimal settle the
-  reservation immediately; those modes do not apply this translation.
-- Each pill is a fixed slot sized by its placeholder at the typed weight and
-  padding, so typing a digit never changes the layout.
-- Pills appear with a staggered scale-and-fade (about 40 ms between pills)
-  inside their slots, which are all in the layout from the first frame.
-- On Esc and on Enter the pills fold toward the eye: each one slides left
-  by the slots before it, shrinks to 0.6 from its leading edge and fades,
-  on one 0.32 s ease curve, farthest pill first, 40 ms apart, sliding under
-  its neighbour. The slots leave in one relayout 0.36 s after the last
-  pill's step, and the width reveal retargets then, never across a visible
-  pill. A smaller native reservation is written after the eye's return
-  animation settles.
-  On Enter the eye starts to open at once and the countdown scales in from
-  the leading edge after the slots have left, showing what the session
-  will read once the manager confirms it, in the current countdown style,
-  and ticking at 1 Hz meanwhile when that is the time left; the
-  hold-to-end ring follows the confirmation. A click on the eye during
-  an Esc fold brings the pills back; during an Enter fold the pending start
-  owns the bar and the click does nothing until the manager answers.
-  Transitions carry their own animation,
-  so they run whatever transaction the layout change lands in.
-- The eye's blink is a slower spring (response 0.95, damping fraction 0.9
-  opening; 0.8 / 0.95 closing) so the lid lift and the lash hand-over are
-  seen; the pupil scales in from 0.6 on its own bouncier spring 0.2 s later
-  and eases out to 0.6 on close, clipped to the lens.
-- Typing activates Insomnia and its key panel; closing the pills returns
-  focus to the previous app if Insomnia still owns it. Switching to another
-  window closes the pills without taking focus back. The right-click menu
-  also closes the pills before it starts handling keys.
-- The countdown changes its digits in one step, with no content transition
-  and no animation, in the bar and in the Compact panel. Each animated frame
-  re-renders the status item (`Motion.countdownTick`). Minimal's arc drains
-  the same way.
-- Focus ring is a soft glow that breathes in, not a hard outline.
-- Respect Reduce Motion: springs become short crossfades (0.15 s; the
-  blink 0.3 s), the fold is opacity only in place (0.2 s), the stagger is
-  zero.
-- Rendering matches the reference: dark rounded pills with a subtle
-  material, system font, SF Symbols icon, no custom images.
-
-Reference for taste: Apple's own Dynamic Island and Control Center
-transitions. If it feels like a web dropdown, it is wrong.
+**Motion.** The eye opens and closes on a spring; the pupil scales and the
+lashes hand over so the lid lift is seen. The panel's content-size animation
+uses the same 0.32-second duration as the old inline folding animation. The
+countdown changes its digits in one step, with no content transition and no
+animation; each animated frame re-renders the status item
+(`Motion.countdownTick`). Reduce Motion turns springs into short crossfades
+and skips the spatial resize. Rendering uses the system font, an SF Symbols
+icon and no custom images.
 
 ## Event sources (complete list)
 
@@ -1925,10 +1549,9 @@ transitions. If it feels like a web dropdown, it is wrong.
 | network path | `NWPathMonitor` | none |
 | session deadline | one in-app timer plus independent launchd recovery | recovery checks may wake periodically |
 | countdown redraw | 1 Hz timer, stopped while lid closed or displays asleep; none with the end time | one wake per second while active and visible; none with the end time |
-| Minimal arc redraw | timer at a hundredth of the session, 2 to 60 s, only in Minimal with a session, stopped while displays asleep | one wake per 2 to 60 s |
 | displays asleep | `NSWorkspace` screensDidSleep / screensDidWake, and `CGDisplayIsAsleep` once at launch | none |
 | hotspot retry | only during an outage | none otherwise |
-| update check | two HTTPS requests to api.github.com per click on "Check for updates" | none |
+| GitHub page button | opens the fixed project page in the browser on click; no network request from Insomnia | none |
 
 ## Repository layout
 
@@ -1981,7 +1604,6 @@ Insomnia/
       MenuBarModel.swift
       Motion.swift
       PillView.swift
-      ReleaseCheck.swift
       ReminderScheduler.swift
       StatusMenu.swift
       SettingsView.swift
@@ -2028,7 +1650,7 @@ Insomnia/
 ## Install
 
 ```
-git clone https://github.com/krishhgg/Insomnia.git && cd Insomnia
+git clone https://github.com/homerwu2005/Insomnia.git && cd Insomnia
 ./scripts/install.sh      # asks for sudo once, for the sudoers file
 ```
 

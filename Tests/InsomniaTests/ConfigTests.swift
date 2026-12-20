@@ -14,7 +14,8 @@ final class ConfigTests: XCTestCase {
 
     func testDefaults() {
         let c = Config()
-        XCTAssertFalse(c.compactMode)
+        XCTAssertEqual(c.menuBarMode, .compact)
+        XCTAssertTrue(c.compactMode)
         XCTAssertEqual(c.presets, [1800, 3600, 7200, 14400, 28800, 43200, 86400, 259200])
         XCTAssertEqual(c.lowPowerFloor, 40)
         XCTAssertEqual(c.endFloor, 10)
@@ -158,7 +159,7 @@ final class ConfigTests: XCTestCase {
     /// alone, and the nested notice is checked as part of `Config`.
     func testEveryFieldSurvivesACodableRoundTrip() throws {
         var config = Config()
-        config.menuBarMode = .minimal
+        config.menuBarMode = .compact
         config.language = .english
         config.oneClickStart = true
         config.doubleClickToggles = false
@@ -187,7 +188,6 @@ final class ConfigTests: XCTestCase {
         config.nudgeThreshold = 321
         config.tmuxTargets = ["agents:0.0", "work:1.2"]
         config.tmuxNudgePressesEnter = true
-        config.showMenuBarCountdown = false
         config.sessionSounds = true
         config.launchAtLogin = true
         config.launchAtLoginInstall = "hash|/Applications/Insomnia.app|12345"
@@ -537,30 +537,47 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(back, on)
     }
 
-    func testCompactModeDefaultsOffForOlderConfigs() throws {
+    func testCompactModeIsAlwaysOnForOlderConfigs() throws {
         let legacy = try Store.makeDecoder().decode(Config.self, from: Data(#"{"presets": [600], "defaultPreset": 600}"#.utf8))
-        XCTAssertFalse(legacy.compactMode)
+        XCTAssertEqual(legacy.menuBarMode, .compact)
+        XCTAssertTrue(legacy.compactMode)
         XCTAssertEqual(legacy.presets, [600])
         XCTAssertEqual(legacy.defaultPreset, 600)
     }
 
-    func testCompactModePersistsAcrossReloadAndCanBeTurnedOff() throws {
+    /// `compactMode` is a compatibility shim: it always reads true and a
+    /// write does nothing, so no caller can turn Compact off.
+    func testCompactModeIsAlwaysOnAndItsSetterIsANoOp() throws {
         let home = TempHome()
         defer { home.destroy() }
         let store = Store(paths: home.paths)
         var config = Config()
-        config.compactMode = true
+        config.compactMode = false
+        XCTAssertTrue(config.compactMode)
+        XCTAssertEqual(config.menuBarMode, .compact)
         config.hotspotSSID = "iPhone"
         config.presets = [600]
         try store.saveConfig(config)
 
         let reloaded = try XCTUnwrap(Store(paths: home.paths).loadConfig())
+        XCTAssertEqual(reloaded.menuBarMode, .compact)
         XCTAssertTrue(reloaded.compactMode)
-        XCTAssertEqual(reloaded, config, "Changing presentation mode preserves the other settings")
+        XCTAssertEqual(reloaded, config, "the shim preserves the other settings")
+    }
 
-        config.compactMode = false
-        try store.saveConfig(config)
-        XCTAssertEqual(try Store(paths: home.paths).loadConfig(), config)
+    /// Any menu bar style an older build wrote, or a value a newer one
+    /// invents, reads as Compact without losing the rest of the file.
+    func testAnyOldOrUnknownMenuBarModeFallsBackToCompact() throws {
+        for value in ["\"pills\"", "\"minimal\"", "\"popover\"", "\"standard\"", "\"\"", "7"] {
+            let json = "{\"menuBarMode\": \(value), \"defaultPreset\": 900, \"hotspotSSID\": \"iPhone\"}"
+            let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
+            XCTAssertEqual(config.menuBarMode, .compact, json)
+            XCTAssertEqual(config.defaultPreset, 900, json)
+            XCTAssertEqual(config.hotspotSSID, "iPhone", json)
+        }
+        let legacy = try Store.makeDecoder().decode(Config.self, from: Data(#"{"compactMode": false, "defaultPreset": 900}"#.utf8))
+        XCTAssertEqual(legacy.menuBarMode, .compact)
+        XCTAssertEqual(legacy.defaultPreset, 900)
     }
 
     /// A config.json written before the display toggle existed keeps the

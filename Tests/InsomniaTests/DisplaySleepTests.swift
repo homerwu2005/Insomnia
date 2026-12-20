@@ -54,10 +54,8 @@ final class DisplaySleepTests: XCTestCase {
         let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let gate = AsyncGate()
         h.backstop.armGate = gate
-        controller.expand(mode: .start)
-        controller.focus(.hours)
-        XCTAssertTrue(controller.model.input.append(digit: 1, to: .hours))
-        controller.commit()
+        XCTAssertTrue(controller.compactModel.entry.input.append(digit: 1, to: .hours))
+        controller.compactSubmit()
         await gate.waitUntilStarted()
         XCTAssertEqual(controller.model.phase, .starting)
         XCTAssertTrue(controller.pendingTickArmed)

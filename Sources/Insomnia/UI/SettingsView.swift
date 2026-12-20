@@ -1,53 +1,42 @@
 import AppKit
 import SwiftUI
 
-/// A draft of the shared default preset. Invalid edits stay in the field;
-/// they never replace the duration used by the menu bar's next click.
-struct MinimalDurationSetting {
-    var text: String
-    var error: String?
-    private var originalText: String
+/// The version this build carries in its Info.plist:
+/// `CFBundleShortVersionString` and `CFBundleVersion`. A binary run from
+/// `swift run` has no Info.plist, so it has neither.
+///
+/// A nightly carries the version Info.plist has on main at that commit,
+/// the same string as the stable release it follows or the one it
+/// precedes, so the version alone does not tell a nightly apart. The
+/// nightly's tag and zip name do.
+struct AppBuild: Equatable, Sendable {
+    var version: String?
+    var build: String?
 
-    init(seconds: TimeInterval) {
-        text = Self.label(for: seconds)
-        originalText = text
+    static let current = AppBuild(info: Bundle.main.infoDictionary ?? [:])
+
+    init(version: String?, build: String?) {
+        self.version = version
+        self.build = build
     }
 
-    /// Returns true only when a valid edit changed the config and needs saving.
-    mutating func apply(to config: inout Config) -> Bool {
-        guard text != originalText else {
-            error = nil
-            return false
-        }
-        guard let duration = DurationParser.seconds(from: text) else {
-            error = L10n.tr("Enter a duration greater than zero, such as 30m or 1h30m.")
-            return false
-        }
-        guard duration <= config.maxDuration else {
-            error = L10n.tr("The duration cannot exceed %@.", Self.label(for: config.maxDuration))
-            return false
-        }
-        error = nil
-        text = Self.label(for: duration)
-        originalText = text
-        guard config.defaultPreset != duration else { return false }
-        config.defaultPreset = duration
-        return true
+    init(info: [String: Any]) {
+        version = Self.nonEmpty(info["CFBundleShortVersionString"])
+        build = Self.nonEmpty(info["CFBundleVersion"])
     }
 
-    /// Unlike a short countdown label, preserve the minutes of multi-day
-    /// durations. Merely focusing an existing value never rewrites it.
-    static func label(for seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0, seconds / 60 < Double(Int.max) else { return "" }
-        let totalMinutes = Int((seconds / 60).rounded(.up))
-        let days = totalMinutes / 1440
-        let hours = totalMinutes % 1440 / 60
-        let minutes = totalMinutes % 60
-        var parts: [String] = []
-        if days > 0 { parts.append("\(days)d") }
-        if hours > 0 { parts.append("\(hours)h") }
-        if minutes > 0 { parts.append("\(minutes)m") }
-        return parts.isEmpty ? "0m" : parts.joined(separator: " ")
+    private static func nonEmpty(_ value: Any?) -> String? {
+        guard let text = value as? String, !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// For Settings and the launch log: "0.1.0 (1)", or what is missing.
+    var label: String {
+        switch (version, build) {
+        case let (version?, build?): "\(version) (\(build))"
+        case let (version?, nil): version
+        case (nil, _): L10n.tr("no version: this build has no Info.plist")
+        }
     }
 }
 
@@ -60,13 +49,13 @@ struct SettingsView: View {
     let locationPermission: LocationPermission
     /// Launch at login as macOS reports it, not as config.json remembers it.
     let loginItem: LoginItem
-    /// The "Check for updates" button's one request and its report.
-    let releases: ReleaseChecker
+
+    /// The project page the Settings button opens. Fixed, never a URL from
+    /// a network answer: the app makes no requests of its own.
+    static let gitHubPage = URL(string: "https://github.com/homerwu2005/Insomnia")!
 
     @State private var editingApps = false
     @State private var editingHotspot = false
-    @State private var minimalDuration = MinimalDurationSetting(seconds: Config().defaultPreset)
-    @FocusState private var minimalDurationFocused: Bool
 
     var body: some View {
         Form {
@@ -90,24 +79,11 @@ struct SettingsView: View {
         // becomes active, for a window left open).
         .onAppear {
             loginItem.refresh()
-            minimalDuration = MinimalDurationSetting(seconds: manager.config.defaultPreset)
         }
         .sheet(isPresented: $editingApps) { AppsSheet(manager: manager) }
         .sheet(isPresented: $editingHotspot) {
             HotspotSheet(manager: manager, secrets: secrets, locationPermission: locationPermission)
         }
-        .onChange(of: manager.config.defaultPreset) {
-            if !minimalDurationFocused {
-                minimalDuration = MinimalDurationSetting(seconds: manager.config.defaultPreset)
-            }
-        }
-        .onChange(of: minimalDurationFocused) {
-            if !minimalDurationFocused { commitMinimalDuration() }
-        }
-    }
-
-    private func commitMinimalDuration() {
-        manager.updateConfig { config in _ = minimalDuration.apply(to: &config) }
     }
 
     /// Under the keep-awake toggle.
@@ -249,68 +225,40 @@ struct SettingsView: View {
 
     private var appSection: some View {
         Section(L10n.tr("General")) {
-            Picker(selection: manager.binding(\.menuBarMode)) {
-                ForEach(Config.MenuBarMode.allCases, id: \.self) { style in
-                    Text(Self.styleName(style)).tag(style)
-                }
-            } label: {
-                Text(L10n.tr("Menu bar"))
-                Text(Self.styleDescription(manager.config.menuBarMode))
-            }
             Toggle(isOn: manager.binding(\.doubleClickToggles)) {
                 Text(L10n.tr("Start or end a session with a double click"))
-                Text(Self.doubleClickDescription(manager.config.menuBarMode))
+                Text(Self.doubleClickDescription)
             }
-            .disabled(manager.config.menuBarMode == .minimal)
-            if manager.config.menuBarMode == .minimal {
-                // Every Minimal click adds this length, so any length can be
-                // typed, not only a preset.
-                TextField(L10n.tr("Default session length"), text: $minimalDuration.text, prompt: Text(L10n.tr("1d 2h 30m")))
-                    .textFieldStyle(.roundedBorder)
-                    .focused($minimalDurationFocused)
-                    .onSubmit(commitMinimalDuration)
-                    .onChange(of: minimalDuration.text) { minimalDuration.error = nil }
-                    .onDisappear(perform: commitMinimalDuration)
-                    .help(L10n.tr("Days, hours and minutes, such as 1d 2h 30m. Press Return to save."))
-                if let error = minimalDuration.error {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
-            } else if manager.config.defaultEndsWorkday {
-                Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.workdayEndHour)) {
+            if manager.config.defaultEndsWorkday {
+                Picker(L10n.tr("Time").l10n, selection: manager.binding(\.workdayEndHour)) {
                     ForEach(SessionMath.workdayStartHour + 1..<24, id: \.self) { hour in
                         Text(Self.hourLabel(hour)).tag(hour)
                     }
                 }
                 .help(L10n.tr("Workday keeps the Mac awake from 07:00 to %@ in Beijing time, Monday to Friday", Self.hourLabel(manager.config.workdayEndHour)))
             } else {
-                Picker(L10n.tr("Default session length").l10n, selection: manager.binding(\.defaultPreset)) {
+                Picker(L10n.tr("Time").l10n, selection: manager.binding(\.defaultPreset)) {
                     ForEach(lengths, id: \.self) { length in
                         Text(Self.lengthLabel(length)).tag(length)
                     }
                 }
             }
-            Picker(L10n.tr("Default field").l10n, selection: defaultField) {
-                ForEach(DurationInput.Field.allCases, id: \.self) { field in
-                    Text(field.placeholder).tag(FieldChoice.field(field))
-                }
-                Text(L10n.tr("Workday")).tag(FieldChoice.workday)
+            Picker(L10n.tr("Run Mode").l10n, selection: runMode) {
+                Text(L10n.tr("Hours")).tag(RunMode.hours)
+                Text(L10n.tr("Workday")).tag(RunMode.workday)
             }
-            .help(L10n.tr("The pill that is focused when the pills open, or Workday for a session ending at the chosen Beijing hour on a Monday-to-Friday day"))
+            .help(L10n.tr("Hours starts a session of the chosen Time. Workday keeps the Mac awake from 07:00 to the chosen Beijing hour, Monday to Friday."))
             Picker(L10n.tr("Countdown").l10n, selection: manager.binding(\.countdownStyle)) {
                 Text(L10n.tr("Time left")).tag(CountdownStyle.remaining)
                 Text(L10n.tr("End time")).tag(CountdownStyle.endTime)
             }
-            .help(L10n.tr("What the menu bar shows during a session"))
+            .help(L10n.tr("What the countdown shows in the Compact panel and right-click menu"))
             // Apply it now if a session is running.
             .onChange(of: manager.config.countdownStyle) { manager.countdownStyleChanged() }
             Picker(L10n.tr("Language").l10n, selection: manager.binding(\.language)) {
                 ForEach(Config.Language.allCases, id: \.self) { language in
                     Text(Self.languageName(language)).tag(language)
                 }
-            }
-            Toggle(isOn: manager.binding(\.showMenuBarCountdown)) {
-                Text(L10n.tr("Show the countdown in the menu bar"))
-                Text(L10n.tr("Off: the eye alone shows a session, open while one runs and closed when none does. Right-click it for the time left and End session."))
             }
             Toggle(L10n.tr("Keep the screen on and unlocked").l10n, isOn: manager.binding(\.keepScreenAwake))
                 .onChange(of: manager.config.keepScreenAwake) { manager.syncScreenAwake() }
@@ -329,7 +277,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            releaseCheck
+            Button(L10n.tr("Open github page")) { NSWorkspace.shared.open(Self.gitHubPage) }
             if LidSimulationBuild.isCompiledIn {
                 Text(LidSimulationBuild.marker)
                     .font(.caption)
@@ -345,61 +293,26 @@ struct SettingsView: View {
         }
     }
 
-    /// What Settings calls each menu bar style.
-    static func styleName(_ style: Config.MenuBarMode) -> String {
-        switch style {
-        case .pills: L10n.tr("Pills")
-        case .compact: L10n.tr("Compact")
-        case .minimal: L10n.tr("Minimal")
-        case .popover: L10n.tr("Popover")
-        }
-    }
-
-    /// One line under the menu bar picker on what the chosen style does.
-    static func styleDescription(_ style: Config.MenuBarMode) -> String {
-        switch style {
-        case .pills: L10n.tr("Duration pills and the countdown beside the eye.")
-        case .compact: L10n.tr("Only the eye. A click opens the pills in a panel.")
-        case .minimal: L10n.tr("A ring for the time left. Click adds, hold ends.")
-        case .popover: L10n.tr("The eye and its countdown. Any click opens a popover.")
-        }
-    }
-
     /// One line under the double-click switch. A plain single click opens
-    /// the menu; Option-click keeps the direct controls of the old style.
-    static func doubleClickDescription(_ style: Config.MenuBarMode) -> String {
-        switch style {
-        case .pills:
-            L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the pills. Off: a click opens the pills.")
-        case .compact:
-            L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the panel. Off: a click opens the panel.")
-        case .popover:
-            L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the popover. Off: a click opens the popover.")
-        case .minimal:
-            L10n.tr("On: double-click starts or ends the session; a plain single click does nothing. Right-click opens the menu. Hold still ends.")
-        }
+    /// the menu; Option-click opens the duration panel.
+    static var doubleClickDescription: String {
+        L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the panel. Off: a click opens the panel.")
     }
 
-    /// Kept for older tests and callers that still ask for the one-click
-    /// wording; the setting now controls double click.
-    static func oneClickDescription(_ style: Config.MenuBarMode) -> String {
-        doubleClickDescription(style)
-    }
-
-    private enum FieldChoice: Hashable {
-        case field(DurationInput.Field)
+    private enum RunMode: Hashable {
+        case hours
         case workday
     }
 
-    private var defaultField: Binding<FieldChoice> {
+    private var runMode: Binding<RunMode> {
         Binding(
-            get: { manager.config.defaultEndsWorkday ? .workday : .field(manager.config.defaultFocusField) },
+            get: { manager.config.defaultEndsWorkday ? .workday : .hours },
             set: { choice in
                 manager.updateConfig { config in
                     switch choice {
-                    case .field(let field):
+                    case .hours:
                         config.defaultEndsWorkday = false
-                        config.defaultFocusField = field
+                        config.defaultFocusField = .hours
                     case .workday:
                         config.defaultEndsWorkday = true
                     }
@@ -425,35 +338,6 @@ struct SettingsView: View {
                                 : Locale(identifier: "en_US_POSIX"))
         return Duration.seconds(seconds)
             .formatted(.units(allowed: [.days, .hours, .minutes], width: .wide).locale(chosen))
-    }
-
-    /// The update check: one request to GitHub's releases list per click,
-    /// and the report under the buttons. It opens the releases page and
-    /// installs nothing; the installer run again is the upgrade.
-    @ViewBuilder
-    private var releaseCheck: some View {
-        HStack {
-            Button(releases.state == .checking ? L10n.tr("Checking") : L10n.tr("Check for updates")) { releases.check() }
-                .disabled(releases.state == .checking)
-            Button(L10n.tr("Open releases page")) { NSWorkspace.shared.open(GitHubReleaseFetcher.releasesPage) }
-        }
-        switch releases.state {
-        case .idle:
-            Text(L10n.tr("Asks GitHub when you click, and installs nothing. To upgrade, run the installer again."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .checking:
-            EmptyView()
-        case let .checked(report):
-            Text(report.summary)
-                .font(.caption)
-                .foregroundStyle(report.standing == .newerStableAvailable ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .textSelection(.enabled)
-        case let .failed(reason):
-            Text(L10n.tr("Could not check: %@", reason))
-                .font(.caption)
-                .foregroundStyle(.red)
-        }
     }
 
     /// The switch shows what macOS has on file (`LoginItem.isRegistered`:

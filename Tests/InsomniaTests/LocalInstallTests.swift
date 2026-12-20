@@ -53,7 +53,7 @@ final class LocalInstallTests: XCTestCase {
     func testTheReadmeDescribesOnlyTheSourceBuild() throws {
         let install = try readmeInstallSection().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         for phrase in ["no release archives or nightly builds",
-                       "git clone https://github.com/krishhgg/Insomnia.git",
+                       "git clone https://github.com/homerwu2005/Insomnia.git",
                        "./scripts/install.sh", "](docs/install.md)"] {
             XCTAssertTrue(install.contains(phrase), "the README's Install section lacks: \(phrase)")
         }
@@ -65,7 +65,7 @@ final class LocalInstallTests: XCTestCase {
     /// no channels, no downloaded zip, no checksum or attestation step.
     func testTheInstallDocsAndSkillDescribeOnlyTheSourceBuild() throws {
         let guide = try normalized("docs/install.md")
-        for phrase in ["Install from source", "git clone https://github.com/krishhgg/Insomnia.git",
+        for phrase in ["Install from source", "git clone https://github.com/homerwu2005/Insomnia.git",
                        "./scripts/install.sh", "There are no release archives, nightly builds or channels"] {
             XCTAssertTrue(guide.contains(phrase), "docs/install.md lacks: \(phrase)")
         }

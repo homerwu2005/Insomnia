@@ -185,23 +185,24 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(closed.filter { $0.kind == .warning }.map(\.title), ["\u{26A0} \(problem)"])
     }
 
-    func testTheMenuShowsTimeLeftWhileASessionIsActive() {
+    func testTheMenuShowsTheCountdownWhileASessionIsActive() {
         let items = StatusMenu.items(sessionActive: true, sleepHeld: true, machine: nil, actions: nil, throttledBrowsers: [], error: nil, remaining: "2h 14m")
         XCTAssertEqual(items.map(\.kind), [.info, .info, .separator, .endSession, .settings, .quit])
-        XCTAssertEqual(items[0].title, "Time left: 2h 14m")
+        XCTAssertEqual(items[0].title, "Countdown: 2h 14m")
         XCTAssertEqual(items[1].title, "Sleep held per journal \u{2014} not verified live")
     }
 
-    func testTheMenuHasNoTimeLeftLineWithoutASession() {
+    func testTheMenuHasNoCountdownLineWithoutASession() {
         let items = StatusMenu.items(sessionActive: false, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], error: nil, remaining: "2h 14m")
         XCTAssertEqual(items.map(\.kind), [.startSession, .settings, .quit])
+        XCTAssertFalse(items.contains { $0.title.hasPrefix("Countdown:") })
     }
 
     /// A restore that failed and a SleepDisabled bit someone else set can
     /// come out of the same reconcile. Each gets its own warning row, the
     /// error first.
-    func testForeignSleepLineIsShownBesideTheLastErrorInThePopover() {
-        let items = StatusMenu.popoverItems(
+    func testForeignSleepLineIsShownBesideTheLastErrorInTheDetail() {
+        let items = StatusMenu.detailItems(
             sessionActive: false,
             sleepHeld: false,
             throttledBrowsers: [],
@@ -214,8 +215,8 @@ final class StatusMenuWarningTests: XCTestCase {
         ])
     }
 
-    func testForeignSleepLineAloneIsAWarningInThePopover() {
-        let items = StatusMenu.popoverItems(
+    func testForeignSleepLineAloneIsAWarningInTheDetail() {
+        let items = StatusMenu.detailItems(
             sessionActive: false,
             sleepHeld: false,
             throttledBrowsers: [],
@@ -228,8 +229,8 @@ final class StatusMenuWarningTests: XCTestCase {
     /// The hotspot password line, the session error and the foreign-sleep
     /// line can all be up at once. Each keeps its own row, in that order,
     /// and none carries a typed warning sign: the row draws the triangle.
-    func testHotspotErrorAndForeignSleepLinesKeepTheirOrderInThePopover() {
-        let items = StatusMenu.popoverItems(
+    func testHotspotErrorAndForeignSleepLinesKeepTheirOrderInTheDetail() {
+        let items = StatusMenu.detailItems(
             sessionActive: false,
             sleepHeld: false,
             throttledBrowsers: [],
@@ -246,8 +247,8 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertFalse(items.contains { $0.title.contains("\u{26A0}") })
     }
 
-    func testBlankForeignSleepLineIsDroppedInThePopover() {
-        let items = StatusMenu.popoverItems(
+    func testBlankForeignSleepLineIsDroppedInTheDetail() {
+        let items = StatusMenu.detailItems(
             sessionActive: false,
             sleepHeld: false,
             throttledBrowsers: [],
@@ -259,9 +260,9 @@ final class StatusMenuWarningTests: XCTestCase {
 
     /// The sudo pmset left running has its own row, above an unrelated
     /// error, so its exit can remove it and leave the error in place.
-    func testCommandLineIsShownAboveTheLastErrorInThePopover() {
+    func testCommandLineIsShownAboveTheLastErrorInTheDetail() {
         let command = "`/usr/bin/sudo -n /usr/bin/pmset lowpowermode 1` (pid 4242) did not stop on SIGTERM; Insomnia holds the recovery lock and will not quit until it exits (sudo kill 4242 to stop it by hand)"
-        let items = StatusMenu.popoverItems(
+        let items = StatusMenu.detailItems(
             sessionActive: false,
             sleepHeld: false,
             throttledBrowsers: [],
@@ -271,7 +272,7 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(items.map(\.title), [command, "could not remove session.json: permission denied"])
         XCTAssertEqual(items.map(\.kind), [.warning, .warning])
 
-        let afterExit = StatusMenu.popoverItems(
+        let afterExit = StatusMenu.detailItems(
             sessionActive: false,
             sleepHeld: false,
             throttledBrowsers: [],
@@ -286,7 +287,7 @@ final class StatusMenuWarningTests: XCTestCase {
     /// on the throttle warning's row.
     func testTheRelaunchButtonCarriesTheBundleIDAndNameOnTheWarningRow() throws {
         let arc = ThrottledBrowser(bundleId: "company.thebrowser.Browser", name: "Arc")
-        let items = StatusMenu.popoverItems(sessionActive: true, sleepHeld: true, throttledBrowsers: [arc], error: nil)
+        let items = StatusMenu.detailItems(sessionActive: true, sleepHeld: true, throttledBrowsers: [arc], error: nil)
         let rows = StatusMenu.rows(items)
         let throttle = try XCTUnwrap(StatusLines.throttleWarning(["Arc"]))
         let row = try XCTUnwrap(rows.first { $0.item.title == throttle })
@@ -301,7 +302,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testEachWaitingOutputHasARowWithAStopWaitingButton() {
         let headset = SavedAudioOutput(deviceUID: "usb-headset", name: "USB Headset", volume: 0.3, muted: false, saveID: "save-2")
         let unnamed = SavedAudioOutput(deviceUID: "70-8C-F2:output", name: nil, volume: 0.5, muted: false, saveID: nil)
-        let items = StatusMenu.popoverItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: nil, outputsWaiting: [headset, unnamed])
+        let items = StatusMenu.detailItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: nil, outputsWaiting: [headset, unnamed])
         XCTAssertEqual(items, [
             StatusMenu.Item(title: "USB Headset is still muted from a lid close; Insomnia restores it when it reconnects", kind: .warning),
             StatusMenu.Item(title: "Stop waiting for USB Headset", kind: .stopWaitingForOutput(headset)),
@@ -318,11 +319,11 @@ final class StatusMenuWarningTests: XCTestCase {
     /// the browser row and come before the session error. They are shown
     /// with no throttled browser left too: a browser that quit and did not
     /// open again is in no browser row.
-    func testTheRelaunchProblemsFollowTheBrowserLinesInThePopover() throws {
+    func testTheRelaunchProblemsFollowTheBrowserLinesInTheDetail() throws {
         let arc = ThrottledBrowser(bundleId: "company.thebrowser.Browser", name: "Arc")
         let problem = "Arc did not quit within 10 s, so nothing was relaunched."
         let other = "Chrome quit but could not be relaunched: boom. Open it yourself."
-        let items = StatusMenu.popoverItems(sessionActive: true, sleepHeld: true, throttledBrowsers: [arc], relaunchProblems: [problem, other], error: "restore failed")
+        let items = StatusMenu.detailItems(sessionActive: true, sleepHeld: true, throttledBrowsers: [arc], relaunchProblems: [problem, other], error: "restore failed")
         let throttle = try XCTUnwrap(StatusLines.throttleWarning(["Arc"]))
         XCTAssertEqual(items.map(\.title).filter { $0.contains("Arc") || $0.contains("Chrome") || $0.contains("restore") }, [
             throttle,
@@ -332,7 +333,7 @@ final class StatusMenuWarningTests: XCTestCase {
             "restore failed",
         ])
 
-        let closed = StatusMenu.popoverItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], relaunchProblems: [problem], error: nil)
+        let closed = StatusMenu.detailItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], relaunchProblems: [problem], error: nil)
         XCTAssertEqual(closed, [StatusMenu.Item(title: problem, kind: .warning)])
     }
 
@@ -349,13 +350,13 @@ final class StatusMenuWarningTests: XCTestCase {
     /// that start error shows, and comes back when it does not.
     func testTheStartErrorShownUnderTheFieldsIsNotRepeatedAsARow() {
         let error = "could not arm backstop: backstop.sh is not sealed in the app bundle at /x/Insomnia.app/Contents/Resources/backstop.sh; run scripts/install.sh"
-        XCTAssertEqual(StatusMenu.popoverItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: error, shownStartError: error), [])
-        XCTAssertEqual(StatusMenu.popoverItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: error, shownStartError: nil), [
+        XCTAssertEqual(StatusMenu.detailItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: error, shownStartError: error), [])
+        XCTAssertEqual(StatusMenu.detailItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: error, shownStartError: nil), [
             StatusMenu.Item(title: error, kind: .warning),
         ])
         // A different error is its own row even while a start error shows.
         XCTAssertEqual(
-            StatusMenu.popoverItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: "restore failed", shownStartError: error).map(\.title),
+            StatusMenu.detailItems(sessionActive: false, sleepHeld: false, throttledBrowsers: [], error: "restore failed", shownStartError: error).map(\.title),
             ["restore failed"]
         )
     }

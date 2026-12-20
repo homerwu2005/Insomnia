@@ -5,19 +5,13 @@ import Foundation
 /// with defaults filled in.
 struct Config: Codable, Equatable, Sendable {
     // Menu bar
-    /// The menu bar style. A style is one more case here, a row in the
-    /// Settings picker and a branch where the controller presents it.
+    /// The only menu bar presentation. Older builds offered more styles;
+    /// a config.json naming any of them (or an unknown value) reads as
+    /// Compact, so the rest of the file still loads.
     enum MenuBarMode: String, Codable, CaseIterable, Sendable {
-        /// The inline duration pills and countdown beside the eye.
-        case pills
-        /// The eye alone; a click opens the same controls in a panel.
+        /// The eye alone; a click opens the duration pills and countdown
+        /// in a panel.
         case compact
-        /// The eye with a ring for the time left; a click adds the
-        /// default session length and a hold ends the session.
-        case minimal
-        /// The eye and a short countdown; any click opens a popover with
-        /// the time buttons, the status and Settings.
-        case popover
     }
 
     /// UI language. Stored as a stable identifier, not a display name.
@@ -28,23 +22,19 @@ struct Config: Codable, Equatable, Sendable {
         case chinese
     }
 
-    var menuBarMode: MenuBarMode = .pills
+    var menuBarMode: MenuBarMode = .compact
     var language: Language = .chinese
 
-    /// Boolean access for Compact-only controls. Turning it off must not
-    /// replace another selected mode, such as Minimal.
+    /// Always true for compatibility with older callers. The setter is a
+    /// no-op: the app always presents Compact, so no write can turn it off.
     var compactMode: Bool {
-        get { menuBarMode == .compact }
-        set {
-            if newValue { menuBarMode = .compact }
-            else if menuBarMode == .compact { menuBarMode = .pills }
-        }
+        get { true }
+        set {}
     }
 
-    /// A click on the eye with no session starts the default length in
-    /// Pills, Compact and Popover, and Option-click opens the usual
-    /// controls. Minimal adds the default length on every click, so it
-    /// ignores this. Off by default, and for a config.json without the key.
+    /// A click on the eye with no session starts the default length when
+    /// this is on, and Option-click opens the usual controls. Off by
+    /// default, and for a config.json without the key.
     var oneClickStart: Bool = false
     /// When on, a plain double click starts the default session from idle
     /// and ends it from running. The plain single click opens the menu.
@@ -57,7 +47,7 @@ struct Config: Codable, Equatable, Sendable {
     /// length in Settings.
     var presets: [TimeInterval] = Config.defaultPresets
     var defaultPreset: TimeInterval = 4 * 3600
-    /// When on, the Settings "Default field" picker selects Workday. A
+    /// When on, the Settings "Run Mode" picker selects Workday. A
     /// default start then turns on Workday mode, a process-only recurring
     /// window from 07:00 to `workdayEndHour` in Beijing time on weekdays.
     var defaultEndsWorkday: Bool = false
@@ -149,12 +139,6 @@ struct Config: Codable, Equatable, Sendable {
     var tmuxNudgePressesEnter: Bool = false
 
     // App
-    /// Show the live countdown and the hold-to-end ring next to the eye
-    /// while a session runs. Off: the eye alone says whether a session is
-    /// running (open) or not (closed), and the time left moves to the
-    /// right-click menu, beside End session. On by default, and for a config.json
-    /// without the key.
-    var showMenuBarCountdown: Bool = true
     /// A short sound when the user starts or ends a session from the menu
     /// bar. Never for an end the user did not ask for, nor while the
     /// displays sleep or the lid is closed. Off by default, and for a
@@ -241,7 +225,6 @@ struct Config: Codable, Equatable, Sendable {
     init() {}
 
     private enum LegacyCodingKeys: String, CodingKey {
-        case compactMode
         case defaultEndsToday
         case todayEndHour
     }
@@ -288,15 +271,10 @@ struct Config: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
-        if c.contains(.menuBarMode) {
-            // A style this build does not know (one a newer build wrote, or
-            // the "standard" an early build of Compact wrote) reads as
-            // Pills; it must not cost the user the rest of the config.
-            menuBarMode = (try? c.decode(MenuBarMode.self, forKey: .menuBarMode)) ?? d.menuBarMode
-        } else {
-            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
-            menuBarMode = try legacy.decodeIfPresent(Bool.self, forKey: .compactMode) == true ? .compact : .pills
-        }
+        // Any value from an older build (pills, minimal, popover, standard)
+        // or one this build does not know reads as Compact; one bad key must
+        // not cost the user the rest of the config.
+        menuBarMode = (try? c.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode)) ?? d.menuBarMode
         language = (try? c.decodeIfPresent(Language.self, forKey: .language)) ?? d.language
         oneClickStart = try c.decodeIfPresent(Bool.self, forKey: .oneClickStart) ?? d.oneClickStart
         doubleClickToggles = try c.decodeIfPresent(Bool.self, forKey: .doubleClickToggles) ?? d.doubleClickToggles
@@ -359,7 +337,6 @@ struct Config: Codable, Equatable, Sendable {
             fallback: d.tmuxTargets
         )
         tmuxNudgePressesEnter = try c.decodeIfPresent(Bool.self, forKey: .tmuxNudgePressesEnter) ?? d.tmuxNudgePressesEnter
-        showMenuBarCountdown = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarCountdown) ?? d.showMenuBarCountdown
         sessionSounds = try c.decodeIfPresent(Bool.self, forKey: .sessionSounds) ?? d.sessionSounds
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         launchAtLoginInstall = Config.boundedText(

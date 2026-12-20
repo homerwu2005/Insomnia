@@ -19,7 +19,7 @@ SWIFT=/usr/bin/swift
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
-CORE_FILTER='ConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|HardwarePortsParserTests|RecoveryLockTests|ReleaseCheckTests|BrandingTests|LocalInstallTests'
+CORE_FILTER='ConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|HardwarePortsParserTests|RecoveryLockTests|BrandingTests|LocalInstallTests'
 UI_FILTER='SettingsTests|MenuClickEventTests|OneClickStartTests|UIStatusTests|PopoverStyleTests|MinimalModeTests|CompactModeTests|EndSessionMenuTests|StatusMenuWarningTests|StatusMenuGeometryTests|LidCloseCopyTests'
 SESSION_FILTER='ReconcileTests|StillRunningCommandTests|RecoverySafetyTests|PrivilegedCommandLockTests|SleepCheckTests|LaunchdBackstopTests|StoreTests|SessionCommandTests'
 SCRIPTS_FILTER='RecoveryScriptTests|AppEncodedJournalScriptTests'

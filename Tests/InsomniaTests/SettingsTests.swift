@@ -107,7 +107,7 @@ final class SettingsTests: XCTestCase {
             SettingsView(
                 manager: manager, secrets: InMemoryHotspotSecretStore(),
                 locationPermission: LocationPermission(authorizationStatus: .notDetermined),
-                loginItem: loginItem, releases: ReleaseChecker())
+                loginItem: loginItem)
         }.make()
         // What showing it does first: the hosting controller sets the
         // window's content size limits from the form.
@@ -138,58 +138,31 @@ final class SettingsTests: XCTestCase {
         XCTAssertLessThanOrEqual(short.height, 120)
     }
 
-    /// The menu bar style is a General setting, on #147's one page, not a
-    /// section of its own above the lid: its picker is the first menu in
-    /// General, after the battery floors and before the default length.
-    func testTheMenuBarStylePickerOpensTheGeneralGroup() throws {
+    /// The General group uses the shared Time and Run Mode pickers: Time
+    /// offers the default length, and Run Mode offers Hours and Workday.
+    func testTheGeneralGroupShowsTimeAndRunMode() throws {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = h.makeManager()
         let titles = try popUpTitles(manager)
-        let style = try XCTUnwrap(titles.firstIndex(of: "Pills"), "\(titles)")
-        let endFloor = try XCTUnwrap(titles.firstIndex(of: "\(manager.config.endFloor)%"), "\(titles)")
-        XCTAssertGreaterThan(style, endFloor, "\(titles)")
-        XCTAssertEqual(titles[style + 1], SettingsView.lengthLabel(manager.config.defaultPreset), "\(titles)")
+        XCTAssertTrue(titles.contains(SettingsView.lengthLabel(manager.config.defaultPreset)), "\(titles)")
+        XCTAssertTrue(titles.contains("Hours"), "\(titles)")
+        XCTAssertTrue(titles.contains("Workday"), "\(titles)")
+        XCTAssertFalse(titles.contains("Pills"), "\(titles)")
+        XCTAssertFalse(titles.contains("Minimal"), "\(titles)")
+        XCTAssertFalse(titles.contains("Popover"), "\(titles)")
     }
 
-    /// Every Minimal click adds the default length, so Minimal types it in
-    /// a field in place of the preset menu, under the same name.
-    func testMinimalTypesTheDefaultLengthInPlaceOfThePresetMenu() throws {
-        let h = Harness()
-        defer { h.home.destroy() }
-        let manager = h.makeManager()
-        manager.config.menuBarMode = .minimal
-        let titles = try popUpTitles(manager)
-        let style = try XCTUnwrap(titles.firstIndex(of: "Minimal"), "\(titles)")
-        XCTAssertFalse(titles.contains(SettingsView.lengthLabel(manager.config.defaultPreset)), "\(titles)")
-        XCTAssertEqual(titles[style + 1], manager.config.defaultFocusField.placeholder, "\(titles)")
-    }
-
-    /// Each style has a name and one line on what it does, short enough
-    /// to sit on one line under the picker's label.
-    func testEachMenuBarStyleHasANameAndOneLineOnWhatItDoes() {
-        XCTAssertEqual(Config.MenuBarMode.allCases.map(SettingsView.styleName), ["Pills", "Compact", "Minimal", "Popover"])
-        let lines = Config.MenuBarMode.allCases.map(SettingsView.styleDescription)
-        XCTAssertEqual(Set(lines).count, lines.count)
-        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        for line in lines {
-            XCTAssertFalse(line.isEmpty)
-            XCTAssertFalse(line.contains("\n"), line)
-            XCTAssertLessThan((line as NSString).size(withAttributes: [.font: font]).width, 300, line)
-        }
-    }
-
-    /// The double-click switch's line says what a click does with it on and
-    /// off in each style. Option-click keeps the direct controls.
-    func testTheDoubleClickLineSaysWhatAClickDoesInEachStyle() {
-        let lines = Config.MenuBarMode.allCases.map(SettingsView.doubleClickDescription)
-        XCTAssertEqual(Set(lines).count, lines.count)
-        for style in Config.MenuBarMode.allCases {
-            let line = SettingsView.doubleClickDescription(style)
+    /// The double-click switch's line says what a click does with it on
+    /// and off: a plain click opens the panel, Option-click keeps it direct.
+    func testTheDoubleClickLineSaysWhatAClickDoes() {
+        withLanguage(.english) {
+            let line = SettingsView.doubleClickDescription
             XCTAssertTrue(line.hasPrefix("On: "), line)
             XCTAssertTrue(line.contains("double-click"), line)
             XCTAssertTrue(line.contains("Right-click opens the menu"), line)
             XCTAssertTrue(line.contains("plain single click does nothing"), line)
+            XCTAssertTrue(line.contains("Option-click opens the panel"), line)
         }
     }
 
@@ -201,7 +174,7 @@ final class SettingsTests: XCTestCase {
         manager.updateConfig { $0.language = .english }
         manager.updateConfig { $0.language = .chinese }
         XCTAssertEqual(L10n.language, .chinese)
-        XCTAssertEqual(SettingsView.doubleClickDescription(.pills), "开启：双击开始默认时长或结束会话；左键单击不执行操作。右键打开菜单，Option-单击打开时长输入框。关闭：单击打开时长输入框。")
+        XCTAssertEqual(SettingsView.doubleClickDescription, "开启：双击开始默认时长或结束会话；左键单击不执行操作。右键打开菜单，Option-单击打开面板。关闭：单击打开面板。")
         manager.updateConfig { $0.language = .english }
         XCTAssertEqual(L10n.language, .english)
         XCTAssertEqual(StatusMenu.endSessionTitle, "End session")
@@ -334,8 +307,9 @@ final class SettingsTests: XCTestCase {
             XCTAssertEqual(StatusMenu.settingsTitle, "设置…")
             XCTAssertEqual(StatusMenu.quitTitle, "退出 Insomnia")
             XCTAssertEqual(StatusMenu.remainingLine("2h 14m"), "剩余时间：2h 14m")
-            XCTAssertEqual(SettingsView.styleName(.pills), "输入框")
-            XCTAssertTrue(SettingsView.styleDescription(.minimal).contains("长按结束"))
+            XCTAssertEqual(L10n.tr("Run Mode"), "运行模式")
+            XCTAssertEqual(L10n.tr("Time"), "时间")
+            XCTAssertEqual(L10n.tr("Open github page"), "打开 GitHub 页面")
             XCTAssertEqual(DurationInput.Field.hours.placeholder, "小时")
             XCTAssertEqual("Done".l10n, "完成")
         }
@@ -360,7 +334,7 @@ final class SettingsTests: XCTestCase {
             SettingsView(
                 manager: manager, secrets: InMemoryHotspotSecretStore(),
                 locationPermission: LocationPermission(authorizationStatus: .notDetermined),
-                loginItem: loginItem, releases: ReleaseChecker())
+                loginItem: loginItem)
         }.make()
         // Tall enough for every row, so none is left out of the layout.
         window.setContentSize(NSSize(width: 490, height: 3000))

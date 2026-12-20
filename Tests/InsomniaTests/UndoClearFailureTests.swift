@@ -10,7 +10,10 @@ import AppKit
 final class UndoClearFailureTests: XCTestCase {
     var h: Harness!
 
-    override func setUp() async throws { h = Harness() }
+    override func setUp() async throws {
+        resetTestGlobals()
+        h = Harness()
+    }
     override func tearDown() async throws {
         try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: h.home.paths.stateFile.path)
         h.home.destroy()
@@ -71,50 +74,36 @@ final class UndoClearFailureTests: XCTestCase {
         XCTAssertFalse(menuLines(m).contains("Sleep still held with no session"), "\(menuLines(m))")
     }
 
-    /// The menu, in every style, and Popover style's popover show the line
-    /// too. Each reads the journal as it opens (`refreshMenuStatus`,
-    /// `openPopover`), so once the backstop has cleared the entry the line
-    /// is gone when either one opens.
-    func testOpeningTheMenuOrThePopoverDropsAClearedEntrysLine() async throws {
-        for popover in [false, true] {
-            let m = h.makeManager()
-            if popover { m.config.menuBarMode = .popover }
-            await m.start(duration: 3600)
-            try lockJournal(true)
-            _ = await m.end(reason: .user)
-            try lockJournal(false)
-            try assertShown(m, "sleep restored")
-            let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
+    /// The menu reads the journal as it opens (`refreshMenuStatus`), so once
+    /// the backstop has cleared the entry the line is gone on the next open.
+    func testOpeningTheMenuDropsAClearedEntrysLine() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        try lockJournal(true)
+        _ = await m.end(reason: .user)
+        try lockJournal(false)
+        try assertShown(m, "sleep restored")
+        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
 
-            try h.store.saveState(.clean)
-            if popover {
-                controller.openPopover()
-                XCTAssertNil(m.lastError, "the popover kept a cleared entry's line")
-                controller.closePopover(returnFocus: false)
-            } else {
-                controller.refreshMenuStatus()
-                XCTAssertNil(m.lastError, "the menu kept a cleared entry's line")
-            }
-        }
+        try h.store.saveState(.clean)
+        controller.refreshMenuStatus()
+        XCTAssertNil(m.lastError, "the menu kept a cleared entry's line")
     }
 
     /// A start refused after `disablesleep 1` went through is undone like
     /// an end, and that end's clear can fail too. Its line says a clear is
-    /// owed, not why the start was refused: the popover says the start
-    /// failed and keeps the value for the retry, and the line is a status
-    /// row only, so it goes once the backstop clears the entry. Copied as
-    /// the start error, it stayed under the fields after that.
-    func testAPopoverStartWhoseRollbackClearFailsLeavesNoCopyOfTheLine() async throws {
+    /// owed, not why the start was refused: the Compact panel says the
+    /// start failed and keeps the value for the retry, while the line is a
+    /// status row only, so it goes once the backstop clears the entry.
+    func testACompactStartWhoseRollbackClearFailsLeavesNoCopyOfTheLine() async throws {
         _ = NSApplication.shared
         let m = h.makeManager()
-        m.config.menuBarMode = .popover
         let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
         let gate = AsyncGate()
         h.guardFake.sleepGate = gate
         h.guardFake.throwAfterEffect = ["disablesleep 1"]
-        controller.openPopover()
-        controller.model.texts[.hours] = "2"
-        controller.commit()
+        controller.compactModel.entry.input = DurationInput(hours: 2)
+        controller.compactSubmit()
         await gate.waitUntilStarted()
         try lockJournal(true)
         await gate.open()
@@ -124,18 +113,20 @@ final class UndoClearFailureTests: XCTestCase {
         XCTAssertFalse(m.isActive)
         try assertShown(m, "sleep restored")
         let line = try XCTUnwrap(m.lastError)
-        XCTAssertEqual(controller.model.startError, MenuBarModel.startFailedText)
-        XCTAssertEqual(controller.model.texts[.hours], "2")
-        let rows = StatusItemController.statusItems(manager: m, status: PlaceholderStatus(), startError: controller.model.startError).map(\.title)
-        XCTAssertTrue(rows.contains(line), "\(rows)")
+        XCTAssertEqual(controller.compactModel.error, line)
+        XCTAssertEqual(controller.compactModel.entry.input, DurationInput(hours: 2))
+        // Compact shows the full line in its panel, so the status rows omit
+        // the duplicate; once the journal clears, the manager drops its copy
+        // while the panel keeps the message it already showed.
+        let rows = StatusItemController.statusItems(manager: m, status: PlaceholderStatus(), startError: controller.compactModel.error).map(\.title)
+        XCTAssertFalse(rows.contains(line), "\(rows)")
 
-        controller.closePopover(returnFocus: false)
+        controller.closeCompactDropdown(returnFocus: false)
         try h.store.saveState(.clean)
-        controller.openPopover()
+        controller.refreshMenuStatus()
         XCTAssertNil(m.lastError)
-        XCTAssertEqual(controller.model.startError, MenuBarModel.startFailedText, "the popover kept a cleared entry's line")
-        XCTAssertEqual(controller.model.texts[.hours], "2", "the retry lost its value")
-        controller.closePopover(returnFocus: false)
+        XCTAssertEqual(controller.compactModel.error, line, "the panel keeps the message it showed")
+        XCTAssertEqual(controller.compactModel.entry.input, DurationInput(hours: 2), "the retry lost its value")
     }
 
     /// Any transaction reads the journal first, so it drops the line too.

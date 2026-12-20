@@ -100,6 +100,9 @@ struct EyeMarkView: View {
     /// A presentation can coordinate the blink with its own size/fade change.
     /// Other modes keep the original lid and pupil timing.
     var animationOverride: Animation?
+    /// Workday is armed while the eye is closed. A tiny hole is cut out of
+    /// the filled eye inside the same 17 pt mark; no layout changes.
+    var waiting: Bool = false
 
     /// What the blink's animations are keyed on. Keying on both means a
     /// Reduce Motion change mid-blink is itself a value change, so it
@@ -110,16 +113,29 @@ struct EyeMarkView: View {
         var reduceMotion: Bool
     }
 
-    init(isRunning: Bool, reduceMotion: Bool, size: CGFloat = 17, animationOverride: Animation? = nil) {
-        self.init(progress: isRunning ? 1 : 0, reduceMotion: reduceMotion, size: size, animationOverride: animationOverride)
+    init(isRunning: Bool, reduceMotion: Bool, size: CGFloat = 17, animationOverride: Animation? = nil, waiting: Bool = false) {
+        self.init(progress: isRunning ? 1 : 0, reduceMotion: reduceMotion, size: size, animationOverride: animationOverride, waiting: waiting)
     }
 
     /// One frozen frame of the blink, for previews.
-    init(progress: CGFloat, reduceMotion: Bool = true, size: CGFloat = 17, animationOverride: Animation? = nil) {
+    init(progress: CGFloat, reduceMotion: Bool = true, size: CGFloat = 17, animationOverride: Animation? = nil, waiting: Bool = false) {
         self.progress = progress
         self.reduceMotion = reduceMotion
         self.size = size
         self.animationOverride = animationOverride
+        self.waiting = waiting
+    }
+
+    /// The waiting hole belongs only to the closed eye. Half-open and open
+    /// eyes show the normal blink, so a running session is never affected.
+    static func showsWaitingHole(waiting: Bool, progress: CGFloat) -> Bool {
+        waiting && progress <= 0.5
+    }
+
+    /// Diameter of the Workday hole, in points. It stays well inside the
+    /// 17 pt lens and does not add a pixel to the mark's frame.
+    static func waitingHoleDiameter(size: CGFloat) -> CGFloat {
+        size * 2 / 24
     }
 
     static func stroke(size: CGFloat) -> StrokeStyle {
@@ -177,6 +193,18 @@ struct EyeMarkView: View {
                     .modifier(EyeLashFade(progress: progress, side: .above))
             }
             .animation(animationOverride ?? Motion.blink(opening: opening, reduceMotion: reduceMotion), value: state)
+            // Drawn in the mask, after the lid, so `.destinationOut` removes
+            // a little of the closed eye's fill. It is part of the same
+            // 17 pt mark: no frame, offset or reported width changes.
+            if Self.showsWaitingHole(waiting: waiting, progress: progress) {
+                Circle()
+                    .fill(.black)
+                    .frame(
+                        width: Self.waitingHoleDiameter(size: size),
+                        height: Self.waitingHoleDiameter(size: size)
+                    )
+                    .blendMode(.destinationOut)
+            }
         }
     }
 }

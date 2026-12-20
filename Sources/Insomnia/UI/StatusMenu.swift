@@ -4,18 +4,17 @@ import AppKit
 /// End session while a session runs, Settings and Quit. With the menu bar
 /// countdown turned off, the time left heads the status block.
 ///
-/// The status section of the menu bar popover, as data: one short row per
-/// fact, then one row per warning, with the actions that belong to a
-/// warning carried as buttons on its row. Settings and Quit are the
-/// popover's fixed footer and are not rows.
+/// The status section as data: one short row per fact, then one row per
+/// warning, with the actions that belong to a warning carried as buttons on
+/// its row. Settings and Quit are menu actions and are not rows.
 ///
 /// The item lists are pure so the ordering and the omission rules can be
 /// tested without a menu bar; the menu builder is the only part that
-/// touches AppKit, and `StatusPopoverView` only draws the popover's rows.
+/// touches AppKit.
 enum StatusMenu {
     /// Status text can contain an SSID, browser name or an error reason from
     /// a user-writable config/journal. Drop control and direction marks and
-    /// cap its length before it becomes a menu row or a popover line.
+    /// cap its length before it becomes a menu row.
     static let maxTitleLength = 512
     /// Width of the drawn label, independent of how long its string is.
     static let maxLabelWidth: CGFloat = 420
@@ -36,9 +35,8 @@ enum StatusMenu {
         enum Kind: Equatable {
             /// A fact about the machine or the session.
             case info
-            /// Something the user should know is wrong. The popover draws
-            /// it with an orange triangle, so the text carries no warning
-            /// sign; the menu adds one to the line.
+            /// Something the user should know is wrong. The menu adds a
+            /// warning sign to the line; the detail list carries none.
             case warning
             case separator
             /// End the running session. Offered whenever a session runs; with
@@ -95,9 +93,16 @@ enum StatusMenu {
     static let warningSymbol = "exclamationmark.triangle.fill"
 
     /// The time-left line, from the session's minute-granularity text
-    /// ("2h 14m").
+    /// ("2h 14m"). Used by VoiceOver, where the text is always time left.
     static func remainingLine(_ remaining: String) -> String {
         L10n.tr("Time left: %@", remaining)
+    }
+
+    /// The right-click menu's countdown line. Its text is the manager's
+    /// `countdownText`, so the configured countdown style is what the menu
+    /// shows: a time left or the clock time the session ends at.
+    static func countdownLine(_ text: String) -> String {
+        L10n.tr("Countdown: %@", text)
     }
 
     /// Disabled status lines, a separator, then session and app actions. Empty
@@ -114,9 +119,10 @@ enum StatusMenu {
     /// `outputsWaiting` are output devices still muted from a lid close
     /// because they were not connected to get their volume back; each gets
     /// a line and an item to stop waiting for it.
-    /// `remaining` is the time left, given while a session runs and the bar
-    /// does not show it: the countdown is turned off, or it shows the end
-    /// time. It heads the menu.
+    /// `remaining` is the manager's countdown text, given while a session
+    /// runs. Compact keeps the countdown in its dropdown, so the menu always
+    /// heads the status block with it. The argument name is kept for callers;
+    /// the row is named for what it holds, not for one countdown style.
     static func items(
         sessionActive: Bool,
         workdayModeEnabled: Bool = false,
@@ -136,8 +142,8 @@ enum StatusMenu {
         remaining: String? = nil
     ) -> [Item] {
         var out: [Item] = []
-        if sessionActive, let remaining = present(remaining) {
-            out.append(Item(title: remainingLine(remaining), kind: .info))
+        if sessionActive, let countdown = present(remaining) {
+            out.append(Item(title: countdownLine(countdown), kind: .info))
         }
         if let held = SleepHeldLine.line(sessionActive: sessionActive, sleepHeld: sleepHeld) {
             out.append(Item(title: held.text, kind: held.isWarning ? .warning : .info))
@@ -161,7 +167,7 @@ enum StatusMenu {
             out.append(Item(title: "\u{26A0} \(throttle)", kind: .warning))
             // The warning alone is a dead end; each throttled browser gets a
             // live item so the relaunch is still one click away, as it was
-            // from the popover this menu replaced.
+            // from the earlier detail panel.
             for browser in throttledBrowsers {
                 out.append(Item(title: L10n.tr("Relaunch %@ unthrottled", browser.name), kind: .relaunchBrowser(browser)))
             }
@@ -203,15 +209,14 @@ enum StatusMenu {
         return out
     }
 
-    /// The popover's status rows, then warnings. Empty lines are dropped.
+    /// The detail list's status rows, then warnings. Empty lines are dropped.
     /// `machine` and `actions` are the rows from `StatusLines`.
     /// `hotspotWarning` is the line about a hotspot password the failover
     /// could not use (`HotspotPasswordProblem.menuLine`).
-    /// `shownStartError` is the refusal the popover already shows under
-    /// the fields; the session error is left out when it is that same
-    /// text, so one failure is never said twice. (The lid simulation
-    /// marker is a footer badge, `StatusPopoverView.lidSimulationBadge`,
-    /// not a row.)
+    /// `shownStartError` is a refusal already shown in the Compact panel;
+    /// the session error is left out when it is that same text, so one
+    /// failure is never said twice. (The lid simulation marker is a menu
+    /// warning row, not a panel row.)
     /// `relaunchProblems` say why browser relaunches did not happen, one
     /// line per browser; they follow the browser lines, since the browsers
     /// they name may no longer be in them.
@@ -220,7 +225,7 @@ enum StatusMenu {
     /// a line and a button to stop waiting for it.
     /// Named apart from `items`, the menu's list, so a call can never
     /// reach the other one by its labels.
-    static func popoverItems(
+    static func detailItems(
         sessionActive: Bool,
         sleepHeld: Bool,
         machine: [Item] = [],
@@ -277,7 +282,7 @@ enum StatusMenu {
 
     /// Group the items into drawn rows: each action joins the row before
     /// it as a button. An action with no row before it (not produced by
-    /// `popoverItems`) is a row of its own.
+    /// `detailItems`) is a row of its own.
     static func rows(_ items: [Item]) -> [Row] {
         var out: [Row] = []
         for item in items {
@@ -403,7 +408,7 @@ struct RelaunchPrompt: Equatable {
     }
 }
 
-/// A short, human line for an error the popover shows, with the original
+/// A short, human line for an error the UI shows, with the original
 /// text kept for the tooltip, the accessibility hint and the expanded row.
 /// The errors themselves are not changed: the log, notifications and tests
 /// read them as they are. Pure so the mapping is testable.
@@ -416,7 +421,7 @@ enum ErrorSummary {
         let full: String?
     }
 
-    /// Longest fallback summary, about two lines of the popover's callout text.
+    /// Longest fallback summary, about two lines of callout text.
     static let maxLength = 90
     static var reinstall: String { " " + L10n.tr("Reinstall with scripts/install.sh.") }
 

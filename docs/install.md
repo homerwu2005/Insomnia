@@ -13,7 +13,7 @@ builds the app from the source beside it and ad-hoc signs it.
 ## Install from source
 
 ```bash
-git clone https://github.com/krishhgg/Insomnia.git
+git clone https://github.com/homerwu2005/Insomnia.git
 cd Insomnia
 ./scripts/install.sh
 open "$HOME/Applications/Insomnia.app"

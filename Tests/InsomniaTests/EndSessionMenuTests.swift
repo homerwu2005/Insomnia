@@ -24,6 +24,18 @@ final class EndSessionMenuTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testTheMenuCarriesTheManagerCountdownTextWhileASessionRuns() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        let control = controller(h, manager)
+        await manager.start(duration: 3600)
+        let titles = menu(control).items.compactMap { $0.view as? StatusMenuLabel }.map(\.label.stringValue)
+        XCTAssertTrue(titles.contains(StatusMenu.countdownLine(manager.countdownText)), "\(titles)")
+        await manager.end(reason: .user)
+    }
+
     @discardableResult
     private func selectEnd(_ menu: NSMenu) throws -> NSMenuItem {
         let entry = try XCTUnwrap(menu.items.first { $0.title == StatusMenu.endSessionTitle })
@@ -124,9 +136,8 @@ final class EndSessionMenuTests: XCTestCase {
         XCTAssertTrue(ready)
         let gate = AsyncGate()
         h.backstop.armGate = gate
-        control.expand(mode: .extend)
-        XCTAssertTrue(control.model.input.append(digit: 1, to: .hours))
-        control.commit()
+        XCTAssertTrue(control.compactModel.entry.input.append(digit: 1, to: .hours))
+        control.compactSubmit()
         await gate.waitUntilStarted()
         let restoreGate = AsyncGate()
         h.guardFake.restoreGate = restoreGate

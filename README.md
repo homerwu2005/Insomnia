@@ -47,7 +47,7 @@ no release archives or nightly builds, and `scripts/install.sh` builds the app
 from the source beside it.
 
 ```bash
-git clone https://github.com/krishhgg/Insomnia.git
+git clone https://github.com/homerwu2005/Insomnia.git
 cd Insomnia
 ./scripts/install.sh
 open "$HOME/Applications/Insomnia.app"
@@ -91,52 +91,44 @@ file and explains how upgrades replace them.
 
 ## Using it
 
-1. **Start.** Click the eye in the menu bar, enter days, hours and minutes,
-   and press Enter. With nothing entered, Enter starts the default session
-   length. If Default field is Workday, starting that default turns on
-   Workday mode: it runs Monday to Friday from 07:00 to the configured end
-   hour (19:00 by default). It stays on until you stop it or quit; each
-   workday starts at 07:00 and ends at the configured hour.
-2. **Add time.** Click the eye or the countdown during a session.
-3. **End early.** Press and hold the end control next to the countdown, or
-   right-click the menu bar item and choose **End session**. Ending also
-   closes Workday mode.
-   To show only the eye, turn off "Show the countdown in the menu bar" in
-   Settings. The eye opens while a session runs and closes when it ends,
-   and the right-click menu also shows the time left.
-4. **Settings and status.** Right-click the eye. Quit asks Insomnia to undo
-   the session first, and it refuses while a change is still waiting to be
-   undone. Saved audio for an output that isn't connected doesn't hold it up.
-   Insomnia restores that output if it reconnects while the app runs, or at
-   the next launch.
-5. **Menu bar style.** The Menu bar picker in Settings > General has four
-   styles. Pills, the default, works as described above. Compact keeps only
-   the eye in the bar, and a click opens the same pills, countdown and end
-   ring in a small panel. Minimal is the eye with a ring for the time left:
-   a click adds the default session length, and a 0.6 s hold ends the
-   session. Popover shows the eye and, during a session, the time left to
-   the minute (or the end time). Any click on it, left or right, opens a
-   popover with time buttons, Custom fields for days, hours and minutes,
-   the status, Settings and Quit. While a session runs it also has the
-   ring you hold to end it. A right-click opens the menu in every style,
-   including Popover.
-6. **Double click.** "Start or end a session with a double click" is on by
-   default in Settings > General, under the Menu bar picker. A plain double
-   click on the eye starts the default session length when idle and ends a
-   running session. A plain single click does nothing; right-click opens
-   the menu. The menu also has **Start session** while idle. Option-click
-   opens the usual controls to pick another length;
-   hold in
-   Minimal still ends. If the start is refused, the pills, the panel or the
-   popover opens with the reason.
-7. **Sounds.** "Play a sound when you start or end a session" in Settings >
+1. **Start.** Click the eye in the menu bar to open the duration panel,
+   enter days, hours and minutes, and press Enter. With nothing entered,
+   Enter starts the default length from the **Time** picker in Settings.
+   If **Run Mode** is Workday, starting that default turns on Workday mode:
+   it runs Monday to Friday from 07:00 to the configured end hour (19:00 by
+   default). It stays on until you stop it or quit; each workday starts at
+   07:00 and ends at the configured hour.
+2. **Add time.** Click the countdown during a session to open the fields, or
+   double-click the eye.
+3. **End early.** Press and hold the end control in the panel, or right-click
+   the menu bar item and choose **End session**. Ending also closes Workday
+   mode. The eye opens while a session runs and closes when it ends, and the
+   right-click menu also shows the time left.
+4. **Settings and status.** Right-click the eye. Settings > General has
+   **Time** (the default session length), **Run Mode** (Hours or Workday),
+   **Countdown** (time left or end time), the double-click switch, and
+   **Open github page**, which opens the project page at
+   `https://github.com/homerwu2005/Insomnia` in your browser. Insomnia makes
+   no network requests; the URL is fixed in the app and only a click opens
+   it. Quit asks Insomnia to undo the session first, and it refuses while a
+   change is still waiting to be undone. Saved audio for an output that
+   isn't connected doesn't hold it up. Insomnia restores that output if it
+   reconnects while the app runs, or at the next launch.
+5. **Double click.** "Start or end a session with a double click" is on by
+   default in Settings > General. A plain double click on the eye starts the
+   default session length when idle and ends a running session. A plain
+   single click opens the duration panel; right-click opens the menu. The
+   menu also has **Start session** while idle. Option-click opens the panel
+   to pick another length. If the start is refused, the panel opens with the
+   reason.
+6. **Sounds.** "Play a sound when you start or end a session" in Settings >
    General plays a short tone when you start or end a session from the
    menu bar. It is off by default, and while it is off Insomnia makes no
    sound and loads none. A session that ends without you asking (the
    timer, the recovery agent, Quit, a battery or heat rule, recovery after
    a crash) makes no sound. Nothing plays while the displays sleep or the
    lid is closed, and `--session` commands make no sound.
-8. **From a script or an agent.** The app's binary drives the running app:
+7. **From a script or an agent.** The app's binary drives the running app:
 
    ```bash
    INSOMNIA=~/Applications/Insomnia.app/Contents/MacOS/Insomnia
@@ -270,8 +262,8 @@ It doesn't press Enter unless you turn that on. Mark a pane you don't type in.
 These browsers slow down windows that macOS reports as hidden, which includes
 every window while the lid is closed. If a running browser lacks
 `--disable-backgrounding-occluded-windows` or
-`--disable-renderer-backgrounding`, the right-click menu (the popover in
-Popover style) offers "Relaunch [browser] unthrottled". It asks first,
+`--disable-renderer-backgrounding`, the right-click menu offers "Relaunch
+[browser] unthrottled". It asks first,
 because relaunching quits the browser, and tabs come back only if the
 browser reopens them on startup. Some web apps may still stop with the lid
 closed.
@@ -320,11 +312,11 @@ and [Design notes](docs/spec.md).
 
 ## Star history
 
-<a href="https://www.star-history.com/?repos=krishhgg%2FInsomnia&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=homerwu2005%2FInsomnia&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=krishhgg/insomnia&amp;type=date&amp;theme=dark&amp;legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=krishhgg/insomnia&amp;type=date&amp;legend=top-left" />
-    <img alt="Star history for krishhgg/Insomnia" src="https://api.star-history.com/svg?repos=krishhgg/insomnia&amp;type=date&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=homerwu2005/insomnia&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=homerwu2005/insomnia&amp;type=date&amp;legend=top-left" />
+    <img alt="Star history for homerwu2005/Insomnia" src="https://api.star-history.com/svg?repos=homerwu2005/insomnia&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>
 
