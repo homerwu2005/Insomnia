@@ -157,6 +157,13 @@ final class LocalInstallTests: XCTestCase {
         }
     }
 
+    /// AppKit-backed Pickers cache labels on first use. The Settings form must
+    /// change identity when the language changes so every option is rebuilt.
+    func testSettingsFormRebuildsWhenLanguageChanges() throws {
+        let settings = try text("Sources/Insomnia/UI/SettingsView.swift")
+        XCTAssertTrue(settings.contains(".id(manager.config.language)"), "SettingsView does not rebuild its Pickers on language change")
+    }
+
     /// The test runner uses domain names only. Duration-based aliases hide
     /// what a tier verifies and make the interface look larger than it is.
     func testRunTestsHasNoLegacyAliases() throws {

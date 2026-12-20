@@ -76,6 +76,10 @@ struct SettingsView: View {
             networkSection
             appSection
         }
+        // AppKit-backed Pickers cache their menu item labels on first use.
+        // Rebuild the form when the language changes so every option is
+        // translated immediately, without requiring a relaunch.
+        .id(manager.config.language)
         .formStyle(.grouped)
         // One width, so a long notice wraps instead of widening the window.
         // No height: on a screen shorter than the form, SettingsWindow's
