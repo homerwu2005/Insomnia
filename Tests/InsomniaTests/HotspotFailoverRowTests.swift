@@ -68,27 +68,25 @@ final class HotspotFailoverRowTests: XCTestCase {
         XCTAssertEqual(rows.map(\.symbol), ["laptopcomputer", "battery.75percent", HotspotFailoverRow.symbol, "wifi"])
     }
 
-    /// The popover shows the row only with a check to read, and leaves it
-    /// out while a warning about the hotspot password already says what
-    /// is wrong.
-    func testThePopoverRowFollowsTheCheckAndGivesWayToTheWarning() async {
+    /// The right-click menu shows the hotspot password warning only while
+    /// the report is about the configured SSID.
+    func testTheMenuShowsTheHotspotWarningOnlyForTheConfiguredSSID() {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = h.makeManager()
         manager.config.hotspotSSID = "Phone"
         let status = RecordingStatusSource()
-        let check = HotspotPasswordCheck()
-        await check.refresh(ssid: "Phone", peek: { nil })
-        func failoverRows(_ check: HotspotPasswordCheck?) -> [String] {
-            StatusItemController.statusItems(manager: manager, status: status, hotspotPassword: check)
-                .filter { $0.symbol == HotspotFailoverRow.symbol }
+        func warnings() -> [String] {
+            StatusItemController.menuItems(manager: manager, status: status)
+                .filter { $0.kind == .warning && $0.title.contains("Hotspot password") }
                 .map(\.title)
         }
 
-        XCTAssertEqual(failoverRows(nil), [])
-        XCTAssertEqual(failoverRows(check), ["Hotspot failover needs the password"])
+        XCTAssertEqual(warnings(), [])
         status.hotspotPasswordReport = HotspotPasswordReport(ssid: "Phone", problem: .missing)
-        XCTAssertEqual(failoverRows(check), [])
+        XCTAssertEqual(warnings(), ["\u{26A0} \(HotspotPasswordProblem.missing.menuLine)"])
+        manager.config.hotspotSSID = "Other Phone"
+        XCTAssertEqual(warnings(), [])
     }
 
     func testHotspotStatusSaysOffUntilANameIsSet() {

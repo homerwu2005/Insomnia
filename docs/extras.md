@@ -126,8 +126,8 @@ points to, and it logs that once. You set up the link, so trimming the file
 it points to is up to you.
 
 Insomnia makes no network requests. It never checks for updates on its own
-or in response to a click. The "Open github page" button in Settings >
-General opens the fixed project page at
+or in response to a click. Clicking the version in Settings > General opens
+the fixed project page at
 `https://github.com/homerwu2005/Insomnia` in your browser, and nowhere else:
 the URL is built into the app, never read from a network answer. Nothing is
 downloaded or installed; an upgrade is the installer run again

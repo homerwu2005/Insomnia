@@ -30,13 +30,9 @@ struct AppBuild: Equatable, Sendable {
         return text
     }
 
-    /// For Settings and the launch log: "0.1.0 (1)", or what is missing.
+    /// For Settings and the launch log: "0.2.0", or what is missing.
     var label: String {
-        switch (version, build) {
-        case let (version?, build?): "\(version) (\(build))"
-        case let (version?, nil): version
-        case (nil, _): L10n.tr("no version: this build has no Info.plist")
-        }
+        version ?? L10n.tr("no version: this build has no Info.plist")
     }
 }
 
@@ -50,8 +46,8 @@ struct SettingsView: View {
     /// Launch at login as macOS reports it, not as config.json remembers it.
     let loginItem: LoginItem
 
-    /// The project page the Settings button opens. Fixed, never a URL from
-    /// a network answer: the app makes no requests of its own.
+    /// The project page the Settings version link opens. Fixed, never a URL
+    /// from a network answer: the app makes no requests of its own.
     static let gitHubPage = URL(string: "https://github.com/homerwu2005/Insomnia")!
 
     @State private var editingApps = false
@@ -272,12 +268,13 @@ struct SettingsView: View {
             Toggle(L10n.tr("Open at login").l10n, isOn: launchAtLogin)
             loginItemNote
             LabeledContent(L10n.tr("Version")) {
-                Text(AppBuild.current.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                Link(destination: Self.gitHubPage) {
+                    Text(AppBuild.current.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
             }
-            Button(L10n.tr("Open github page")) { NSWorkspace.shared.open(Self.gitHubPage) }
             if LidSimulationBuild.isCompiledIn {
                 Text(LidSimulationBuild.marker)
                     .font(.caption)
@@ -293,10 +290,10 @@ struct SettingsView: View {
         }
     }
 
-    /// One line under the double-click switch. A plain single click opens
-    /// the menu; Option-click opens the duration panel.
+    /// One line under the double-click switch. With the switch off the
+    /// status item only opens its right-click menu.
     static var doubleClickDescription: String {
-        L10n.tr("On: double-click starts the default length or ends the session; a plain single click does nothing. Right-click opens the menu and Option-click opens the panel. Off: a click opens the panel.")
+        L10n.tr("On: double-click starts the configured mode or ends it. A plain single click does nothing. Right-click opens the menu. Off: only right-click opens the menu.")
     }
 
     private enum RunMode: Hashable {
@@ -312,7 +309,6 @@ struct SettingsView: View {
                     switch choice {
                     case .hours:
                         config.defaultEndsWorkday = false
-                        config.defaultFocusField = .hours
                     case .workday:
                         config.defaultEndsWorkday = true
                     }

@@ -2,10 +2,10 @@ import AppKit
 import XCTest
 @testable import Insomnia
 
-/// The start and end sounds from Compact's own start and end path. Each
-/// test records the cues the controller asks the app to play; none plays
-/// audio. The switch is off by default, so it is turned on where a cue is
-/// expected.
+/// The start and end sounds from the menu's Start/End and the eye's double
+/// click. Each test records the cues the controller asks the app to play;
+/// none plays audio. The switch is off by default, so it is turned on where
+/// a cue is expected.
 @MainActor
 final class UIFeedbackTests: XCTestCase {
     @MainActor
@@ -37,7 +37,7 @@ final class UIFeedbackTests: XCTestCase {
         while !complete(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
-    func testACompactStartAndEndPlayAfterTheyComplete() async {
+    func testAMenuStartAndEndPlayAfterTheyComplete() async {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = h.makeManager()
@@ -47,7 +47,7 @@ final class UIFeedbackTests: XCTestCase {
         let gate = AsyncGate()
         h.backstop.armGate = gate
 
-        controller.compactSubmit()
+        controller.performMenuAction(.startSession)
         await gate.waitUntilStarted()
         XCTAssertTrue(recorder.cues.isEmpty, "the start sound waits for activation")
         await gate.open()
@@ -57,10 +57,28 @@ final class UIFeedbackTests: XCTestCase {
 
         let restoreGate = AsyncGate()
         h.guardFake.restoreGate = restoreGate
-        controller.compactEnd()
+        controller.performMenuAction(.endSession)
         await restoreGate.waitUntilStarted()
         XCTAssertEqual(recorder.cues, [.activated], "the end sound waits for restoration")
         await restoreGate.open()
+        await settle { recorder.cues.count == 2 }
+        XCTAssertFalse(manager.isActive)
+        XCTAssertEqual(recorder.cues, [.activated, .deactivated])
+    }
+
+    func testADoubleClickStartAndEndPlayToo() async {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        manager.config.sessionSounds = true
+        let recorder = CueRecorder()
+        let controller = recorder.controller(manager)
+
+        controller.iconDoubleTapped()
+        await settle { recorder.cues == [.activated] }
+        XCTAssertTrue(manager.isActive)
+
+        controller.iconDoubleTapped()
         await settle { recorder.cues.count == 2 }
         XCTAssertFalse(manager.isActive)
         XCTAssertEqual(recorder.cues, [.activated, .deactivated])
@@ -73,10 +91,10 @@ final class UIFeedbackTests: XCTestCase {
         manager.config.sessionSounds = true
         let recorder = CueRecorder()
         let controller = recorder.controller(manager)
-        controller.compactSubmit()
+        controller.performMenuAction(.startSession)
         await settle { manager.isActive && recorder.cues == [.activated] }
         h.guardFake.throwOn = ["disablesleep 0"]
-        controller.compactEnd()
+        controller.performMenuAction(.endSession)
         await settle { manager.lastError != nil }
         XCTAssertTrue(h.guardFake.sleepDisabled)
         XCTAssertEqual(recorder.cues, [.activated])
@@ -92,8 +110,8 @@ final class UIFeedbackTests: XCTestCase {
         manager.config.sessionSounds = true
         let recorder = CueRecorder()
         let controller = recorder.controller(manager)
-        controller.compactSubmit()
-        await settle { controller.model.phase != .starting }
+        controller.performMenuAction(.startSession)
+        await controller.sessionRequest?.value
         XCTAssertFalse(manager.isActive)
         XCTAssertNotNil(manager.lastError)
         XCTAssertTrue(recorder.cues.isEmpty)
@@ -106,9 +124,9 @@ final class UIFeedbackTests: XCTestCase {
         XCTAssertFalse(manager.config.sessionSounds)
         let recorder = CueRecorder()
         let controller = recorder.controller(manager)
-        controller.compactSubmit()
-        await settle { manager.isActive && !controller.compactModel.isBusy }
-        controller.compactEnd()
+        controller.performMenuAction(.startSession)
+        await controller.sessionRequest?.value
+        controller.performMenuAction(.endSession)
         await controller.sessionRequest?.value
         XCTAssertFalse(manager.isActive)
         XCTAssertEqual(recorder.cues, [])
@@ -123,7 +141,7 @@ final class UIFeedbackTests: XCTestCase {
             manager.config.sessionSounds = true
             let recorder = CueRecorder()
             let controller = recorder.controller(manager)
-            controller.compactSubmit()
+            controller.performMenuAction(.startSession)
             await settle { recorder.cues == [.activated] }
             XCTAssertTrue(manager.isActive, "\(reason)")
             await manager.end(reason: reason)
@@ -147,9 +165,9 @@ final class UIFeedbackTests: XCTestCase {
             }
             let recorder = CueRecorder()
             let controller = recorder.controller(manager, status: status)
-            controller.compactSubmit()
-            await settle { manager.isActive && !controller.compactModel.isBusy }
-            controller.compactEnd()
+            controller.performMenuAction(.startSession)
+            await controller.sessionRequest?.value
+            controller.performMenuAction(.endSession)
             await controller.sessionRequest?.value
             XCTAssertFalse(manager.isActive)
             XCTAssertEqual(recorder.cues, [], lid ? "lid closed" : "displays asleep")

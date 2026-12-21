@@ -1,14 +1,10 @@
 import SwiftUI
 
-/// Everything drawn inside the status item: the Compact eye alone.
-///
-/// The time entry, countdown and end ring live in the Compact dropdown, so
-/// this view's layout never changes width. It reports its width once on
-/// install; the controller writes the status item's length from that report.
-/// The eye still handles taps, VoiceOver's press and the Workday waiting
-/// mark, without taking any extra space.
+/// Everything drawn inside the status item: the eye alone. Its width never
+/// changes, including in the Workday waiting state, so the controller writes
+/// the item's length once on install. The only interactions are the
+/// right-click menu and the double click handled by the controller.
 struct StatusRootView: View {
-    let model: MenuBarModel
     let manager: SessionManager
     let onTapIcon: () -> Void
     let onWidthChange: (CGFloat) -> Void
@@ -20,17 +16,12 @@ struct StatusRootView: View {
 
     private var reduceMotion: Bool { reduceMotionEnv || Motion.reduceMotion }
     private var isRunning: Bool { manager.isActive }
-    /// The eye opens the moment a start is asked for, not when the manager
-    /// confirms it; a refused start closes it again.
-    private var eyeOpen: Bool { isRunning || model.phase == .starting }
+    /// The eye opens with a live session and closes when there is none.
+    private var eyeOpen: Bool { isRunning }
     /// Workday is armed but no session is live yet. The eye stays closed;
     /// `EyeMarkView` draws a small hole inside it.
     private var workdayWaiting: Bool {
-        Self.workdayWaiting(
-            workdayModeEnabled: manager.workdayModeEnabled,
-            isActive: isRunning,
-            phase: model.phase
-        )
+        Self.workdayWaiting(workdayModeEnabled: manager.workdayModeEnabled, isActive: isRunning)
     }
 
     /// The eye's size in the bar, in points.
@@ -45,29 +36,13 @@ struct StatusRootView: View {
     /// Pure form of the Workday waiting condition, so it can be pinned
     /// without a manager. Waiting is only the armed-but-idle state: a live
     /// session keeps the normal open eye.
-    static func workdayWaiting(
-        workdayModeEnabled: Bool,
-        isActive: Bool,
-        phase: MenuBarModel.Phase
-    ) -> Bool {
-        workdayModeEnabled && !isActive && phase == .idle
+    static func workdayWaiting(workdayModeEnabled: Bool, isActive: Bool) -> Bool {
+        workdayModeEnabled && !isActive
     }
 
-    /// The eye opens the moment a start is asked for, not when the manager
-    /// confirms it: the blink is the first thing that answers the click.
-    /// Static so it can be pinned without a view.
-    static func eyeOpen(isRunning: Bool, phase: MenuBarModel.Phase) -> Bool {
-        isRunning || phase == .starting
-    }
-
-    /// What the countdown reads while a start is pending and a confirmed
-    /// session's live text. Compact shows it in the dropdown, but the same
-    /// precedence is shared with that panel and pinned by tests.
-    static func countdownText(pending: String?, live: String, phase: MenuBarModel.Phase) -> String {
-        if let pending { return pending }
-        if !live.isEmpty { return live }
-        return phase == .starting ? MenuBarModel.startingText : ""
-    }
+    /// The eye's open state comes only from a live session. Static so it can
+    /// be pinned without a view.
+    static func eyeOpen(isRunning: Bool) -> Bool { isRunning }
 
     var body: some View {
         icon
@@ -83,9 +58,9 @@ struct StatusRootView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A closed eye while idle and an open one while sleep is held. With no
-    /// countdown beside it, the eye carries the time left for VoiceOver from
-    /// the minute-granularity text, so the bar is not redrawn every second.
+    /// A closed eye while idle and an open one while sleep is held. The eye
+    /// carries a stable state for VoiceOver; the countdown is only in the
+    /// right-click menu, so nothing ticks in the menu bar.
     private var icon: some View {
         EyeMarkView(
             isRunning: eyeOpen,
@@ -94,11 +69,6 @@ struct StatusRootView: View {
             waiting: workdayWaiting
         )
         .contentShape(Rectangle())
-        .phaseAnimator([CGFloat(1), reduceMotion ? 1 : 0.86, 1], trigger: model.iconBounce) { content, scale in
-            content.scaleEffect(scale)
-        } animation: { _ in
-            Motion.snappy(reduceMotion: reduceMotion)
-        }
         .onTapGesture(perform: onTapIcon)
         .accessibilityAction { (onActivateIcon ?? onTapIcon)() }
         .accessibilityLabel("Insomnia")
@@ -107,34 +77,19 @@ struct StatusRootView: View {
         .help("Open Insomnia")
     }
 
-    /// Compact has no countdown in the bar; the dropdown owns it. VoiceOver
-    /// still gets a stable state, using the end time when that is the chosen
-    /// style so nothing ticks in the menu bar.
     private var eyeAccessibilityValue: String {
-        let time = Self.eyeAccessibilityValue(
-            showsCountdown: false,
+        Self.eyeAccessibilityValue(
             running: isRunning,
             style: manager.config.countdownStyle,
-            remaining: manager.remainingText,
             endTime: manager.countdownText
         )
-        if !time.isEmpty { return time }
-        return isRunning ? "Keeping awake" : (model.phase == .starting ? "Starting" : "Inactive")
     }
 
-    /// What VoiceOver reads on the eye when the bar shows no countdown.
-    /// With the end time nothing ticks, so a time left would go stale; the
-    /// end time stays right without a redraw. Static so it can be pinned
-    /// without a view.
-    static func eyeAccessibilityValue(
-        showsCountdown: Bool,
-        running: Bool,
-        style: CountdownStyle,
-        remaining: String,
-        endTime: String
-    ) -> String {
-        guard !showsCountdown, running, !remaining.isEmpty else { return "" }
+    /// A stable VoiceOver value: an end time does not tick, and a time left
+    /// would go stale without a redraw, so the time left is left to the menu.
+    static func eyeAccessibilityValue(running: Bool, style: CountdownStyle, endTime: String) -> String {
+        guard running else { return "Inactive" }
         if style == .endTime, !endTime.isEmpty { return "Ends at \(endTime)" }
-        return StatusMenu.remainingLine(remaining)
+        return "Keeping awake"
     }
 }

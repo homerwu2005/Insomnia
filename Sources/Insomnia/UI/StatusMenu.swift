@@ -79,13 +79,6 @@ enum StatusMenu {
         }
     }
 
-    /// A drawn row: a fact or a warning, and the action buttons that
-    /// follow it in the item list.
-    struct Row: Equatable {
-        let item: Item
-        let actions: [Item]
-    }
-
     static var endSessionTitle: String { L10n.tr("End session") }
     static var startSessionTitle: String { L10n.tr("Start session") }
     static var settingsTitle: String { L10n.tr("Settings…") }
@@ -225,76 +218,6 @@ enum StatusMenu {
     /// a line and a button to stop waiting for it.
     /// Named apart from `items`, the menu's list, so a call can never
     /// reach the other one by its labels.
-    static func detailItems(
-        sessionActive: Bool,
-        sleepHeld: Bool,
-        machine: [Item] = [],
-        actions: [Item] = [],
-        throttledBrowsers: [ThrottledBrowser],
-        relaunchProblems: [String] = [],
-        hotspotWarning: String? = nil,
-        error: String?,
-        shownStartError: String? = nil,
-        commandRunning: String? = nil,
-        foreignSleep: String? = nil,
-        outputsWaiting: [SavedAudioOutput] = []
-    ) -> [Item] {
-        var out: [Item] = []
-        if let held = SleepHeldLine.warning(sessionActive: sessionActive, sleepHeld: sleepHeld) {
-            out.append(Item(title: held, kind: .warning))
-        }
-        out += machine.filter { present($0.title) != nil }
-        out += actions.filter { present($0.title) != nil }
-        if let throttle = present(StatusLines.throttleWarning(throttledBrowsers.map(\.name))) {
-            out.append(Item(title: throttle, kind: .warning))
-            // The warning alone is a dead end; each throttled browser gets a
-            // button so the relaunch is one click away.
-            for browser in throttledBrowsers {
-                out.append(Item(title: L10n.tr("Relaunch %@ unthrottled", browser.name), kind: .relaunchBrowser(browser)))
-            }
-        }
-        for problem in relaunchProblems.compactMap(present) {
-            out.append(Item(title: problem, kind: .warning))
-        }
-        if let hotspot = present(hotspotWarning) {
-            out.append(Item(title: hotspot, kind: .warning))
-        }
-        // The sudo pmset left running comes before the session error: it
-        // holds every change and quit until it exits, and the line goes
-        // away then.
-        if let command = present(commandRunning) {
-            out.append(Item(title: command, kind: .warning))
-        }
-        if let error = present(error), error != shownStartError {
-            out.append(Item(title: error, kind: .warning))
-        }
-        // Its own line, after the error: a restore that failed and a bit
-        // someone else set can both be true of the same reconcile.
-        if let foreignSleep = present(foreignSleep) {
-            out.append(Item(title: foreignSleep, kind: .warning))
-        }
-        for waiting in outputsWaiting {
-            out.append(Item(title: SessionManager.stillMutedLine(waiting), kind: .warning))
-            out.append(Item(title: L10n.tr("Stop waiting for %@", waiting.label), kind: .stopWaitingForOutput(waiting)))
-        }
-        return out
-    }
-
-    /// Group the items into drawn rows: each action joins the row before
-    /// it as a button. An action with no row before it (not produced by
-    /// `detailItems`) is a row of its own.
-    static func rows(_ items: [Item]) -> [Row] {
-        var out: [Row] = []
-        for item in items {
-            if item.kind.isAction, let last = out.last {
-                out[out.count - 1] = Row(item: last.item, actions: last.actions + [item])
-            } else {
-                out.append(Row(item: item, actions: []))
-            }
-        }
-        return out
-    }
-
     private static func present(_ text: String?) -> String? {
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return text

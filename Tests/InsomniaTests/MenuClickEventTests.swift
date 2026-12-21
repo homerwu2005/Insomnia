@@ -2,11 +2,11 @@ import AppKit
 import XCTest
 @testable import Insomnia
 
-/// Compact click delivery: right clicks and Control-clicks open the
-/// contextual menu only, Option-click opens the dropdown, and a plain click
-/// starts the default length when that setting is on. The host keeps a
-/// click's keys until the eye's tap, including a macOS 27 click whose flags
-/// were lost by the time it was handled.
+/// The status item has only two interactions: a right-click (or
+/// Control-click) opens the contextual menu, and a plain double click starts
+/// or ends the default session. A single click and an Option-click do
+/// nothing. The host keeps a click's keys until the eye's tap, including a
+/// macOS 27 click whose flags were lost by the time it was handled.
 @MainActor
 final class MenuClickEventTests: XCTestCase {
     private final class Counts {
@@ -27,22 +27,21 @@ final class MenuClickEventTests: XCTestCase {
 
         func tearDown() {
             window.orderOut(nil)
-            controller.closeCompactDropdown(returnFocus: false)
             h.home.destroy()
         }
     }
 
-    private func makeRig(osMajorVersion: Int = 26, oneClick: Bool = true) async -> Rig {
+    private func makeRig(osMajorVersion: Int = 26) async -> Rig {
         _ = NSApplication.shared
         let h = Harness()
         let manager = h.makeManager()
-        manager.config.oneClickStart = oneClick
-        manager.config.doubleClickToggles = false
+        manager.config.doubleClickToggles = true
         let counts = Counts()
         var presentation = TestUIPresentation.value
         presentation.popUpMenu = { _, _, _ in counts.menus += 1 }
         let controller = StatusItemController(
             manager: manager, status: PlaceholderStatus(), showSettings: {},
+            clock: { h.clock.now },
             heldModifiers: { counts.held },
             makeStatusItem: TestStatusItem.make,
             configureStatusItem: TestStatusItem.configure,
@@ -79,15 +78,6 @@ final class MenuClickEventTests: XCTestCase {
         NSApp.sendEvent(event)
     }
 
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
-
     func testRightAndControlClicksOnlyOpenTheMenu() async {
         for os in [26, 27] {
             let rig = await makeRig(osMajorVersion: os)
@@ -96,47 +86,73 @@ final class MenuClickEventTests: XCTestCase {
             post(.leftMouseDown, modifiers: .control, at: rig.middle, rig)
             post(.leftMouseUp, modifiers: .control, at: rig.middle, rig)
             XCTAssertEqual(rig.counts.menus, 2, "macOS \(os)")
-            XCTAssertFalse(rig.controller.compactModel.isPresented, "macOS \(os)")
             XCTAssertNil(rig.controller.sessionRequest, "macOS \(os)")
+            XCTAssertFalse(rig.manager.isActive, "macOS \(os)")
             rig.tearDown()
         }
     }
 
-    func testOptionClickOpensTheDropdownAndStartsNothing() async {
+    /// Two taps are one double click: the first starts the configured
+    /// default, the next ends it. Both go through the same paths as the
+    /// menu's Start and End.
+    func testDoubleClickStartsAndStopsTheDefaultLength() async {
+        let rig = await makeRig()
+        rig.controller.eyeTapped()
+        rig.controller.eyeTapped()
+        XCTAssertNotNil(rig.controller.sessionRequest)
+        await rig.controller.sessionRequest?.value
+        XCTAssertTrue(rig.manager.isActive)
+        XCTAssertEqual(rig.counts.menus, 0)
+
+        rig.controller.eyeTapped()
+        rig.controller.eyeTapped()
+        await rig.controller.sessionRequest?.value
+        XCTAssertFalse(rig.manager.isActive)
+        rig.tearDown()
+    }
+
+    func testOptionClickDoesNothing() async {
         for os in [26, 27] {
             let rig = await makeRig(osMajorVersion: os)
             post(.leftMouseDown, modifiers: .option, at: rig.middle, rig)
             post(.leftMouseUp, modifiers: .option, at: rig.middle, rig)
-            XCTAssertTrue(rig.controller.compactModel.isPresented, "macOS \(os)")
             XCTAssertNil(rig.controller.sessionRequest, "macOS \(os)")
+            XCTAssertFalse(rig.manager.isActive, "macOS \(os)")
             XCTAssertEqual(rig.counts.menus, 0, "macOS \(os)")
             rig.tearDown()
         }
     }
 
-    func testPlainClickStartsTheDefaultLengthWithOneClickStartOn() async {
-        let rig = await makeRig()
-        post(.leftMouseDown, at: rig.middle, rig)
-        post(.leftMouseUp, at: rig.middle, rig)
-        let started = await eventually { rig.manager.isActive }
-        XCTAssertTrue(started)
-        XCTAssertFalse(rig.controller.compactModel.isPresented)
-        await rig.manager.end(reason: .user)
-        rig.tearDown()
-    }
-
-    /// On macOS 27 the status item's event can arrive with no flags after a
+    /// On macOS 27 a status item's event can arrive with no flags after a
     /// stall, by which time Option is up. The host counts that as an
-    /// Option-click: the controls open, and the default length is not asked
-    /// for.
-    func testAClickHandledLateOnMacOS27OpensTheDropdown() async {
+    /// Option-click: nothing is started.
+    func testAClickHandledLateOnMacOS27DoesNothing() async {
         let rig = await makeRig(osMajorVersion: 27)
         post(.leftMouseDown, age: 0.2, at: rig.middle, rig)
         post(.leftMouseUp, age: 0.2, at: rig.middle, rig)
-        let opened = await eventually { rig.controller.compactModel.isPresented }
-        XCTAssertTrue(opened)
         XCTAssertNil(rig.controller.sessionRequest)
+        XCTAssertFalse(rig.manager.isActive)
+        XCTAssertEqual(rig.counts.menus, 0)
         rig.tearDown()
     }
 
+    func testAPlainSingleClickDoesNothing() async {
+        let rig = await makeRig()
+        post(.leftMouseDown, at: rig.middle, rig)
+        post(.leftMouseUp, at: rig.middle, rig)
+        XCTAssertNil(rig.controller.sessionRequest)
+        XCTAssertFalse(rig.manager.isActive)
+        XCTAssertEqual(rig.counts.menus, 0)
+        rig.tearDown()
+    }
+
+    func testDoubleClickTogglesOffIgnoresTheEye() async {
+        let rig = await makeRig()
+        rig.manager.config.doubleClickToggles = false
+        rig.controller.eyeTapped()
+        rig.controller.eyeTapped()
+        XCTAssertNil(rig.controller.sessionRequest)
+        XCTAssertFalse(rig.manager.isActive)
+        rig.tearDown()
+    }
 }

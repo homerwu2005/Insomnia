@@ -3,24 +3,16 @@ import SwiftUI
 import XCTest
 @testable import Insomnia
 
-/// Compact status bar and right-click menu tests. The bar is the eye alone;
-/// the menu carries the countdown, status rows and actions.
+/// The menu bar is the eye alone; the right-click menu carries the
+/// countdown, status rows and actions. These tests pin the menu's order and
+/// the eye's states without a live status bar.
 final class UIStatusTests: XCTestCase {
-    /// A quiet focus recorder for tests that build a dropdown controller.
-    @MainActor
-    static var quietFocus: CompactDropdownController.AppFocus {
-        CompactDropdownController.AppFocus(
-            frontmost: { nil }, isActive: { true }, hasKeyWindow: { false }, activate: {}, yield: { _ in }
-        )
-    }
-
     @MainActor
     func testStatusHostUsesIntrinsicSizingAndTheEyeWidth() {
         let h = Harness()
         defer { h.home.destroy() }
         let root = StatusRootView(
-            model: MenuBarModel(), manager: h.makeManager(),
-            onTapIcon: {}, onWidthChange: { _ in }
+            manager: h.makeManager(), onTapIcon: {}, onWidthChange: { _ in }
         )
         let host = StatusItemController.makeHostingView(root)
         XCTAssertTrue(host.sizingOptions.contains(.intrinsicContentSize))
@@ -29,43 +21,35 @@ final class UIStatusTests: XCTestCase {
     }
 
     @MainActor
-    func testTheBarWidthNeverChangesWithTheSessionOrPendingText() async {
+    func testTheBarWidthNeverChangesWithTheSession() async {
         let h = Harness()
         defer { h.home.destroy() }
         let manager = h.makeManager()
-        let model = MenuBarModel()
         func width() -> CGFloat {
             StatusItemController.makeHostingView(
-                StatusRootView(model: model, manager: manager, onTapIcon: {}, onWidthChange: { _ in })
+                StatusRootView(manager: manager, onTapIcon: {}, onWidthChange: { _ in })
             ).fittingSize.width
         }
         let idle = width()
-        model.phase = .starting
-        model.pendingCountdown = "1:00:00"
-        XCTAssertEqual(width(), idle, accuracy: 0.001)
         await manager.start(duration: 3600)
-        model.phase = .running
         XCTAssertEqual(width(), idle, accuracy: 0.001)
         await manager.end(reason: .user)
+        XCTAssertEqual(width(), idle, accuracy: 0.001)
+    }
+
+    /// The eye opens with a live session and closes when there is none,
+    /// including when the session started outside the UI.
+    @MainActor
+    func testTheEyeOpensWithALiveSession() {
+        XCTAssertFalse(StatusRootView.eyeOpen(isRunning: false))
+        XCTAssertTrue(StatusRootView.eyeOpen(isRunning: true))
     }
 
     @MainActor
-    func testTheEyeOpensForAPendingStartOrALiveSession() {
-        XCTAssertFalse(StatusRootView.eyeOpen(isRunning: false, phase: .idle))
-        XCTAssertTrue(StatusRootView.eyeOpen(isRunning: false, phase: .starting))
-        XCTAssertTrue(StatusRootView.eyeOpen(isRunning: true, phase: .running))
-        XCTAssertTrue(StatusRootView.eyeOpen(isRunning: true, phase: .idle),
-                      "a session started outside the UI still opens it")
-        XCTAssertFalse(StatusRootView.eyeOpen(isRunning: false, phase: .running),
-                       "a phase lagging an ended session does not")
-    }
-
-    @MainActor
-    func testPendingCountdownWinsOverTheLiveOne() {
-        XCTAssertEqual(StatusRootView.countdownText(pending: "2:00:00", live: "1:00:00", phase: .running), "2:00:00")
-        XCTAssertEqual(StatusRootView.countdownText(pending: nil, live: "1:00:00", phase: .running), "1:00:00")
-        XCTAssertEqual(StatusRootView.countdownText(pending: nil, live: "", phase: .starting), MenuBarModel.startingText)
-        XCTAssertEqual(StatusRootView.countdownText(pending: nil, live: "", phase: .idle), "")
+    func testTheEyeWaitingStateIsOnlyTheArmedIdleState() {
+        XCTAssertTrue(StatusRootView.workdayWaiting(workdayModeEnabled: true, isActive: false))
+        XCTAssertFalse(StatusRootView.workdayWaiting(workdayModeEnabled: true, isActive: true))
+        XCTAssertFalse(StatusRootView.workdayWaiting(workdayModeEnabled: false, isActive: false))
     }
 
     func testSleepHeldLine() {
@@ -144,7 +128,7 @@ final class UIStatusTests: XCTestCase {
             throttledBrowsers: [chrome], error: nil, remaining: "2h 14m"
         )
         XCTAssertEqual(items, [
-            StatusMenu.Item(title: "Countdown: 2h 14m", kind: .info),
+            StatusMenu.Item(title: StatusMenu.countdownLine("2h 14m"), kind: .info),
             StatusMenu.Item(title: "Sleep held per journal \u{2014} not verified live", kind: .info),
             StatusMenu.Item(title: "Lid: closed · 82%", kind: .info),
             StatusMenu.Item(title: "Wi-Fi: iPhone", kind: .info),
@@ -156,6 +140,39 @@ final class UIStatusTests: XCTestCase {
             StatusMenu.Item(title: StatusMenu.settingsTitle, kind: .settings),
             StatusMenu.Item(title: StatusMenu.quitTitle, kind: .quit),
         ])
+    }
+
+    func testCountdownLineIsTheOnlyTimeLineInTheMenu() {
+        XCTAssertEqual(StatusMenu.countdownLine("2h 14m"), "Countdown: 2h 14m")
+        let items = StatusMenu.items(
+            sessionActive: false, sleepHeld: false, machine: nil, actions: nil,
+            throttledBrowsers: [], error: nil, remaining: "2h 14m"
+        )
+        XCTAssertFalse(items.contains { $0.title.hasPrefix("Countdown:") })
+        XCTAssertTrue(items.contains { $0.kind == .startSession })
+    }
+
+    @MainActor
+    func testWorkdayStatusLineAndMenuAction() {
+        withLanguage(.english) {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let manager = h.makeManager()
+            manager.updateConfig { $0.language = .english; $0.defaultEndsWorkday = true }
+            let status = PlaceholderStatus()
+            XCTAssertNil(StatusItemController.workdayStatus(manager: manager, now: h.clock.now))
+            XCTAssertTrue(StatusItemController.menuItems(manager: manager, status: status)
+                .contains { $0.kind == .startSession })
+
+            manager.startWorkdayMode()
+            let line = StatusItemController.workdayStatus(manager: manager, now: h.clock.now)
+            XCTAssertNotNil(line)
+            XCTAssertTrue(line!.hasPrefix("Workday on · next "), line!)
+            let items = StatusItemController.menuItems(manager: manager, status: status, now: h.clock.now)
+            XCTAssertTrue(items.contains { $0.kind == .info && $0.title == line })
+            XCTAssertFalse(items.contains { $0.kind == .startSession })
+            XCTAssertTrue(items.contains { $0.kind == .endSession })
+        }
     }
 
     @MainActor

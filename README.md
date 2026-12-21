@@ -106,8 +106,8 @@ file and explains how upgrades replace them.
    right-click menu also shows the time left.
 4. **Settings and status.** Right-click the eye. Settings > General has
    **Time** (the default session length), **Run Mode** (Hours or Workday),
-   **Countdown** (time left or end time), the double-click switch, and
-   **Open github page**, which opens the project page at
+   **Countdown** (time left or end time), the double-click switch, and the
+   version. Click the version to open the project page at
    `https://github.com/homerwu2005/Insomnia` in your browser. Insomnia makes
    no network requests; the URL is fixed in the app and only a click opens
    it. Quit asks Insomnia to undo the session first, and it refuses while a

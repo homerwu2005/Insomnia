@@ -45,44 +45,37 @@ final class DisplaySleepTests: XCTestCase {
         XCTAssertTrue(m.countdownTimerArmed)
     }
 
-    /// The status item's own tick for a start still in flight stops too, and
-    /// a wake redraws the projected countdown at once.
-    func testDisplaySleepStopsThePendingStartsTickToo() async throws {
+    /// A session started from the menu while the displays sleep plays no
+    /// start sound and arms no redraw; the wake redraws at once.
+    func testAMenuStartWhileTheDisplaysSleepIsSilentAndDoesNotRedraw() async throws {
         _ = NSApplication.shared
         let m = h.makeManager()
+        m.updateConfig { $0.defaultPreset = 3600 }
+        m.config.sessionSounds = true
+        m.displaysAsleepChanged(true)
         let clock = h.clock
-        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now }, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
+        let cues = Locked<[SessionSoundCue]>([])
+        let controller = StatusItemController(
+            manager: m, status: PlaceholderStatus(), showSettings: {}, clock: { clock.now },
+            playSessionSound: { cues.value.append($0) },
+            makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure,
+            defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value
+        )
         let gate = AsyncGate()
         h.backstop.armGate = gate
-        XCTAssertTrue(controller.compactModel.entry.input.append(digit: 1, to: .hours))
-        controller.compactSubmit()
+        controller.performMenuAction(.startSession)
         await gate.waitUntilStarted()
-        XCTAssertEqual(controller.model.phase, .starting)
-        XCTAssertTrue(controller.pendingTickArmed)
-
-        func settles(_ armed: Bool) async -> Bool {
-            let deadline = Date().addingTimeInterval(2)
-            while controller.pendingTickArmed != armed, Date() < deadline {
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            return controller.pendingTickArmed == armed
-        }
-        m.displaysAsleepChanged(true)
-        let stopped = await settles(false)
-        XCTAssertTrue(stopped)
-        clock.advance(90)
-        m.displaysAsleepChanged(false)
-        let restarted = await settles(true)
-        XCTAssertTrue(restarted)
-        XCTAssertEqual(controller.model.pendingCountdown, "0:58:30")
-
+        XCTAssertFalse(m.countdownTimerArmed)
         await gate.open()
-        let deadline = Date().addingTimeInterval(2)
-        while controller.model.phase != .running, Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(controller.model.phase, .running)
-        XCTAssertFalse(controller.pendingTickArmed)
+        await controller.sessionRequest?.value
+        XCTAssertTrue(m.isActive)
+        XCTAssertEqual(cues.value, [], "nothing plays while the displays sleep")
+
+        clock.advance(90)
+        XCTAssertEqual(m.countdownText, "1:00:00")
+        m.displaysAsleepChanged(false)
+        XCTAssertTrue(m.countdownTimerArmed)
+        XCTAssertEqual(m.countdownText, "0:58:30")
         await m.end(reason: .user)
     }
 

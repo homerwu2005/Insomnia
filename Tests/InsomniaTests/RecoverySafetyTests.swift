@@ -581,18 +581,16 @@ final class RecoverySafetyTests: XCTestCase {
         XCTAssertEqual(m.pendingEnd, .user)
     }
 
-    /// The lines the popover's rows and the Compact panel show.
+    /// The lines the right-click menu shows, without the warning sign the
+    /// menu draws in front of an error.
     private func shownLines(_ m: SessionManager) -> [String] {
-        let popover = StatusItemController.statusItems(manager: m, status: RecordingStatusSource()).map(\.title)
-        let compact = CompactMenuView(
-            model: CompactMenuModel(), menuBar: MenuBarModel(), manager: m,
-            onSubmit: {}, onEnd: {}, onDismiss: {}
-        ).displayedError
-        return popover + [compact].compactMap { $0 }
+        StatusItemController.menuItems(manager: m, status: RecordingStatusSource()).map { item in
+            item.title.hasPrefix("\u{26A0} ") ? String(item.title.dropFirst(2)) : item.title
+        }
     }
 
     /// The refusal says the end is retried. Once the retry restores sleep
-    /// it is not, and the line goes from the popover and the Compact panel.
+    /// it is not, and the line goes from the right-click menu.
     func testAnExtendRefusedForAPendingEndIsClearedWhenItsRetryRestoresSleep() async throws {
         let m = h.makeManager()
         await m.start(duration: 3600)
@@ -602,7 +600,7 @@ final class RecoverySafetyTests: XCTestCase {
         held.release()
         let extended = await m.tryExtend(by: 1800)
         XCTAssertFalse(extended)
-        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.extendEndPendingRefusal }.count, 2)
+        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.extendEndPendingRefusal }.count, 1)
 
         // What the retry timer runs.
         let retried = await m.end(reason: .user)
@@ -634,7 +632,7 @@ final class RecoverySafetyTests: XCTestCase {
         XCTAssertFalse(m.isActive)
         let line = try XCTUnwrap(m.lastError, "the end's own failure was cleared with the refusal")
         XCTAssertTrue(line.hasPrefix("could not restore sleep:"), line)
-        XCTAssertEqual(shownLines(m).filter { $0 == line }.count, 2)
+        XCTAssertEqual(shownLines(m).filter { $0 == line }.count, 1)
     }
 
     /// An end that took the session down but could neither restore sleep
@@ -653,7 +651,7 @@ final class RecoverySafetyTests: XCTestCase {
 
         await m.start(duration: 3600)
         XCTAssertFalse(m.isActive)
-        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.endPendingRefusal }.count, 2)
+        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.endPendingRefusal }.count, 1)
 
         h.guardFake.throwOn = []
         h.backstop.failArm = false

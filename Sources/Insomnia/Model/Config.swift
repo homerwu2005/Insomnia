@@ -9,8 +9,8 @@ struct Config: Codable, Equatable, Sendable {
     /// a config.json naming any of them (or an unknown value) reads as
     /// Compact, so the rest of the file still loads.
     enum MenuBarMode: String, Codable, CaseIterable, Sendable {
-        /// The eye alone; a click opens the duration pills and countdown
-        /// in a panel.
+        /// The eye alone; a right click opens the menu and a double click
+        /// toggles the session.
         case compact
     }
 
@@ -32,14 +32,9 @@ struct Config: Codable, Equatable, Sendable {
         set {}
     }
 
-    /// A click on the eye with no session starts the default length when
-    /// this is on, and Option-click opens the usual controls. Off by
-    /// default, and for a config.json without the key.
-    var oneClickStart: Bool = false
-    /// When on, a plain double click starts the default session from idle
-    /// and ends it from running. The plain single click opens the menu.
-    /// Kept beside the legacy one-click flag so older configs load with the
-    /// new behaviour.
+    /// When on, a plain double click starts the configured default mode from
+    /// idle and ends it from a session or Workday mode. A single click and
+    /// an Option-click do nothing; the menu opens on a right click.
     var doubleClickToggles: Bool = true
 
     // Session
@@ -54,9 +49,6 @@ struct Config: Codable, Equatable, Sendable {
     /// Beijing end hour for Workday. The window starts at 07:00, so this is
     /// clamped to 8...23.
     var workdayEndHour: Int = 19
-    /// The pill that is focused when the pills open, for a start and for an
-    /// extend.
-    var defaultFocusField: DurationInput.Field = .hours
     /// What the menu bar countdown reads during a session.
     var countdownStyle: CountdownStyle = .remaining
     /// Hard ceiling on a session, including extensions. 30 days.
@@ -276,7 +268,6 @@ struct Config: Codable, Equatable, Sendable {
         // not cost the user the rest of the config.
         menuBarMode = (try? c.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode)) ?? d.menuBarMode
         language = (try? c.decodeIfPresent(Language.self, forKey: .language)) ?? d.language
-        oneClickStart = try c.decodeIfPresent(Bool.self, forKey: .oneClickStart) ?? d.oneClickStart
         doubleClickToggles = try c.decodeIfPresent(Bool.self, forKey: .doubleClickToggles) ?? d.doubleClickToggles
         let decodedPresets = try c.decodeIfPresent([TimeInterval].self, forKey: .presets) ?? d.presets
         presets = Config.boundedDurations(decodedPresets, fallback: d.presets)
@@ -290,10 +281,8 @@ struct Config: Codable, Equatable, Sendable {
         let decodedHour = try c.decodeIfPresent(Int.self, forKey: .workdayEndHour)
             ?? (try? legacy.decodeIfPresent(Int.self, forKey: .todayEndHour)) ?? d.workdayEndHour
         workdayEndHour = min(max(decodedHour, SessionMath.workdayStartHour + 1), 23)
-        // A value this build does not know falls back to hours; it must not
-        // cost the user the rest of the config.
-        defaultFocusField = (try? c.decodeIfPresent(DurationInput.Field.self, forKey: .defaultFocusField)) ?? d.defaultFocusField
-        // Same for a style this build does not know: back to the time left.
+        // A style this build does not know falls back to the time left; one
+        // bad key must not cost the user the rest of the config.
         countdownStyle = (try? c.decodeIfPresent(CountdownStyle.self, forKey: .countdownStyle)) ?? d.countdownStyle
         let decodedMax = try c.decodeIfPresent(TimeInterval.self, forKey: .maxDuration) ?? d.maxDuration
         maxDuration = decodedMax.isFinite

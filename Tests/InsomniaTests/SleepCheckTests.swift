@@ -28,11 +28,6 @@ final class SleepCheckTests: XCTestCase {
         Array(h.guardFake.calls.dropFirst(count))
     }
 
-    private func sleepLines(_ m: SessionManager) -> [StatusMenu.Item] {
-        StatusItemController.statusItems(manager: m, status: RecordingStatusSource())
-            .filter { $0.title.hasPrefix("Sleep") }
-    }
-
     func testNoSessionReadsNothing() async {
         let m = h.makeManager()
         await m.checkSleepHeld()
@@ -46,7 +41,6 @@ final class SleepCheckTests: XCTestCase {
         await m.checkSleepHeld()
         XCTAssertEqual(callsAfter(before), ["pmset -g"])
         XCTAssertFalse(m.sleepNotHeld)
-        XCTAssertEqual(sleepLines(m), [])
     }
 
     /// Turned back to 0 mid-session: read again under the lock and set
@@ -62,7 +56,6 @@ final class SleepCheckTests: XCTestCase {
         XCTAssertFalse(m.sleepNotHeld)
         XCTAssertNil(m.lastError)
         XCTAssertFalse(h.notifier.posts.map(\.title).contains(SessionManager.sleepNotHeldTitle))
-        XCTAssertEqual(sleepLines(m), [])
     }
 
     /// A set that fails shows "Sleep is not held" and posts once; the next
@@ -74,9 +67,6 @@ final class SleepCheckTests: XCTestCase {
         await m.checkSleepHeld()
         XCTAssertTrue(m.sleepNotHeld)
         XCTAssertTrue(m.isActive, "the session goes on")
-        XCTAssertEqual(sleepLines(m), [
-            StatusMenu.Item(title: "Sleep is not held, so this session is not keeping the Mac awake", kind: .warning),
-        ])
 
         await m.checkSleepHeld()
         XCTAssertEqual(h.notifier.posts.map(\.title).filter { $0 == SessionManager.sleepNotHeldTitle }.count, 1)
@@ -85,7 +75,6 @@ final class SleepCheckTests: XCTestCase {
         await m.checkSleepHeld()
         XCTAssertTrue(h.guardFake.sleepDisabled)
         XCTAssertFalse(m.sleepNotHeld)
-        XCTAssertEqual(sleepLines(m), [])
     }
 
     /// A read found 0 and the check could not set the bit again for
@@ -105,9 +94,6 @@ final class SleepCheckTests: XCTestCase {
         XCTAssertEqual(callsAfter(before), ["pmset -g"], "refused before the read under the lock")
         XCTAssertTrue(m.sleepNotHeld, "the lock busy")
         XCTAssertTrue(m.isActive, "the session goes on")
-        XCTAssertEqual(sleepLines(m), [
-            StatusMenu.Item(title: "Sleep is not held, so this session is not keeping the Mac awake", kind: .warning),
-        ])
         XCTAssertEqual(h.notifier.posts.map(\.title).filter { $0 == SessionManager.sleepNotHeldTitle }.count, 1)
 
         h.guardFake.throwOn = ["pmset -g"]

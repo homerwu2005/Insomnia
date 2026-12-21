@@ -3,8 +3,8 @@ import XCTest
 @testable import Insomnia
 
 /// The countdown style is chosen in Settings and read from the manager's
-/// `countdownText`. Compact keeps the countdown in its dropdown, so the
-/// right-click menu is where a configured end time becomes visible.
+/// `countdownText`. The right-click menu is where a configured end time
+/// becomes visible; the eye itself never ticks.
 @MainActor
 final class MenuBarCountdownOptionTests: XCTestCase {
     override func setUp() {
@@ -33,7 +33,7 @@ final class MenuBarCountdownOptionTests: XCTestCase {
     }
 
     /// The right-click menu carries the manager's text, so choosing the end
-    /// time changes the menu row as well as the dropdown countdown.
+    /// time changes the menu row.
     @MainActor
     func testTheMenuUsesTheManagerCountdownTextForBothStyles() async {
         let h = Harness()
@@ -64,52 +64,42 @@ final class MenuBarCountdownOptionTests: XCTestCase {
     }
 
     /// VoiceOver reads the end time when that is the chosen style: nothing
-    /// ticks then, so a time left would go stale.
+    /// ticks then, so a time left would go stale. An idle eye says so.
     func testTheEyeReadsTheEndTimeWhenTheBarIsSetToIt() {
-        func value(shows: Bool = false, running: Bool = true, style: CountdownStyle) -> String {
-            StatusRootView.eyeAccessibilityValue(
-                showsCountdown: shows, running: running, style: style,
-                remaining: "2h 14m", endTime: "6:30 PM"
-            )
-        }
-        XCTAssertEqual(value(style: .remaining), "Time left: 2h 14m")
-        XCTAssertEqual(value(style: .endTime), "Ends at 6:30 PM")
-        XCTAssertEqual(value(shows: true, style: .endTime), "", "the dropdown shows it")
-        XCTAssertEqual(value(running: false, style: .endTime), "")
         XCTAssertEqual(
-            StatusRootView.eyeAccessibilityValue(
-                showsCountdown: false, running: true, style: .endTime,
-                remaining: "2h 14m", endTime: ""
-            ),
-            "Time left: 2h 14m"
-        )
+            StatusRootView.eyeAccessibilityValue(running: true, style: .remaining, endTime: ""),
+            "Keeping awake")
+        XCTAssertEqual(
+            StatusRootView.eyeAccessibilityValue(running: true, style: .endTime, endTime: "6:30 PM"),
+            "Ends at 6:30 PM")
+        XCTAssertEqual(
+            StatusRootView.eyeAccessibilityValue(running: true, style: .endTime, endTime: ""),
+            "Keeping awake", "no stale time to read")
+        XCTAssertEqual(
+            StatusRootView.eyeAccessibilityValue(running: false, style: .endTime, endTime: "6:30 PM"),
+            "Inactive")
     }
 
     /// The style never changes the status item's width: the eye alone is
-    /// drawn in the bar, and the countdown lives in the dropdown.
+    /// drawn in the bar, and the countdown lives in the right-click menu.
     @MainActor
     func testTheCountdownStyleDoesNotChangeTheBarWidth() async {
         _ = NSApplication.shared
         let h = Harness()
         defer { h.home.destroy() }
         let manager = h.makeManager()
-        let model = MenuBarModel()
         func width() -> CGFloat {
             StatusItemController.makeHostingView(
-                StatusRootView(model: model, manager: manager, onTapIcon: {}, onWidthChange: { _ in })
+                StatusRootView(manager: manager, onTapIcon: {}, onWidthChange: { _ in })
             ).fittingSize.width
         }
         let idle = width()
         manager.config.countdownStyle = .endTime
         XCTAssertEqual(width(), idle, accuracy: 0.001)
 
-        model.phase = .starting
-        model.pendingCountdown = "1:00:00"
-        XCTAssertEqual(width(), idle, accuracy: 0.001)
-
         await manager.start(duration: 3600)
-        model.phase = .running
         XCTAssertEqual(width(), idle, accuracy: 0.001)
         await manager.end(reason: .user)
+        XCTAssertEqual(width(), idle, accuracy: 0.001)
     }
 }

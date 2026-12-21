@@ -60,9 +60,33 @@ final class StatusMenuGeometryTests: XCTestCase {
         XCTAssertNil(menu.items[0].action)
     }
 
+    /// The idle menu's Start item is live and carries no shortcut, while
+    /// Settings and Quit keep theirs. A running menu carries End instead.
+    func testStartAndEndItemsAreLiveActions() {
+        let idle = makeMenu([
+            StatusMenu.Item(title: StatusMenu.startSessionTitle, kind: .startSession),
+            StatusMenu.Item(title: StatusMenu.settingsTitle, kind: .settings),
+        ])
+        XCTAssertEqual(idle.items[0].title, StatusMenu.startSessionTitle)
+        XCTAssertEqual(idle.items[0].keyEquivalent, "")
+        XCTAssertEqual(idle.items[0].action, NSSelectorFromString("startSession"))
+        XCTAssertTrue(idle.items[0].isEnabled)
+        XCTAssertNil(idle.items[0].view)
+
+        let running = makeMenu([
+            StatusMenu.Item(title: StatusMenu.endSessionTitle, kind: .endSession),
+            StatusMenu.Item(title: StatusMenu.quitTitle, kind: .quit),
+        ])
+        XCTAssertEqual(running.items[0].title, StatusMenu.endSessionTitle)
+        XCTAssertEqual(running.items[0].keyEquivalent, "")
+        XCTAssertEqual(running.items[0].action, NSSelectorFromString("endSession"))
+        XCTAssertTrue(running.items[0].isEnabled)
+    }
+
     private func makeMenu(_ items: [StatusMenu.Item]) -> NSMenu {
         StatusMenu.menu(items, target: nil,
                         endSession: NSSelectorFromString("endSession"),
+                        startSession: NSSelectorFromString("startSession"),
                         settings: NSSelectorFromString("settings"), quit: NSSelectorFromString("quit"),
                         relaunchBrowser: NSSelectorFromString("relaunch:"),
                         stopWaitingForOutput: NSSelectorFromString("stopWaiting:"))

@@ -1444,13 +1444,13 @@ older build is tightened when the app reads it:
   System Settings shows without a relaunch. With the flag off nothing is
   registered or unregistered at launch.
 - version and project page (Settings > General). The version line shows
-  `CFBundleShortVersionString` and `CFBundleVersion` from the running
-  bundle's Info.plist, and the launch log line carries the same, so a bug
-  report can name the build. A binary from `swift run` has no Info.plist
-  and says so. "Open github page" opens the fixed project page at
-  `https://github.com/homerwu2005/Insomnia` with `NSWorkspace.shared.open`.
-  The URL is built into the app, never read from a network answer. Insomnia
-  makes no network requests and never checks for updates on its own or on a
+  `CFBundleShortVersionString` from the running bundle's Info.plist, and the
+  launch log line carries the same, so a bug report can name the version.
+  A binary from `swift run` has no Info.plist and says so. Clicking the
+  version opens the fixed project page at
+  `https://github.com/homerwu2005/Insomnia` in the browser. The URL is built
+  into the app, never read from a network answer. Insomnia makes no network
+  requests and never checks for updates on its own or on a
   click; nothing is downloaded or installed. The upgrade is the installer
   run again (docs/install.md, Upgrades), because the recovery agent pins
   the installed build's code requirement and the installer needs the
@@ -1551,7 +1551,7 @@ icon and no custom images.
 | countdown redraw | 1 Hz timer, stopped while lid closed or displays asleep; none with the end time | one wake per second while active and visible; none with the end time |
 | displays asleep | `NSWorkspace` screensDidSleep / screensDidWake, and `CGDisplayIsAsleep` once at launch | none |
 | hotspot retry | only during an outage | none otherwise |
-| GitHub page button | opens the fixed project page in the browser on click; no network request from Insomnia | none |
+| Settings version link | opens the fixed project page in the browser on click; no network request from Insomnia | none |
 
 ## Repository layout
 

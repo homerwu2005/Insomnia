@@ -538,10 +538,10 @@ final class IntegrationWiringTests: XCTestCase {
 
         let reason = "Chrome quit but could not be relaunched: LSOpenURLsWithRole() failed with error -10810. Open it yourself."
         XCTAssertEqual(source.relaunchProblems, [reason])
-        let items = StatusItemController.statusItems(manager: h.makeManager(), status: source)
+        let items = StatusItemController.menuItems(manager: h.makeManager(), status: source)
         // The scan after the relaunch lists whatever browsers this Mac is
         // running, so only the line itself is checked.
-        XCTAssertTrue(items.contains(StatusMenu.Item(title: reason, kind: .warning)), "\(items.map(\.title))")
+        XCTAssertTrue(items.contains(StatusMenu.Item(title: "\u{26A0} \(reason)", kind: .warning)), "\(items.map(\.title))")
     }
 
     /// The failover's report about the hotspot password is a menu line
@@ -565,7 +565,9 @@ final class IntegrationWiringTests: XCTestCase {
         services.status.hotspotPasswordReport = HotspotPasswordReport(ssid: "Phone", problem: .unreadable)
         // A debug build also has the lid simulation line.
         func warnings() -> [String] {
-            StatusItemController.statusItems(manager: manager, status: source).map(\.title).filter { $0.contains("Hotspot") }
+            StatusItemController.menuItems(manager: manager, status: source).map(\.title)
+                .filter { $0.contains("Hotspot password") }
+                .map { $0.hasPrefix("\u{26A0} ") ? String($0.dropFirst(2)) : $0 }
         }
 
         XCTAssertEqual(warnings(), [HotspotPasswordProblem.unreadable.menuLine])

@@ -8,18 +8,9 @@ import XCTest
 @MainActor
 final class WorkdayWaitingIconTests: XCTestCase {
     func testWaitingOnlyAppliesToTheArmedIdleState() {
-        XCTAssertTrue(StatusRootView.workdayWaiting(
-            workdayModeEnabled: true, isActive: false, phase: .idle
-        ))
-        XCTAssertFalse(StatusRootView.workdayWaiting(
-            workdayModeEnabled: true, isActive: true, phase: .running
-        ))
-        XCTAssertFalse(StatusRootView.workdayWaiting(
-            workdayModeEnabled: true, isActive: false, phase: .starting
-        ))
-        XCTAssertFalse(StatusRootView.workdayWaiting(
-            workdayModeEnabled: false, isActive: false, phase: .idle
-        ))
+        XCTAssertTrue(StatusRootView.workdayWaiting(workdayModeEnabled: true, isActive: false))
+        XCTAssertFalse(StatusRootView.workdayWaiting(workdayModeEnabled: true, isActive: true))
+        XCTAssertFalse(StatusRootView.workdayWaiting(workdayModeEnabled: false, isActive: false))
     }
 
     func testTheHoleOnlyShowsOnAClosedEyeAndStaysInsideTheMark() {
@@ -45,10 +36,9 @@ final class WorkdayWaitingIconTests: XCTestCase {
         h.clock.now = early
         let manager = h.makeManager()
         manager.updateConfig { $0.defaultEndsWorkday = true }
-        let model = MenuBarModel()
         func width() -> CGFloat {
             StatusItemController.makeHostingView(
-                StatusRootView(model: model, manager: manager, onTapIcon: {}, onWidthChange: { _ in })
+                StatusRootView(manager: manager, onTapIcon: {}, onWidthChange: { _ in })
             ).fittingSize.width
         }
         func markSize(waiting: Bool, progress: CGFloat) -> NSSize {
@@ -62,8 +52,7 @@ final class WorkdayWaitingIconTests: XCTestCase {
         manager.startWorkdayMode()
         XCTAssertTrue(StatusRootView.workdayWaiting(
             workdayModeEnabled: manager.workdayModeEnabled,
-            isActive: manager.isActive,
-            phase: model.phase
+            isActive: manager.isActive
         ))
         XCTAssertEqual(width(), idle, accuracy: 0.001)
         XCTAssertEqual(markSize(waiting: true, progress: 0), markSize(waiting: false, progress: 0))
@@ -75,11 +64,9 @@ final class WorkdayWaitingIconTests: XCTestCase {
         XCTAssertEqual(openSize, markSize(waiting: false, progress: 0))
 
         await manager.start(duration: 3600)
-        model.phase = .running
         XCTAssertFalse(StatusRootView.workdayWaiting(
             workdayModeEnabled: manager.workdayModeEnabled,
-            isActive: manager.isActive,
-            phase: model.phase
+            isActive: manager.isActive
         ))
         XCTAssertEqual(width(), idle, accuracy: 0.001)
         await manager.end(reason: .user)

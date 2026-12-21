@@ -90,45 +90,6 @@ final class UndoClearFailureTests: XCTestCase {
         XCTAssertNil(m.lastError, "the menu kept a cleared entry's line")
     }
 
-    /// A start refused after `disablesleep 1` went through is undone like
-    /// an end, and that end's clear can fail too. Its line says a clear is
-    /// owed, not why the start was refused: the Compact panel says the
-    /// start failed and keeps the value for the retry, while the line is a
-    /// status row only, so it goes once the backstop clears the entry.
-    func testACompactStartWhoseRollbackClearFailsLeavesNoCopyOfTheLine() async throws {
-        _ = NSApplication.shared
-        let m = h.makeManager()
-        let controller = StatusItemController(manager: m, status: PlaceholderStatus(), showSettings: {}, makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure, defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value)
-        let gate = AsyncGate()
-        h.guardFake.sleepGate = gate
-        h.guardFake.throwAfterEffect = ["disablesleep 1"]
-        controller.compactModel.entry.input = DurationInput(hours: 2)
-        controller.compactSubmit()
-        await gate.waitUntilStarted()
-        try lockJournal(true)
-        await gate.open()
-        await controller.sessionRequest?.value
-        try lockJournal(false)
-
-        XCTAssertFalse(m.isActive)
-        try assertShown(m, "sleep restored")
-        let line = try XCTUnwrap(m.lastError)
-        XCTAssertEqual(controller.compactModel.error, line)
-        XCTAssertEqual(controller.compactModel.entry.input, DurationInput(hours: 2))
-        // Compact shows the full line in its panel, so the status rows omit
-        // the duplicate; once the journal clears, the manager drops its copy
-        // while the panel keeps the message it already showed.
-        let rows = StatusItemController.statusItems(manager: m, status: PlaceholderStatus(), startError: controller.compactModel.error).map(\.title)
-        XCTAssertFalse(rows.contains(line), "\(rows)")
-
-        controller.closeCompactDropdown(returnFocus: false)
-        try h.store.saveState(.clean)
-        controller.refreshMenuStatus()
-        XCTAssertNil(m.lastError)
-        XCTAssertEqual(controller.compactModel.error, line, "the panel keeps the message it showed")
-        XCTAssertEqual(controller.compactModel.entry.input, DurationInput(hours: 2), "the retry lost its value")
-    }
-
     /// Any transaction reads the journal first, so it drops the line too.
     func testATransactionAfterTheBackstopsClearDropsTheLine() async throws {
         let m = h.makeManager()

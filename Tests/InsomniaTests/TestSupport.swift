@@ -7,30 +7,60 @@ import InsomniaTestHome
 @testable import Insomnia
 
 actor AsyncGate {
+    /// A gate a test forgot to open must fail that test, not hang the run.
+    static let timeout: TimeInterval = 10
+
     private var started = false
     private var opened = false
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
-    private var gateWaiters: [CheckedContinuation<Void, Never>] = []
+    private var startWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var gateWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     func wait() async {
         started = true
         let waiters = startWaiters
         startWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        for waiter in waiters.values { waiter.resume(returning: true) }
         guard !opened else { return }
-        await withCheckedContinuation { gateWaiters.append($0) }
+        let id = UUID()
+        let openedInTime = await withCheckedContinuation { continuation in
+            gateWaiters[id] = continuation
+            Task {
+                try? await Task.sleep(for: .seconds(Self.timeout))
+                await self.expireGateWaiter(id)
+            }
+        }
+        if !openedInTime { Log.error("AsyncGate.wait timed out after \(Int(Self.timeout)) s") }
     }
 
     func waitUntilStarted() async {
-        guard !started else { return }
-        await withCheckedContinuation { startWaiters.append($0) }
+        if started { return }
+        let id = UUID()
+        let startedInTime = await withCheckedContinuation { continuation in
+            startWaiters[id] = continuation
+            Task {
+                try? await Task.sleep(for: .seconds(Self.timeout))
+                await self.expireStartWaiter(id)
+            }
+        }
+        if !startedInTime { Log.error("AsyncGate.waitUntilStarted timed out after \(Int(Self.timeout)) s") }
     }
 
     func open() {
         opened = true
         let waiters = gateWaiters
         gateWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        for waiter in waiters.values { waiter.resume(returning: true) }
+    }
+
+    private func expireStartWaiter(_ id: UUID) {
+        guard let waiter = startWaiters.removeValue(forKey: id) else { return }
+        started = true
+        waiter.resume(returning: false)
+    }
+
+    private func expireGateWaiter(_ id: UUID) {
+        guard let waiter = gateWaiters.removeValue(forKey: id) else { return }
+        waiter.resume(returning: false)
     }
 }
 
@@ -131,20 +161,13 @@ enum TestStatusItem {
     }
 }
 
-/// UI presentation for tests: the real controls keep their state, frame and
-/// focus behaviour, but nothing is drawn on the user's screen.
+/// UI presentation for tests: the real menu is built but never drawn on the
+/// user's screen. A context menu would block the main actor and flash there.
 @MainActor
 enum TestUIPresentation {
     static let value: StatusItemController.Presentation = {
         var presentation = StatusItemController.Presentation()
-        presentation.popUpMenu = { _, _, _ in
-            // A context menu would block the main actor and flash on screen.
-        }
-        presentation.showCompactDropdown = { dropdown, anchor in
-            dropdown.window.alphaValue = 0
-            dropdown.show(relativeTo: anchor)
-        }
-        presentation.compactWindowIsKey = { $0 != nil }
+        presentation.popUpMenu = { _, _, _ in }
         return presentation
     }()
 }

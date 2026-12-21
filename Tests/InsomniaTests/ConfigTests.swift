@@ -161,13 +161,11 @@ final class ConfigTests: XCTestCase {
         var config = Config()
         config.menuBarMode = .compact
         config.language = .english
-        config.oneClickStart = true
         config.doubleClickToggles = false
         config.presets = [60, 75.5, 12345]
         config.defaultPreset = 75.5
         config.defaultEndsWorkday = true
         config.workdayEndHour = 8
-        config.defaultFocusField = .minutes
         config.countdownStyle = .endTime
         config.maxDuration = 123_456
         config.keepScreenAwake = true
@@ -627,22 +625,6 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), on)
     }
 
-    /// One-click start is opt-in: a config.json without the key keeps it
-    /// off; an explicit true is honoured and round-trips.
-    func testOneClickStartDecodesAndDefaultsOff() throws {
-        XCTAssertFalse(Config().oneClickStart)
-        let legacy = try Store.makeDecoder().decode(Config.self, from: Data(#"{"menuBarMode": "compact"}"#.utf8))
-        XCTAssertFalse(legacy.oneClickStart)
-        XCTAssertEqual(legacy.menuBarMode, .compact)
-        let on = try Store.makeDecoder().decode(Config.self, from: Data(#"{"oneClickStart": true}"#.utf8))
-        XCTAssertTrue(on.oneClickStart)
-        var expected = earlierBuild()
-        expected.oneClickStart = true
-        XCTAssertEqual(on, expected)
-        let data = try Store.makeEncoder().encode(on)
-        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), on)
-    }
-
     /// The start and end sounds are opt-in: a config.json without the key
     /// keeps them off; an explicit true is honoured and round-trips.
     func testSessionSoundsDecodeAndDefaultOff() throws {
@@ -890,38 +872,12 @@ final class ConfigLoadTests: XCTestCase {
         XCTAssertTrue(log().contains("config.json: lid-close update: nothing to change; saved"), log())
     }
 
-    // MARK: Default focused field
+    // MARK: Countdown style
 
     private func decode(_ json: String) throws -> Config {
         try JSONDecoder().decode(Config.self, from: Data(json.utf8))
     }
 
-    func testTheDefaultFocusedFieldIsHours() {
-        XCTAssertEqual(Config().defaultFocusField, .hours)
-    }
-
-    func testAConfigFromAnEarlierBuildKeepsHoursFocused() throws {
-        XCTAssertEqual(try decode("{}").defaultFocusField, .hours)
-    }
-
-    func testTheDefaultFocusedFieldIsSavedByName() throws {
-        for field in DurationInput.Field.allCases {
-            var c = Config()
-            c.defaultFocusField = field
-            let data = try JSONEncoder().encode(c)
-            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            XCTAssertEqual(json["defaultFocusField"] as? String, "\(field)")
-            XCTAssertEqual(try JSONDecoder().decode(Config.self, from: data).defaultFocusField, field)
-        }
-    }
-
-    func testAnUnknownFocusedFieldFallsBackToHoursAndKeepsTheRestOfTheConfig() throws {
-        let c = try decode(#"{"defaultFocusField": "seconds", "endFloor": 15}"#)
-        XCTAssertEqual(c.defaultFocusField, .hours)
-        XCTAssertEqual(c.endFloor, 15, "one bad value must not throw the whole config away")
-    }
-
-    // MARK: Countdown style
 
     func testTheDefaultCountdownStyleIsRemaining() {
         XCTAssertEqual(Config().countdownStyle, .remaining)

@@ -153,8 +153,9 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(titles.contains("Popover"), "\(titles)")
     }
 
-    /// The double-click switch's line says what a click does with it on
-    /// and off: a plain click opens the panel, Option-click keeps it direct.
+    /// The double-click switch's line says what a click does with it on:
+    /// double-click toggles, a plain click does nothing, right-click opens
+    /// the menu.
     func testTheDoubleClickLineSaysWhatAClickDoes() {
         withLanguage(.english) {
             let line = SettingsView.doubleClickDescription
@@ -162,7 +163,6 @@ final class SettingsTests: XCTestCase {
             XCTAssertTrue(line.contains("double-click"), line)
             XCTAssertTrue(line.contains("Right-click opens the menu"), line)
             XCTAssertTrue(line.contains("plain single click does nothing"), line)
-            XCTAssertTrue(line.contains("Option-click opens the panel"), line)
         }
     }
 
@@ -174,7 +174,10 @@ final class SettingsTests: XCTestCase {
         manager.updateConfig { $0.language = .english }
         manager.updateConfig { $0.language = .chinese }
         XCTAssertEqual(L10n.language, .chinese)
-        XCTAssertEqual(SettingsView.doubleClickDescription, "开启：双击开始默认时长或结束会话；左键单击不执行操作。右键打开菜单，Option-单击打开面板。关闭：单击打开面板。")
+        let description = SettingsView.doubleClickDescription
+        XCTAssertTrue(description.hasPrefix("开启：双击启动或结束当前配置模式"), description)
+        XCTAssertTrue(description.contains("左键单击不执行操作"), description)
+        XCTAssertTrue(description.contains("右键打开菜单"), description)
         manager.updateConfig { $0.language = .english }
         XCTAssertEqual(L10n.language, .english)
         XCTAssertEqual(StatusMenu.endSessionTitle, "End session")
@@ -309,9 +312,23 @@ final class SettingsTests: XCTestCase {
             XCTAssertEqual(StatusMenu.remainingLine("2h 14m"), "剩余时间：2h 14m")
             XCTAssertEqual(L10n.tr("Run Mode"), "运行模式")
             XCTAssertEqual(L10n.tr("Time"), "时间")
-            XCTAssertEqual(L10n.tr("Open github page"), "打开 GitHub 页面")
-            XCTAssertEqual(DurationInput.Field.hours.placeholder, "小时")
             XCTAssertEqual("Done".l10n, "完成")
+        }
+    }
+
+    /// The version row links to the project page and shows the Info.plist
+    /// version, or a plain fallback when a `swift run` build has none.
+    func testVersionRowShowsTheBuildAndLinksToTheProject() {
+        withLanguage(.english) {
+            XCTAssertEqual(
+                SettingsView.gitHubPage.absoluteString,
+                "https://github.com/homerwu2005/Insomnia")
+            XCTAssertEqual(
+                AppBuild(info: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "4"]).label,
+                "1.2.3")
+            XCTAssertEqual(
+                AppBuild(info: [:]).label,
+                "no version: this build has no Info.plist")
         }
     }
 
