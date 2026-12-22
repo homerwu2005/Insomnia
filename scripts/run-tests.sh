@@ -45,7 +45,10 @@ state_flag() {
 }
 
 pmset_disablesleep_lines() {
-  /usr/bin/pmset -g custom 2>/dev/null | /usr/bin/grep -i 'disablesleep' | /usr/bin/grep -v 'disablesleep[[:space:]]*0' || true
+  # SleepGuard reads the global SleepDisabled line from `pmset -g`;
+  # `pmset -g custom` can omit it when the bit is set outside a power-source
+  # setting. Match what the app itself considers sleep prevention.
+  /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '$1 == "SleepDisabled" && $2 != "0" { print }'
 }
 
 # session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero

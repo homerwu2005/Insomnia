@@ -35,10 +35,6 @@
 > guarantee.
 > [Apple's ventilation guidance](https://support.apple.com/en-us/102336)
 
-<p align="center">
-  <img src="docs/assets/session-flow.svg" alt="Illustrated recovery and lid-close flow. The current menu bar has only the eye, a right-click menu, and double-click start/end; duration is configured in Settings." width="880">
-</p>
-
 ## Install
 
 Requires macOS 26 or later on an Apple Silicon Mac, and Xcode with Swift 6.2
