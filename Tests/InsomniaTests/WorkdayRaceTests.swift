@@ -1,0 +1,179 @@
+import Foundation
+@testable import Insomnia
+import XCTest
+
+/// Records the single Workday timer and lets a test fire it on demand.
+@MainActor
+private final class RecordingWorkdayScheduler: WorkdayScheduling {
+    private(set) var scheduled: [(date: Date, body: @MainActor () -> Void)] = []
+    private(set) var cancelCount = 0
+    var scheduledDates: [Date] { scheduled.map(\.date) }
+    var isScheduled: Bool { !scheduled.isEmpty }
+
+    func schedule(at date: Date, _ body: @escaping @MainActor () -> Void) {
+        scheduled.append((date, body))
+    }
+
+    func cancel() {
+        cancelCount += 1
+        scheduled.removeAll()
+    }
+
+    @discardableResult
+    func fireFirst() -> Bool {
+        guard !scheduled.isEmpty else { return false }
+        let next = scheduled.removeFirst()
+        next.body()
+        return true
+    }
+}
+
+@MainActor
+final class WorkdayRaceTests: XCTestCase {
+    private static func monday(_ hour: Int) -> Date {
+        Calendar(identifier: .gregorian).date(from: DateComponents(
+            timeZone: StatusItemController.beijing, year: 2026, month: 12, day: 21, hour: hour
+        ))!
+    }
+
+    /// Same wiring as `Harness.makeManager`, with a workday scheduler the
+    /// test can inspect and fire.
+    private func makeManager(h: Harness, scheduler: RecordingWorkdayScheduler) -> SessionManager {
+        let c = h.clock
+        let lid = h.clamshell
+        let table = h.processes
+        return SessionManager(
+            paths: h.home.paths,
+            sleepGuard: h.guardFake,
+            processControl: h.procs,
+            backstop: h.backstop,
+            audio: h.audio,
+            display: h.display,
+            keyboard: h.keyboard,
+            appNap: h.appNap,
+            displayAssertions: NoopDisplayAssertions(),
+            notifier: h.notifier,
+            clamshell: { lid.closed },
+            closedLidSleep: h.lidSleep,
+            closedLidWatcher: h.lidWatcher,
+            workdayLidWatcher: h.workdayLidWatcher,
+            workdayScheduler: scheduler,
+            lidAtDesk: { lid.closed == true && lid.atDesk },
+            externalDisplay: { lid.externalDisplay },
+            clock: { c.now },
+            processLookup: { table.lookup($0) },
+            recoveryLockTimeout: 0.3,
+            recoveryRetryDelay: 60,
+            closedLidSleepConfirmDelay: 0,
+            displayNotifications: h.displayCenter,
+            reassertDelay: .seconds(3600),
+            keptRecheckDelay: .seconds(3600),
+            keptRecheckSlowDelay: .seconds(3600),
+            bootSession: SignalProcessControl.bootSession
+        )
+    }
+
+    private func waitUntil(_ timeout: TimeInterval = 2, _ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            await Task.yield()
+        }
+        return condition()
+    }
+
+    /// Switching Run Mode to Hours while Workday's automatic start is waiting
+    /// in `pmset disablesleep 1` must abort that start, leave sleep enabled,
+    /// and schedule nothing.
+    func testStoppingWorkdayDuringSleepSettleCancelsInFlightStart() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+
+        let settle = AsyncGate()
+        h.guardFake.sleepGate = settle
+        m.startWorkdayMode()
+        await settle.waitUntilStarted()
+        XCTAssertTrue(h.guardFake.calls.contains("disablesleep 1"))
+        XCTAssertFalse(m.isActive)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+
+        m.updateConfig { $0.defaultEndsWorkday = false }
+        XCTAssertFalse(m.workdayModeEnabled)
+        await settle.open()
+        let restored = await waitUntil { h.guardFake.calls.contains("disablesleep 0") }
+        XCTAssertTrue(restored, "the cancelled start must undo the sleep it disabled")
+        await m.waitForQueuedWork()
+        for _ in 0..<5 { await Task.yield() }
+
+        XCTAssertFalse(m.isActive)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
+        XCTAssertFalse(scheduler.isScheduled, "no next 07:00 must be scheduled")
+    }
+
+    /// A failed automatic start while today's window is still open retries
+    /// shortly instead of giving up until the next workday 07:00.
+    func testFailedWorkdayStartRetriesWithinWindowAndSucceeds() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let monday = Self.monday(10)
+        h.clock.now = monday
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        h.backstop.failArm = true
+
+        m.startWorkdayMode()
+        let retried = await waitUntil { !scheduler.scheduledDates.isEmpty }
+        XCTAssertTrue(retried, "a failed start must schedule a short retry")
+        XCTAssertFalse(m.isActive)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertEqual(scheduler.scheduledDates.first, monday.addingTimeInterval(SessionManager.workdayStartRetryDelay))
+        XCTAssertNotEqual(
+            scheduler.scheduledDates.first,
+            SessionMath.nextWorkdayStart(after: monday, timeZone: StatusItemController.beijing))
+
+        h.backstop.failArm = false
+        h.clock.advance(SessionManager.workdayStartRetryDelay)
+        XCTAssertTrue(scheduler.fireFirst())
+        let next = SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: StatusItemController.beijing)
+        let settled = await waitUntil { m.isActive && scheduler.scheduledDates.first == next }
+        XCTAssertTrue(settled, "the retry must start a session and arm the next 07:00")
+    }
+
+    /// Once Workday mode is closed, a retry scheduled by an earlier failure
+    /// must not start a session or schedule another attempt.
+    func testFailedWorkdayStartDoesNotRetryAfterModeClosed() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        h.backstop.failArm = true
+
+        m.startWorkdayMode()
+        let retried = await waitUntil { !scheduler.scheduledDates.isEmpty }
+        XCTAssertTrue(retried)
+        let staleRetry = scheduler.scheduled[0].body
+
+        m.updateConfig { $0.defaultEndsWorkday = false }
+        XCTAssertFalse(scheduler.isScheduled, "stopping the mode must cancel the retry")
+
+        // Even if a stale timer callback got through, the mode check stops it.
+        staleRetry()
+        await m.waitForQueuedWork()
+        for _ in 0..<5 { await Task.yield() }
+
+        XCTAssertFalse(m.isActive)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertFalse(scheduler.isScheduled)
+    }
+}

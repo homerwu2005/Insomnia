@@ -81,7 +81,9 @@ struct StatusRootView: View {
         Self.eyeAccessibilityValue(
             running: isRunning,
             style: manager.config.countdownStyle,
-            endTime: manager.countdownText
+            // Only subscribe to the 1 Hz text when the chosen style actually
+            // uses it. Time left stays in the right-click menu.
+            endTime: manager.config.countdownStyle == .endTime ? manager.countdownText : ""
         )
     }
 

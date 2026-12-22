@@ -49,7 +49,7 @@ enum L10n {
         "Countdown: %@": "倒计时：%@",
         "Time left": "剩余时间",
         "End time": "结束时间",
-        "What the countdown shows in the Compact panel and right-click menu": "倒计时在 Compact 面板和右键菜单中显示的内容",
+        "What the countdown shows in the right-click menu": "倒计时在右键菜单中显示的内容",
         "Off: the eye alone shows a session, open while one runs and closed when none does. Right-click it for the time left and End session.": "关闭：仅用眼睛图标表示会话，运行时张开、未运行时闭合。右键查看剩余时间和结束会话。",
         "Keep the screen on and unlocked": "保持屏幕开启且不锁定",
         "Play a sound when you start or end a session": "开始或结束会话时播放提示音",

@@ -509,7 +509,13 @@ echo "signed $("$CODESIGN" -dv "$NEW_APP" 2>&1 | "$GREP" -i identifier || true)"
 # instead. It does not depend on the path, so it still holds
 # once the bundle is at $APP. The app reads the same text through the
 # Security framework (CodeRequirement.swift) to recognise this plist.
-REQUIREMENT="$("$CODESIGN" -d -r- "$NEW_APP" 2>&1 | "$SED" -n 's/^#\{0,1\} *designated => //p' | "$HEAD" -n 1)"
+REQUIREMENT=""
+# Under `set -euo pipefail` a failed codesign/head/sed in an assignment would
+# exit before the message below; a condition (or `|| true`) keeps the friendly
+# error reachable.
+if ! REQUIREMENT="$("$CODESIGN" -d -r- "$NEW_APP" 2>&1 | "$SED" -n 's/^#\{0,1\} *designated => //p' | "$HEAD" -n 1)"; then
+  REQUIREMENT=""
+fi
 if [[ -z "$REQUIREMENT" ]]; then
   echo "could not read the designated requirement of the new bundle ('codesign -d -r-'); the LaunchAgent cannot pin it. $SUDOERS is installed; the app at $APP and the LaunchAgent were not touched." >&2
   exit 1
@@ -1074,8 +1080,14 @@ where the next login loads it from"
   if [[ "$after" != no ]]; then
     bounded "$LAUNCHCTL" bootout "gui/$UID_NUM/$LABEL" || true
     unloaded="$(loaded_state)"
-    stopped="$stopped
+    if [[ "$unloaded" == no ]]; then
+      stopped="$stopped
 The new job was unloaded again (launchctl print confirms)."
+    else
+      stopped="$stopped
+Unloading the new job was not confirmed (launchctl print: $unloaded); the
+previous bundle is not put back while the job may still pin this build."
+    fi
   fi
   # Undo the swap first, so whatever job runs next (the previous plist
   # reloaded below, or loaded at the next login) finds the build it pins.

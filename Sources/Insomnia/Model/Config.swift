@@ -219,6 +219,7 @@ struct Config: Codable, Equatable, Sendable {
     private enum LegacyCodingKeys: String, CodingKey {
         case defaultEndsToday
         case todayEndHour
+        case oneClickStart
     }
 
     /// Drops C0/C1 controls, DEL and bidi marks, then caps by characters.
@@ -281,6 +282,12 @@ struct Config: Codable, Equatable, Sendable {
         let decodedHour = try c.decodeIfPresent(Int.self, forKey: .workdayEndHour)
             ?? (try? legacy.decodeIfPresent(Int.self, forKey: .todayEndHour)) ?? d.workdayEndHour
         workdayEndHour = min(max(decodedHour, SessionMath.workdayStartHour + 1), 23)
+        // oneClickStart was removed. A config that chose one-click start and
+        // turned double click off would otherwise leave the eye with no
+        // action, so keep that old choice usable as a double click.
+        if (try? legacy.decodeIfPresent(Bool.self, forKey: .oneClickStart)) == true {
+            doubleClickToggles = true
+        }
         // A style this build does not know falls back to the time left; one
         // bad key must not cost the user the rest of the config.
         countdownStyle = (try? c.decodeIfPresent(CountdownStyle.self, forKey: .countdownStyle)) ?? d.countdownStyle

@@ -565,6 +565,19 @@ final class SessionManager {
     @ObservationIgnored private let workdayScheduler: any WorkdayScheduling
     @ObservationIgnored private var workdayNextStart: Date?
     @ObservationIgnored private var workdayStartPending = false
+    /// Incremented whenever Workday mode stops (and when it starts fresh), so
+    /// an automatic start already in flight can tell the mode was closed while
+    /// it waited for the backstop or `pmset disablesleep 1`.
+    @ObservationIgnored private var workdayGeneration = 0
+    /// Consecutive failed automatic starts inside one workday window, to
+    /// bound the short retries after a failure.
+    @ObservationIgnored private var workdayRetryCount = 0
+    /// Delay before retrying a failed automatic start while the window is
+    /// still open (`evaluateWorkdayMode`).
+    static let workdayStartRetryDelay: TimeInterval = 30
+    /// Maximum consecutive short retries inside one window; after that the
+    /// next attempt waits for the next workday 07:00.
+    static let workdayStartRetryLimit = 20
     @ObservationIgnored private var countdownTimer: Timer?
     @ObservationIgnored private var retryTimer: Timer?
     /// True from the moment every display sleeps until one wakes. Kept
@@ -1482,6 +1495,8 @@ final class SessionManager {
             evaluateWorkdayMode()
             return
         }
+        workdayGeneration += 1
+        workdayRetryCount = 0
         workdayModeEnabled = true
         workdayLidWatcher.onChange = { [weak self] closed in
             guard !closed else { return }
@@ -1494,6 +1509,10 @@ final class SessionManager {
     /// Manual stop and quit close Workday mode. A timer end goes through
     /// `end(.timer)` and leaves it on for the next workday.
     func stopWorkdayMode() {
+        // Invalidate any automatic start already in flight, even one waiting
+        // inside `pmset disablesleep 1`, and any retry owed for a failure.
+        workdayGeneration += 1
+        workdayRetryCount = 0
         guard workdayModeEnabled else { return }
         workdayModeEnabled = false
         workdayLidWatcher.onChange = nil
@@ -1501,6 +1520,26 @@ final class SessionManager {
         workdayScheduler.cancel()
         workdayNextStart = nil
         workdayStartPending = false
+    }
+
+    /// Whether an automatic Workday start captured with `generation` is
+    /// still wanted. Checked after every await so closing the mode mid-start
+    /// cannot leave a session or disabled sleep behind.
+    private func workdayStartInvalidated(generation: Int) -> Bool {
+        workdayGeneration != generation
+            || !workdayModeEnabled
+            || !config.defaultEndsWorkday
+            || quitRequested
+            || pendingEnd != nil
+    }
+
+    /// Whether `now` is inside the active Workday start window with the lid
+    /// open.
+    private func isWorkdayStartWindowOpen(at now: Date) -> Bool {
+        guard let remaining = SessionMath.workdayRemaining(
+            now: now, endHour: config.workdayEndHour, timeZone: StatusItemController.beijing
+        ), remaining >= SessionMath.minimumDuration, clamshell() == false else { return false }
+        return true
     }
 
     /// Re-check the window after settings change, lid open, wake or timer.
@@ -1515,14 +1554,35 @@ final class SessionManager {
             scheduleNextWorkdayStart(after: now)
             return
         }
+        let generation = workdayGeneration
         workdayScheduler.cancel()
         workdayNextStart = nil
         workdayStartPending = true
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.start(duration: remaining)
-            self.workdayStartPending = false
-            if self.workdayModeEnabled { self.scheduleNextWorkdayStart(after: self.clock()) }
+            let started = await self.tryStart(duration: remaining, workdayGeneration: generation)
+            if self.workdayGeneration == generation { self.workdayStartPending = false }
+            guard self.workdayModeEnabled,
+                  self.workdayGeneration == generation,
+                  self.config.defaultEndsWorkday,
+                  !self.quitRequested,
+                  self.pendingEnd == nil,
+                  !self.isEnding else { return }
+            let after = self.clock()
+            if started || !self.isWorkdayStartWindowOpen(at: after) {
+                self.workdayRetryCount = 0
+                self.scheduleNextWorkdayStart(after: after)
+                return
+            }
+            // A failed start while today's window is still open gets a short
+            // retry instead of waiting for the next workday 07:00. Bounded so
+            // a persistent failure cannot spin.
+            self.workdayRetryCount += 1
+            if self.workdayRetryCount <= Self.workdayStartRetryLimit {
+                self.scheduleWorkdayStartRetry(after: after)
+            } else {
+                self.scheduleNextWorkdayStart(after: after)
+            }
         }
     }
 
@@ -1536,14 +1596,27 @@ final class SessionManager {
         }
     }
 
-    func start(duration: TimeInterval) async {
-        _ = await tryStart(duration: duration)
+    /// Retry a failed automatic start shortly while today's window is open.
+    /// `workdayNextStart` holds the single pending fire date, so a retry
+    /// replaces the 07:00 timer and is deduplicated against itself.
+    private func scheduleWorkdayStartRetry(after now: Date) {
+        guard workdayModeEnabled else { return }
+        let retry = now.addingTimeInterval(Self.workdayStartRetryDelay)
+        if let workdayNextStart, workdayNextStart == retry { return }
+        workdayNextStart = retry
+        workdayScheduler.schedule(at: retry) { [weak self] in
+            self?.evaluateWorkdayMode()
+        }
+    }
+
+    func start(duration: TimeInterval, workdayGeneration: Int? = nil) async {
+        _ = await tryStart(duration: duration, workdayGeneration: workdayGeneration)
     }
 
     /// `start`, returning whether this call started the session: false when
     /// it was ignored, refused, abandoned or failed (`SessionCommand`
     /// reports it).
-    func tryStart(duration: TimeInterval) async -> Bool {
+    func tryStart(duration: TimeInterval, workdayGeneration: Int? = nil) async -> Bool {
         guard !quitRequested else {
             Log.info("start ignored: quit requested")
             return false
@@ -1552,8 +1625,12 @@ final class SessionManager {
             fail(Self.endPendingRefusal)
             return false
         }
+        if let workdayGeneration, workdayStartInvalidated(generation: workdayGeneration) {
+            Log.info("workday start ignored: workday mode closed meanwhile")
+            return false
+        }
         let ticket = endTicket
-        let started = await exclusive("start") { await self.performStart(duration: duration, ticket: ticket) }
+        let started = await exclusive("start") { await self.performStart(duration: duration, ticket: ticket, workdayGeneration: workdayGeneration) }
         // A start that goes through before a refused launch reconcile runs
         // again drops that reconcile, and takes over its check.
         await settleEarlierCommand()
@@ -1561,7 +1638,7 @@ final class SessionManager {
         return false
     }
 
-    private func performStart(duration: TimeInterval, ticket: Int) async -> Bool {
+    private func performStart(duration: TimeInterval, ticket: Int, workdayGeneration: Int?) async -> Bool {
         guard session == nil else {
             Log.info("start ignored: session already active")
             return false
@@ -1574,6 +1651,10 @@ final class SessionManager {
         // retry, which would stop a session started now.
         guard pendingEnd == nil else {
             fail(Self.endPendingRefusal)
+            return false
+        }
+        if let workdayGeneration, workdayStartInvalidated(generation: workdayGeneration) {
+            Log.info("workday start abandoned: workday mode closed meanwhile")
             return false
         }
         // The person wants the Mac awake now.
@@ -1615,6 +1696,11 @@ final class SessionManager {
             fail(L10n.tr("could not arm backstop: %@", error.localizedDescription))
             return false
         }
+        if let workdayGeneration, workdayStartInvalidated(generation: workdayGeneration) {
+            rollBackStart(journal: journalBefore, session: sessionBefore)
+            Log.info("workday start abandoned before disabling sleep: workday mode closed meanwhile")
+            return false
+        }
         guard endTicket == ticket else {
             rollBackStart(journal: journalBefore, session: sessionBefore)
             Log.info("start abandoned before disabling sleep: end requested meanwhile")
@@ -1640,6 +1726,13 @@ final class SessionManager {
             // requested runs next and restores from that journal; the session
             // is never surfaced.
             Log.info("start abandoned after disabling sleep: end requested meanwhile; journal left for it")
+            return false
+        }
+        if let workdayGeneration, workdayStartInvalidated(generation: workdayGeneration) {
+            // No end was requested for this cancellation, so nothing else
+            // would restore the sleep just disabled or remove session.json.
+            Log.info("workday start abandoned after disabling sleep: workday mode closed meanwhile; undoing the start")
+            _ = await performEnd(reason: .startFailed)
             return false
         }
 

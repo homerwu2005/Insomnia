@@ -668,6 +668,62 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.log().contains("malformed"), fx.log())
     }
 
+    /// state.json in property-list formats plutil accepts but the app's
+    /// JSONDecoder cannot read, plus JSON with non-JSON leading bytes.
+    static func nonJSONJournalBytes() throws -> [(name: String, bytes: Data, appRefuses: Bool)] {
+        let journal: [String: Any] = [
+            "sleepDisabledByUs": true, "lowPowerSetByUs": false,
+            "frozenProcesses": [], "dockerFrozen": false,
+        ]
+        let json = Data(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#.utf8)
+        return [
+            ("XML plist", try PropertyListSerialization.data(fromPropertyList: journal, format: .xml, options: 0), true),
+            ("binary plist", try PropertyListSerialization.data(fromPropertyList: journal, format: .binary, options: 0), true),
+            // JSONDecoder happens to accept a UTF-8 BOM; the scripts still
+            // refuse it, as session_shape_problems refuses a BOM-led session.
+            ("BOM before JSON", Data([0xEF, 0xBB, 0xBF]) + json, false),
+            ("NUL before JSON", Data([0x00]) + json, true),
+        ]
+    }
+
+    /// These journals are in a format the app refuses or that fails the raw
+    /// JSON-byte check; the backstop must not undo a single entry on the
+    /// strength of plutil's converted view.
+    func testBackstopRejectsNonJSONJournalBytes() throws {
+        for item in try Self.nonJSONJournalBytes() {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            if item.appRefuses {
+                XCTAssertThrowsError(try Store.makeDecoder().decode(RuntimeState.self, from: item.bytes), "\(item.name): the app reads it")
+            }
+            try f.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
+            try item.bytes.write(to: f.state)
+
+            let r = try f.run(f.backstop)
+
+            XCTAssertNotEqual(r.status, 0, "\(item.name): \(r.stderr + f.log())")
+            XCTAssertEqual(f.calls(), [], "\(item.name): no undo from a non-JSON journal")
+            XCTAssertEqual(try Data(contentsOf: f.state), item.bytes, "\(item.name): evidence kept")
+            XCTAssertTrue(f.exists(f.session), "\(item.name): evidence kept")
+            XCTAssertTrue(f.log().contains("not a JSON object") || f.log().contains("malformed"), "\(item.name): \(f.log())")
+        }
+    }
+
+    /// Both journal checks and the final publish use the fixed HEAD, not one
+    /// from PATH; a PATH head that fails must not change the run.
+    func testBackstopDoesNotUseHeadFromPATH() throws {
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false,"keptDisplayUnderLowPower":0.8,"keptDisplayReadLit":0.6,"keptDisplayUnderLowPowerBoot":"old"}"#)
+        let shadow = fx.root.appendingPathComponent("path-head", isDirectory: true)
+        try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: true)
+        try TestScripts.write("#!/bin/bash\nprintf 'PATH head %s\\n' \"$*\" >> \"\(fx.callsLog.path)\"\nexec /usr/bin/head \"$@\"\n", to: shadow.appendingPathComponent("head"))
+
+        let r = try fx.run(fx.backstop, extraEnvironment: ["PATH": "\(shadow.path):/usr/bin:/bin:/usr/sbin:/sbin"])
+
+        XCTAssertEqual(r.status, 0, r.stderr + fx.log())
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("PATH head") }, "\(fx.calls())")
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+    }
+
     func testExpiredSessionWithMissingJournalRunsNothingPrivileged() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
 
@@ -1904,8 +1960,10 @@ final class RecoveryScriptTests: XCTestCase {
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
         XCTAssertTrue(fx.calls().contains("sudo -n \(fx.fakePmset) -a disablesleep 0"), "\(fx.calls())")
-        XCTAssertTrue(fx.calls().contains("launchctl bootout gui/\(fx.uid) \(fx.plist.path)"), "\(fx.calls())")
+        XCTAssertTrue(fx.calls().contains("launchctl bootout gui/\(fx.uid)/com.insomnia.backstop"), "boot out by service target: \(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl bootout gui/\(fx.uid) \(fx.home.path)") }, "\(fx.calls())")
         XCTAssertTrue(fx.calls().contains("sudo rm -f \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo -n test -e") }, "an existing rule needs no sudo probe: \(fx.calls())")
         XCTAssertFalse(fx.exists(fx.plist))
         XCTAssertFalse(fx.exists(fx.sudoers))
         XCTAssertFalse(fx.exists(fx.app))
@@ -1915,6 +1973,34 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.config), "config.json survives without --purge")
         XCTAssertTrue(fx.exists(fx.logFile), "logs survive without --purge")
         XCTAssertTrue(fx.exists(fx.appsDir), "only the bundle goes, not its parent")
+    }
+
+    /// A missing or damaged plist must not turn the bootout into an EIO: the
+    /// service target names the job whether or not its plist is readable.
+    func testUninstallBootsOutByServiceTargetWhenThePlistIsMissing() throws {
+        try fx.installMachinery()
+        try FileManager.default.removeItem(at: fx.plist)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+
+        let r = try fx.run(fx.uninstall)
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertTrue(fx.calls().contains("launchctl bootout gui/\(fx.uid)/com.insomnia.backstop"), "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl bootout gui/\(fx.uid) \(fx.home.path)") }, "\(fx.calls())")
+    }
+
+    /// Without a rule there is nothing to remove, and finding that out must
+    /// not prompt for a password.
+    func testUninstallChecksAMissingSudoersRuleWithoutAPasswordPrompt() throws {
+        try fx.installMachinery()
+        try FileManager.default.removeItem(at: fx.sudoers)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+
+        let r = try fx.run(fx.uninstall)
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertTrue(fx.calls().contains("sudo -n test -e \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains("sudo rm -f \(fx.sudoers.path)"), "\(fx.calls())")
     }
 
     func testUninstallPurgeRemovesOwnedFilesAndEmptyDirectoriesOnly() throws {
@@ -1949,6 +2035,7 @@ final class RecoveryScriptTests: XCTestCase {
             "session-command.4242-17.request", "session-command.4242-17.reply",
             ".backstop.4242.1.pid", ".backstop.4242.1.rc", ".backstop.4242.read",
             ".backstop-resume.4242", ".state.json.backstop.4242",
+            ".backstop.a1B2c3",   // backstop.sh's private_tmp(".backstop.XXXXXX") probe
         ]
         for name in names {
             try "scratch".write(to: fx.home.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -2622,6 +2709,28 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertTrue(f.exists(f.app), json)
             XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json)
             XCTAssertTrue(r.stderr.contains("malformed") || r.stderr.contains("not a JSON object"), r.stderr)
+        }
+    }
+
+    /// Even a backstop stub that claims success cannot make uninstall act on
+    /// a journal that is not valid JSON bytes.
+    func testUninstallRejectsNonJSONJournalBytesEvenWhenBackstopExitsZero() throws {
+        for item in try Self.nonJSONJournalBytes() {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            try f.installMachinery()
+            try TestScripts.write("#!/bin/bash\nexit 0\n", to: f.backstop, executable: false)
+            try item.bytes.write(to: f.state)
+
+            let r = try f.run(f.uninstall, ["--purge"])
+
+            XCTAssertNotEqual(r.status, 0, "\(item.name): \(r.stderr + r.stdout)")
+            XCTAssertFalse(f.calls().contains { $0.hasPrefix("launchctl") || $0.hasPrefix("sudo rm") }, "\(item.name): \(f.calls())")
+            XCTAssertEqual(try Data(contentsOf: f.state), item.bytes, "\(item.name)")
+            for kept in [f.plist, f.sudoers, f.app, f.config] {
+                XCTAssertTrue(f.exists(kept), "\(item.name): \(kept.path)")
+            }
+            XCTAssertTrue(r.stderr.contains("not a JSON object") || r.stderr.contains("malformed"), "\(item.name): \(r.stderr)")
         }
     }
 
@@ -3975,6 +4084,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.config))
         XCTAssertTrue(fx.exists(fx.lock))
         XCTAssertTrue(r.stderr.contains("still loaded"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("Run 'launchctl bootout gui/\(fx.uid)/com.insomnia.backstop' yourself"), r.stderr)
+        XCTAssertFalse(r.stderr.contains(fx.plist.path), "the failed path-based bootout is not suggested again: \(r.stderr)")
     }
 
     func testUninstallPurgeKeepsLockInode() throws {
@@ -4785,6 +4896,26 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stderr.contains(fx.sudoers.path), r.stderr)
     }
 
+    /// A codesign -d -r- that fails must reach the friendly error, not exit
+    /// from the piped assignment under `set -euo pipefail`.
+    func testInstallStopsWithFriendlyErrorWhenTheDesignatedRequirementCannotBeRead() throws {
+        try fx.prepareInstall()
+        try fx.writePreviousApp()
+        try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("codesign", "designated-fails")
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("could not read the designated requirement"), r.stderr)
+        XCTAssertTrue(r.stderr.contains(fx.sudoers.path), r.stderr)
+        XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous", "the previous bundle was never touched")
+        XCTAssertEqual(try fx.contents(of: fx.appsDir), ["Insomnia.app"], "the staged build is discarded")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl") }, "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo -n \(fx.fakePmset)") }, "\(fx.calls())")
+    }
+
     /// A first install whose agent cannot load leaves what was there before:
     /// no bundle at $APP, rather than a bundle no agent pins.
     func testInstallWithNoPreviousAppLeavesNoneWhenTheAgentCannotLoad() throws {
@@ -5249,6 +5380,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: previous.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "previous\n")
         XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "trusted", "the trusted plist was never modified")
         XCTAssertTrue(r.stderr.contains("not confirmed (launchctl print: yes)"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("unloading it was not confirmed (launchctl print: yes)"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("was unloaded again"), "print still lists the job: \(r.stderr)")
         XCTAssertTrue(r.stderr.contains("stays at \(fx.app.path)"), r.stderr)
         XCTAssertTrue(r.stderr.contains("kept at \(previous.path)"), r.stderr)
         XCTAssertTrue(r.stderr.contains("is writable and rerun"), r.stderr)
@@ -6825,6 +6958,9 @@ private final class ScriptFixture {
         mode="$(cat "\(r)/sudo.mode" 2>/dev/null || echo ok)"
         \(sudoHangHere())
         \(lockHeldHere())
+        # uninstall.sh probes a missing rule with `sudo -n test -e`: strip
+        # the -n and run the same fixture-only test as the plain form.
+        if [[ "${1:-}" == -n && "${2:-}" == test ]]; then shift; fi
         # "ignore-term" and "closes-fd9" behave like a pmset that ignores
         # SIGTERM: they live until the test creates the release file (or the
         # fixture is destroyed, or a 60 s wall-clock watchdog), so a test decides when
@@ -6997,6 +7133,8 @@ private final class ScriptFixture {
         // "requirement-verify-fails" only the
         // `-R=` form (the agent's pinned check). A path listed in
         // codesign.rejects (see `rejectSignature(of:)`) fails every form.
+        // Mode "designated-fails": `-d -r-` exits 1 without printing a
+        // requirement, the way a broken or unreadable signature does.
         // Mode "verify-hangs": `--verify` never answers (see hangHere);
         // "verify-hangs-under-lock": only while someone holds the recovery
         // lock. `--verify -R=<requirement> <pid>`, which install.sh and
@@ -7033,7 +7171,8 @@ private final class ScriptFixture {
         last=""; deep=0; pinned=0; for a in "$@"; do last="$a"; [[ "$a" == --deep ]] && deep=1; [[ "$a" == -R=* ]] && pinned=1; done
         for a in "$@"; do
           case "$a" in
-            -r-) echo "Executable=$last/Contents/MacOS/Insomnia" >&2; echo '# designated => \(requirement)' >&2; exit 0 ;;
+            -r-) if [[ "$mode" == designated-fails ]]; then echo "codesign: cannot read designated requirement" >&2; exit 1; fi
+                 echo "Executable=$last/Contents/MacOS/Insomnia" >&2; echo '# designated => \(requirement)' >&2; exit 0 ;;
             -dvv) echo "Executable=$last/Contents/MacOS/Insomnia" >&2; echo "Identifier=com.kgarg.insomnia" >&2
                   case "$signing" in
                     developer-id:*) echo "Authority=Developer ID Application: Tester (${signing#developer-id:})" >&2

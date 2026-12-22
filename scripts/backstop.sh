@@ -745,12 +745,21 @@ record_text_problems() { # file
   return 0
 }
 
+# plutil also reads XML and binary property lists, which the app's
+# JSONDecoder refuses. Check the file's own bytes as well as plutil's JSON
+# view, the same way session_shape_problems checks session.json, so an
+# undone journal is one the app can read back.
+is_json_object_file() { # file
+  [[ "$(LC_ALL=C "$TR" -d ' \t\r\n' < "$1" 2>/dev/null | "$HEAD" -c 1)" == "{" ]] || return 1
+  [[ "$("$PLUTIL" -convert json -o - "$1" 2>/dev/null | "$HEAD" -c 1)" == "{" ]]
+}
+
 # Prints one line per way the journal does not have the shape the app writes
 # (RuntimeState.swift). Present keys must have the right type; a JSON null is
 # the same as an absent optional (Swift decodeIfPresent).
 journal_shape_problems() { # file
   local f="$1" key t i n
-  if [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]]; then
+  if ! is_json_object_file "$f"; then
     echo "state.json is not a JSON object"
     return 0
   fi
@@ -1169,7 +1178,7 @@ prepare_low_power_off() {
   fi
   if (( ok == 1 )); then
     [[ "$("$PLUTIL" -convert json -o - "$tmp" 2>/dev/null | "$HEAD" -c 1)" == "{" ]] || ok=0
-    [[ "$(head -c 1 "$tmp")" == "{" ]] || ok=0
+    [[ "$("$HEAD" -c 1 "$tmp")" == "{" ]] || ok=0
   fi
   if (( ok == 1 )); then
     "$MV" -f "$tmp" "$STATE" || ok=0
@@ -1540,9 +1549,9 @@ if (( changed == 1 )); then
     "$PLUTIL" -replace appNapOverrides -json "[$kept_app_nap]" "$tmp" >/dev/null 2>&1 || publish_ok=0
   fi
   if (( publish_ok == 1 )); then
-    # plutil keeps JSON files as JSON; make sure the result is still one.
-    [[ "$("$PLUTIL" -convert json -o - "$tmp" 2>/dev/null | "$HEAD" -c 1)" == "{" ]] || publish_ok=0
-    [[ "$(head -c 1 "$tmp")" == "{" ]] || publish_ok=0
+    # plutil keeps JSON files as JSON; make sure the result is still one,
+    # including the file's own bytes, not just plutil's converted view.
+    is_json_object_file "$tmp" || publish_ok=0
   fi
   if (( publish_ok == 1 )); then
     "$MV" -f "$tmp" "$STATE" || publish_ok=0

@@ -248,7 +248,7 @@ struct SettingsView: View {
                 Text(L10n.tr("Time left")).tag(CountdownStyle.remaining)
                 Text(L10n.tr("End time")).tag(CountdownStyle.endTime)
             }
-            .help(L10n.tr("What the countdown shows in the Compact panel and right-click menu"))
+            .help(L10n.tr("What the countdown shows in the right-click menu"))
             // Apply it now if a session is running.
             .onChange(of: manager.config.countdownStyle) { manager.countdownStyleChanged() }
             Picker(L10n.tr("Language").l10n, selection: manager.binding(\.language)) {
@@ -272,7 +272,7 @@ struct SettingsView: View {
                     Text(AppBuild.current.label)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                        .underline()
                 }
             }
             if LidSimulationBuild.isCompiledIn {

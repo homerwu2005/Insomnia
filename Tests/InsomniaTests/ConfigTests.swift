@@ -141,6 +141,20 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(c.workdayEndHour, 8)
     }
 
+    func testLegacyOneClickStartKeepsTheEyeActionable() throws {
+        let c = try Store.makeDecoder().decode(
+            Config.self,
+            from: Data(#"{"oneClickStart":true,"doubleClickToggles":false}"#.utf8)
+        )
+        XCTAssertTrue(c.doubleClickToggles)
+
+        let off = try Store.makeDecoder().decode(
+            Config.self,
+            from: Data(#"{"oneClickStart":false,"doubleClickToggles":false}"#.utf8)
+        )
+        XCTAssertFalse(off.doubleClickToggles)
+    }
+
     func testTodayHourClampsOnDecode() throws {
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"workdayEndHour":30}"#.utf8)).workdayEndHour, 23)
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: Data(#"{"workdayEndHour":-1}"#.utf8)).workdayEndHour, 8)

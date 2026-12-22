@@ -451,11 +451,19 @@ record_text_problems() { # file
   return 0
 }
 
+# plutil also reads XML and binary property lists, which the app's
+# JSONDecoder refuses. Check the file's own bytes as well as plutil's JSON
+# view, the same way session_shape_problems checks session.json.
+is_json_object_file() { # file
+  [[ "$(LC_ALL=C "$TR" -d ' \t\r\n' < "$1" 2>/dev/null | "$HEAD" -c 1)" == "{" ]] || return 1
+  [[ "$("$PLUTIL" -convert json -o - "$1" 2>/dev/null | "$HEAD" -c 1)" == "{" ]]
+}
+
 # Shape check, same rules as backstop.sh: a JSON object whose known keys have
 # the types RuntimeState.swift writes; null counts as absent.
 journal_shape_problems() { # file
   local f="$1" key t i n
-  if [[ "$("$PLUTIL" -convert json -o - "$f" 2>/dev/null | "$HEAD" -c 1)" != "{" ]]; then
+  if ! is_json_object_file "$f"; then
     echo "state.json is not a JSON object"
     return 0
   fi
@@ -1058,7 +1066,10 @@ list_unrecorded_app_nap
 # every recovery file intact.
 step "Removing LaunchAgent"
 bootout_rc=0
-bounded "$LAUNCHCTL" bootout "gui/$UID_NUM" "$PLIST" || bootout_rc=$?
+# Boot out by service target, not by plist path: launchctl returns EIO for a
+# missing or damaged plist even when the job is loaded, and that would leave
+# no way to unload it. UID_NUM is checked against $ID -ru above.
+bounded "$LAUNCHCTL" bootout "gui/$UID_NUM/$LABEL" || bootout_rc=$?
 # `launchctl print` exits 113 only when the service is not loaded; 0 means
 # still loaded and anything else means launchd could not be asked. 124 from
 # either call means it did not answer within CALL_TIMEOUT_SECONDS.
@@ -1072,7 +1083,7 @@ if (( print_rc != 113 )); then
   else
     echo "launchctl bootout exited $bootout_rc and 'launchctl print' exited $print_rc; cannot tell whether $LABEL is still loaded." >&2
   fi
-  echo "Nothing was removed. Run 'launchctl bootout gui/$UID_NUM $PLIST' yourself, then rerun." >&2
+  echo "Nothing was removed. Run 'launchctl bootout gui/$UID_NUM/$LABEL' yourself, then rerun." >&2
   exit 1
 fi
 "$RM" -f "$PLIST"
@@ -1088,7 +1099,8 @@ done
 if [[ -d "$CANDIDATE_DIR" && ! -L "$CANDIDATE_DIR" ]]; then "$RMDIR" "$CANDIDATE_DIR" 2>/dev/null || true; fi
 
 step "Removing $SUDOERS (requires your password)"
-if [[ -e "$SUDOERS" ]] || "$SUDO" test -e "$SUDOERS"; then
+# -n keeps a missing rule from prompting for a password just to answer no.
+if [[ -e "$SUDOERS" ]] || "$SUDO" -n test -e "$SUDOERS"; then
   "$SUDO" rm -f "$SUDOERS"
 fi
 
@@ -1147,6 +1159,7 @@ if (( PURGE == 1 )); then
            "$APP_SUPPORT"/session-command.*.request "$APP_SUPPORT"/session-command.*.reply \
            "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc \
            "$APP_SUPPORT"/.backstop.*.read "$APP_SUPPORT"/.backstop-resume.* \
+           "$APP_SUPPORT"/.backstop.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]] \
            "$APP_SUPPORT"/.state.json.backstop*; do
     [[ -e "$f" || -L "$f" ]] || continue
     remove_owned "$f"
