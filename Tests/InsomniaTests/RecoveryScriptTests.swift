@@ -2050,6 +2050,44 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.contents(of: fx.home), [".recovery.lock"])
     }
 
+    /// backstop.sh's `mktemp -d "$APP_SUPPORT/.backstop-resume.XXXXXX"`
+    /// directory holds the `in` and `out` files for one call to the app
+    /// binary. --purge removes only real directories with that exact
+    /// six-alphanumeric suffix, with their contents; similarly named
+    /// directories, ordinary files and symlinks are not removed by it.
+    func testUninstallPurgeRemovesBackstopResumeDirectories() throws {
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        let resume = fx.home.appendingPathComponent(".backstop-resume.ABC123", isDirectory: true)
+        try FileManager.default.createDirectory(at: resume, withIntermediateDirectories: true)
+        try "in\n".write(to: resume.appendingPathComponent("in"), atomically: true, encoding: .utf8)
+        try "out\n".write(to: resume.appendingPathComponent("out"), atomically: true, encoding: .utf8)
+        // Owned scratch file with the same prefix still goes through remove_owned.
+        try "scratch".write(to: fx.home.appendingPathComponent(".backstop-resume.4242"), atomically: true, encoding: .utf8)
+        let elsewhere = fx.root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try "keep".write(to: elsewhere.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        let link = fx.home.appendingPathComponent(".backstop-resume.DEF456")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+        let wrongSuffix = [".backstop-resume.ABC12", ".backstop-resume.ABC1234"]
+        for name in wrongSuffix {
+            let dir = fx.home.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "keep".write(to: dir.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        }
+
+        let r = try fx.run(fx.uninstall, ["--purge"])
+
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertFalse(fx.exists(resume), "the resume directory and its in/out files are gone")
+        XCTAssertFalse(fx.exists(fx.home.appendingPathComponent(".backstop-resume.4242")), "owned scratch files still go")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), elsewhere.path)
+        XCTAssertEqual(try String(contentsOf: elsewhere.appendingPathComponent("keep.txt"), encoding: .utf8), "keep", "a symlink's target is never touched")
+        for name in wrongSuffix {
+            XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(name).appendingPathComponent("keep.txt"), encoding: .utf8), "keep", name)
+        }
+    }
+
     func testUninstallPurgeRemovesHotspotKeychainItemAndNotesAssociation() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
@@ -4952,6 +4990,59 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous")
         XCTAssertEqual(try fx.contents(of: fx.appsDir), ["Insomnia.app"])
         XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "trusted")
+    }
+
+    /// A symlink at .Insomnia.app.previous is not a previous bundle, even
+    /// when it points at a directory: no repair or rollback branch may move
+    /// it to $APP, codesign it, delete it, or follow it when setting a bundle
+    /// aside. Its target is never touched.
+    func testInstallDoesNotTreatASymlinkAtPreviousAppAsABundle() throws {
+        try fx.prepareInstall()
+        let previous = fx.appsDir.appendingPathComponent(".Insomnia.app.previous")
+        let target = fx.root.appendingPathComponent("elsewhere", isDirectory: true)
+        try fx.writeBundle(at: target.appendingPathComponent("Insomnia.app"), marker: "elsewhere")
+        try FileManager.default.createSymbolicLink(at: previous, withDestinationURL: target)
+        let targetBinary = target.appendingPathComponent("Insomnia.app/Contents/MacOS/Insomnia")
+
+        // Recovery unresolved: the branch describing an interrupted swap
+        // must not claim the symlink is a set-aside bundle.
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("sudo", "fail")
+        fx.setMode("launchctl", "loaded")
+
+        let blocked = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(blocked.status, 1, blocked.stderr + blocked.stdout)
+        XCTAssertFalse(fx.exists(fx.app), "the symlink was not moved to $APP")
+        XCTAssertFalse(blocked.stderr.contains("An interrupted install left a build at"), blocked.stderr)
+        XCTAssertFalse(blocked.stderr.contains("restored \(fx.app.path)"), blocked.stderr)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: previous.path), target.path)
+        XCTAssertEqual(try String(contentsOf: targetBinary, encoding: .utf8), "elsewhere\n")
+        XCTAssertFalse(fx.calls().contains { $0.contains(previous.path) }, "no move, codesign or rm on the symlink: \(fx.calls())")
+
+        // Recovery clean, nothing at $APP: the install succeeds and leaves
+        // the symlink and its target alone.
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("sudo", "ok")
+        let clean = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(clean.status, 0, clean.stderr + clean.stdout)
+        XCTAssertEqual(try fx.contents(of: fx.appsDir), [".Insomnia.app.previous", "Insomnia.app"])
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: previous.path), target.path)
+        XCTAssertEqual(try String(contentsOf: targetBinary, encoding: .utf8), "elsewhere\n")
+
+        // With a real bundle at $APP, step 6 must refuse to set it aside
+        // through the symlink instead of moving it into the symlink's target.
+        try fx.writeBundle(at: fx.app, marker: "current")
+        try fx.writeAgentPlist()
+        let blockedSwap = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(blockedSwap.status, 1, blockedSwap.stderr + blockedSwap.stdout)
+        XCTAssertEqual(try fx.installedBinaryFirstLine(), "current")
+        XCTAssertEqual(try fx.contents(of: fx.appsDir), [".Insomnia.app.previous", "Insomnia.app"])
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: previous.path), target.path)
+        XCTAssertEqual(try String(contentsOf: targetBinary, encoding: .utf8), "elsewhere\n")
+        XCTAssertFalse(fx.calls().contains { $0.contains(previous.path) }, "the symlink was never used: \(fx.calls())")
     }
 
     /// A run killed after the second rename leaves its new build at $APP and

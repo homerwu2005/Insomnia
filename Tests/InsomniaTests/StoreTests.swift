@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Insomnia
 
@@ -564,6 +565,27 @@ final class StoreTests: XCTestCase {
         let names = try FileManager.default.contentsOfDirectory(atPath: home.paths.appSupport.path)
         XCTAssertEqual(names.filter { $0.contains(".tmp-") }, [])
         XCTAssertTrue(names.contains("state.json"))
+    }
+
+    /// A rename is only durable once the parent directory is flushed. If that
+    /// directory cannot be opened for fsync, the write reports the failure
+    /// rather than claiming it reached stable storage.
+    func testWriteReportsFailureWhenParentDirectoryCannotBeFlushed() throws {
+        let dir = home.paths.appSupport
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Write + execute, but no read: temp creation and rename still work,
+        // while open(O_RDONLY | O_DIRECTORY) fails with EACCES.
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+
+        XCTAssertThrowsError(try store.saveConfig(Config())) { error in
+            guard case StoreError.syncDirectory(let path, let code) = error else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(path, dir.path)
+            XCTAssertEqual(code, EACCES)
+            XCTAssertTrue(error.localizedDescription.contains(dir.path), error.localizedDescription)
+        }
     }
 
     func testOverwriteReplacesContent() throws {

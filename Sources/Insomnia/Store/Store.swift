@@ -1,8 +1,10 @@
+import Darwin
 import Foundation
 
 /// Atomic JSON persistence for the three files Insomnia keeps on disk.
-/// Writes go to a temp file in the same directory and are renamed into place
-/// so a crash mid-write can never leave a truncated session or state file.
+/// Writes go to a temp file in the same directory and are flushed with
+/// fsync(2) before being renamed into place, then the parent directory is
+/// flushed too, so a power loss cannot leave a truncated or missing file.
 /// The temp file is created mode 0600, so the published file is owner-only
 /// from its first byte; a file written by an older build is tightened when
 /// it is read.
@@ -104,7 +106,9 @@ struct Store: Sendable {
         return try Store.makeDecoder().decode(T.self, from: data)
     }
 
-    /// Atomic write: temp file + rename(2).
+    /// Atomic, durable write: temp file + fsync(2) + rename(2) + fsync(2) of
+    /// the parent directory. The rename is only guaranteed to survive a power
+    /// loss once the directory entry is flushed; a failure there is thrown.
     func write<T: Encodable>(_ value: T, to url: URL) throws {
         let data = try Store.makeEncoder().encode(value)
         let dir = url.deletingLastPathComponent()
@@ -120,6 +124,13 @@ struct Store: Sendable {
             let err = errno
             try? FileManager.default.removeItem(at: tmp)
             throw StoreError.rename(from: tmp.path, to: url.path, errno: err)
+        }
+        let dirFD = open(dir.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard dirFD >= 0 else { throw StoreError.syncDirectory(path: dir.path, errno: errno) }
+        defer { close(dirFD) }
+        while fsync(dirFD) != 0 {
+            if errno == EINTR { continue }
+            throw StoreError.syncDirectory(path: dir.path, errno: errno)
         }
     }
 
@@ -233,6 +244,7 @@ struct Store: Sendable {
 
 enum StoreError: Error, LocalizedError {
     case rename(from: String, to: String, errno: Int32)
+    case syncDirectory(path: String, errno: Int32)
     case corrupt(file: String, detail: String)
     case corruptConfig(file: String, detail: String)
     case unreadable(file: String, detail: String)
@@ -242,6 +254,8 @@ enum StoreError: Error, LocalizedError {
         switch self {
         case let .rename(from, to, errno):
             return "rename \(from) -> \(to) failed: \(String(cString: strerror(errno)))"
+        case let .syncDirectory(path, errno):
+            return "could not flush directory \(path) to disk: \(String(cString: strerror(errno)))"
         case let .corrupt(file, detail):
             return "\(file) could not be decoded (\(detail)); it was left in place"
         case let .corruptConfig(file, detail):

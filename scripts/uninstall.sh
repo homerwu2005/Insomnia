@@ -30,12 +30,15 @@
 # (record_text_problems), which reads keys at the top level only, with
 # their escapes decoded, as the app does.
 #
-# Deletion is by exact owned file, never by directory tree: --purge removes
+# Deletion is by exact owned file, never by directory tree, with one
+# exception: the private .backstop-resume.XXXXXX directories backstop.sh
+# makes for the app binary (real directories with that exact six-character
+# suffix only, removed with their contents). Otherwise --purge removes
 # the files Insomnia writes (see Paths.swift), the session.json/config.json
 # copies the app or backstop.sh moved aside (<file>.unreadable-<stamp>, only
 # that exact shape), and then rmdir's its own directories only if they are empty.
-# Only regular files are removed; anything else at one of those paths is
-# left with a message. The lock file is never unlinked, so --purge leaves
+# Only regular files are removed from the owned-file paths; anything else at
+# one of those paths is left with a message. The lock file is never unlinked, so --purge leaves
 # APP_SUPPORT/.recovery.lock (and therefore APP_SUPPORT). The bundle trees
 # removed are the installed app and install.sh's own leftovers beside it,
 # matched by the exact names install.sh gives them, and the agent plist goes
@@ -1158,11 +1161,31 @@ if (( PURGE == 1 )); then
   for f in "$APP_SUPPORT"/simulate-lid "$APP_SUPPORT"/.simulate-lid.tmp.* \
            "$APP_SUPPORT"/session-command.*.request "$APP_SUPPORT"/session-command.*.reply \
            "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc \
-           "$APP_SUPPORT"/.backstop.*.read "$APP_SUPPORT"/.backstop-resume.* \
+           "$APP_SUPPORT"/.backstop.*.read \
            "$APP_SUPPORT"/.backstop.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]] \
            "$APP_SUPPORT"/.state.json.backstop*; do
     [[ -e "$f" || -L "$f" ]] || continue
     remove_owned "$f"
+  done
+  # backstop.sh calls `mktemp -d "$APP_SUPPORT/.backstop-resume.XXXXXX"` to
+  # hand the app binary its input (`in`) and collect its answer (`out`).
+  # These directories are the one tree --purge removes: only a real directory
+  # with that exact six-alphanumeric suffix, never a symlink or another name.
+  resume_re='^\.backstop-resume\.[A-Za-z0-9]{6}$'
+  for f in "$APP_SUPPORT"/.backstop-resume.*; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    if [[ -d "$f" && ! -L "$f" ]]; then
+      if [[ "${f##*/}" =~ $resume_re ]]; then
+        if ! "$RM" -rf "$f"; then
+          echo "Could not remove $f; left in place." >&2
+          remove_failures=$((remove_failures + 1))
+        fi
+      else
+        echo "Left $f: it is not a .backstop-resume directory with a six-character suffix, so purge does not remove it."
+      fi
+    else
+      remove_owned "$f"
+    fi
   done
   if [[ -n "$hotspot_ssid" ]]; then
     hotspot_label="$(printf '%q' "$hotspot_ssid")"

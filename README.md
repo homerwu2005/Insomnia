@@ -36,7 +36,7 @@
 > [Apple's ventilation guidance](https://support.apple.com/en-us/102336)
 
 <p align="center">
-  <img src="docs/assets/session-flow.svg" alt="Illustrated menu-bar controls: enter Days, Hours, and Minutes, watch the countdown, and hold the end control to finish early. Click the eye or countdown to add time. Closing the lid is optional, and incomplete recovery needs attention." width="880">
+  <img src="docs/assets/session-flow.svg" alt="Illustrated recovery and lid-close flow. The current menu bar has only the eye, a right-click menu, and double-click start/end; duration is configured in Settings." width="880">
 </p>
 
 ## Install
@@ -91,36 +91,34 @@ file and explains how upgrades replace them.
 
 ## Using it
 
-1. **Start.** Click the eye in the menu bar to open the duration panel,
-   enter days, hours and minutes, and press Enter. With nothing entered,
-   Enter starts the default length from the **Time** picker in Settings.
-   If **Run Mode** is Workday, starting that default turns on Workday mode:
-   it runs Monday to Friday from 07:00 to the configured end hour (19:00 by
-   default). It stays on until you stop it or quit; each workday starts at
-   07:00 and ends at the configured hour.
-2. **Add time.** Click the countdown during a session to open the fields, or
-   double-click the eye.
-3. **End early.** Press and hold the end control in the panel, or right-click
-   the menu bar item and choose **End session**. Ending also closes Workday
-   mode. The eye opens while a session runs and closes when it ends, and the
-   right-click menu also shows the time left.
+1. **Start.** Configure **Time** and **Run Mode** in Settings, then start
+   from the right-click menu (**Start session**) or by double-clicking the
+   eye. In **Hours** mode, **Time** chooses the default session length.
+   In **Workday** mode, starting turns on Workday mode: it runs Monday to
+   Friday from 07:00 to the configured end hour (19:00 by default). It stays
+   on until you stop it or quit; each workday starts at 07:00 and ends at the
+   configured hour.
+2. **Extend.** Double-click the eye during a session, or use the `--session
+   extend` command. There is no duration panel.
+3. **End early.** Double-click the eye or right-click the menu bar item and
+   choose **End session**. Ending also closes Workday mode. The eye opens
+   while a session runs and closes when it ends; Workday waiting is shown as
+   a small hole inside the closed eye.
 4. **Settings and status.** Right-click the eye. Settings > General has
    **Time** (the default session length), **Run Mode** (Hours or Workday),
-   **Countdown** (time left or end time), the double-click switch, and the
-   version. Click the version to open the project page at
-   `https://github.com/homerwu2005/Insomnia` in your browser. Insomnia makes
-   no network requests; the URL is fixed in the app and only a click opens
-   it. Quit asks Insomnia to undo the session first, and it refuses while a
-   change is still waiting to be undone. Saved audio for an output that
-   isn't connected doesn't hold it up. Insomnia restores that output if it
-   reconnects while the app runs, or at the next launch.
+   **Countdown** (time left or end time in the right-click menu), the
+   double-click switch, and the version. Click the version to open the
+   project page at `https://github.com/homerwu2005/Insomnia` in your browser.
+   Insomnia makes no network requests; the URL is fixed in the app and only
+   a click opens it. Quit asks Insomnia to undo the session first, and it
+   refuses while a change is still waiting to be undone. Saved audio for an
+   output that isn't connected doesn't hold it up. Insomnia restores that
+   output if it reconnects while the app runs, or at the next launch.
 5. **Double click.** "Start or end a session with a double click" is on by
    default in Settings > General. A plain double click on the eye starts the
-   default session length when idle and ends a running session. A plain
-   single click opens the duration panel; right-click opens the menu. The
-   menu also has **Start session** while idle. Option-click opens the panel
-   to pick another length. If the start is refused, the panel opens with the
-   reason.
+   configured mode when idle and ends a running session. A plain single click
+   and Option-click do nothing; right-click opens the menu. The menu also has
+   **Start session** while idle.
 6. **Sounds.** "Play a sound when you start or end a session" in Settings >
    General plays a short tone when you start or end a session from the
    menu bar. It is off by default, and while it is off Insomnia makes no

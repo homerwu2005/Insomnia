@@ -152,6 +152,28 @@ final class OwnerOnlyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "y")
     }
 
+    /// A rotated log left loose by an older build is tightened on the next
+    /// append even when no rotation takes place, and its contents stay put.
+    func testLooseRotatedLogIsTightenedWithoutRotation() throws {
+        let log = home.paths.logFile
+        let rotated = OwnerOnly.rotated(log)
+        try writeLoose("current\n", to: log)
+        try writeLoose("retained\n", to: rotated)
+        XCTAssertEqual(try mode(log), 0o644)
+        XCTAssertEqual(try mode(rotated), 0o644)
+        let before = try inode(rotated)
+
+        Log.append(level: "info", "new line", paths: home.paths)
+
+        XCTAssertEqual(try mode(rotated), 0o600)
+        XCTAssertEqual(try mode(log), 0o600)
+        XCTAssertEqual(try inode(rotated), before, "tightening must not replace the retained copy")
+        XCTAssertEqual(try String(contentsOf: rotated, encoding: .utf8), "retained\n")
+        let text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix("current\n"), text)
+        XCTAssertTrue(text.hasSuffix("insomnia: new line\n"), text)
+    }
+
     /// A rotation that cannot happen (here `.1` is a directory) is thrown
     /// after the line is written, so the caller can say why the cap no
     /// longer holds; the line itself is not lost.

@@ -1581,6 +1581,10 @@ final class SessionManager {
             if self.workdayRetryCount <= Self.workdayStartRetryLimit {
                 self.scheduleWorkdayStartRetry(after: after)
             } else {
+                // Today's window is exhausted; hand off to the next workday
+                // with a fresh retry budget instead of carrying the count
+                // forward (which would allow only one attempt per day).
+                self.workdayRetryCount = 0
                 self.scheduleNextWorkdayStart(after: after)
             }
         }
@@ -1592,6 +1596,8 @@ final class SessionManager {
         if let workdayNextStart, workdayNextStart == next { return }
         workdayNextStart = next
         workdayScheduler.schedule(at: next) { [weak self] in
+            // Entering a new workday 07:00 starts a fresh retry budget.
+            self?.workdayRetryCount = 0
             self?.evaluateWorkdayMode()
         }
     }

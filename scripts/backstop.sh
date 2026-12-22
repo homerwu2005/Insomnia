@@ -316,7 +316,7 @@ tighten() { # path...
     fi
   done
 }
-tighten "$APP_SUPPORT" "$LOG_DIR" "$LOG" "$LOCK" "$STATE" "$SESSION"
+tighten "$APP_SUPPORT" "$LOG_DIR" "$LOG" "$LOG.1" "$LOCK" "$STATE" "$SESSION"
 inode() { "$STAT" -f %i "$1" 2>/dev/null; }
 lock_shared=0
 if [[ -e /dev/fd/9 && -e "$LOCK" && -n "$(inode "$LOCK")" && "$(inode /dev/fd/9)" == "$(inode "$LOCK")" ]]; then

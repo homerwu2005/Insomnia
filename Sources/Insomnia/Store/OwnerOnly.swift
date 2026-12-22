@@ -16,13 +16,16 @@ import Foundation
 /// which recovery treats as ended. A chmod that fails is reported, not
 /// dropped: once per path through `reportOnce` for the journal, config and
 /// lock, and as an error thrown after the line is written for the two logs.
+/// Files are flushed with fsync(2) before a caller can publish them by
+/// rename(2), so a power loss cannot leave a truncated or empty file.
 /// backstop.sh does the same for what it creates with `umask 077`, and
 /// tightens what an older build left loose.
 ///
 /// The two logs are also capped: past `maxLogBytes` the file is renamed to
 /// `<name>.1`, replacing the previous `.1`, and the next line starts a new
-/// file. The rename runs under flock(2) on the file, with a check that the
-/// file held is still the one at the path, so two processes that both find
+/// file. Both the log and its `.1` are tightened on append. The rename runs
+/// under flock(2) on the file, with a check that the file held is still the
+/// one at the path, so two processes that both find
 /// the log oversized cannot rotate it twice and rename the fresh log over
 /// the retained copy. A log that is a symlink is never rotated, since the
 /// rename would move the link itself; that is reported once, and the cap
@@ -100,10 +103,12 @@ enum OwnerOnly {
     }
 
     /// Appends `text` to the log at `url`: the directory is created 0700,
-    /// the file 0600 (an existing file is tightened), and a file already
-    /// past `maxBytes` is rotated first so the line lands in a new file.
-    /// The line is written even when a chmod or the rotation fails; the
-    /// first such failure is then thrown so the caller can report it.
+    /// the file 0600 (an existing file is tightened), and so is `<name>.1`
+    /// even when no rotation happens. A file already past `maxBytes` is
+    /// rotated first so the line lands in a new file.
+    /// The line is written even when a chmod, the rotation or the flush
+    /// fails; the first such failure is then thrown so the caller can
+    /// report it.
     /// `beforeRotating` runs once the file held is found past the cap and
     /// before its lock is taken; a throw from it ends the append there, with
     /// nothing rotated or written. Tests use it to rotate from outside first.
@@ -118,8 +123,10 @@ enum OwnerOnly {
         var fd = try openForAppend(url)
         defer { if fd >= 0 { close(fd) } }
         // Before any rotation, so a legacy 0644 log is 0600 by the time it
-        // becomes `.1`.
+        // becomes `.1`. A preexisting `.1` left loose by an older build is
+        // tightened here too, without needing a rotation to happen.
         if let problem = tighten(fd: fd, path: url.path) { problems.append(problem) }
+        if let problem = tighten(path: rotated(url).path) { problems.append(problem) }
         if size(of: fd) > maxBytes {
             try beforeRotating()
             switch rotateHeld(fd, at: url, maxBytes: maxBytes) {
@@ -135,6 +142,7 @@ enum OwnerOnly {
             }
         }
         try writeAll(Data(text.utf8), to: fd, path: url.path)
+        if let problem = sync(fd: fd, path: url.path) { problems.append(problem) }
         if let first = problems.first { throw first }
     }
 
@@ -190,13 +198,25 @@ enum OwnerOnly {
         return .reopen
     }
 
-    /// Creates `url` holding `data`, mode 0600 from the first byte. Fails
-    /// when the file exists: callers pass a fresh temp name and rename it.
+    /// Creates `url` holding `data`, mode 0600 from the first byte, and
+    /// flushes it to disk before returning. Fails when the file exists:
+    /// callers pass a fresh temp name and rename it.
     static func createFile(at url: URL, contents data: Data) throws {
         let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, fileMode)
         guard fd >= 0 else { throw OwnerOnlyError.open(path: url.path, errno: errno) }
         defer { close(fd) }
         try writeAll(data, to: fd, path: url.path)
+        if let problem = sync(fd: fd, path: url.path) { throw problem }
+    }
+
+    /// Flushes writes to stable storage before returning. Returns the
+    /// failure, if any, for the caller to report in its own style.
+    private static func sync(fd: Int32, path: String) -> OwnerOnlyError? {
+        while fsync(fd) != 0 {
+            if errno == EINTR { continue }
+            return .sync(path: path, errno: errno)
+        }
+        return nil
     }
 
     private static func writeAll(_ data: Data, to fd: Int32, path: String) throws {
@@ -218,13 +238,14 @@ enum OwnerOnly {
 enum OwnerOnlyError: Error, LocalizedError {
     case open(path: String, errno: Int32)
     case write(path: String, errno: Int32)
+    case sync(path: String, errno: Int32)
     case chmod(path: String, errno: Int32)
     case rotate(path: String, errno: Int32)
     case symlinkNotRotated(path: String)
 
     var path: String {
         switch self {
-        case let .open(path, _), let .write(path, _), let .chmod(path, _), let .rotate(path, _):
+        case let .open(path, _), let .write(path, _), let .sync(path, _), let .chmod(path, _), let .rotate(path, _):
             return path
         case let .symlinkNotRotated(path):
             return path
@@ -235,6 +256,7 @@ enum OwnerOnlyError: Error, LocalizedError {
         switch self {
         case let .open(path, errno): return "could not open \(path): \(String(cString: strerror(errno)))"
         case let .write(path, errno): return "could not write \(path): \(String(cString: strerror(errno)))"
+        case let .sync(path, errno): return "could not flush \(path) to disk: \(String(cString: strerror(errno)))"
         case let .chmod(path, errno): return "could not make \(path) owner-only: \(String(cString: strerror(errno)))"
         case let .rotate(path, errno): return "could not rotate \(path) to \(path).1: \(String(cString: strerror(errno)))"
         case let .symlinkNotRotated(path): return "not rotating \(path): it is a symlink, so its target can grow past the cap"

@@ -19,17 +19,66 @@ SWIFT=/usr/bin/swift
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
-CORE_FILTER='ConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|HardwarePortsParserTests|RecoveryLockTests|BrandingTests|LocalInstallTests'
-UI_FILTER='SettingsTests|MenuClickEventTests|OneClickStartTests|UIStatusTests|PopoverStyleTests|MinimalModeTests|CompactModeTests|EndSessionMenuTests|StatusMenuWarningTests|StatusMenuGeometryTests|LidCloseCopyTests'
+CORE_FILTER='ConfigTests|MinimalConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|HardwarePortsParserTests|RecoveryLockTests|BrandingTests|LocalInstallTests|TestFilterHygieneTests'
+UI_FILTER='SettingsTests|SettingsPasswordNoticeTests|MenuClickEventTests|UIStatusTests|UIFeedbackTests|MenuBarCountdownOptionTests|StatusMenuWarningTests|StatusMenuGeometryTests|LidCloseCopyTests|WorkdayWaitingIconTests|HotspotFailoverRowTests|UndoClearFailureTests'
 SESSION_FILTER='ReconcileTests|StillRunningCommandTests|RecoverySafetyTests|PrivilegedCommandLockTests|SleepCheckTests|LaunchdBackstopTests|StoreTests|SessionCommandTests'
 SCRIPTS_FILTER='RecoveryScriptTests|AppEncodedJournalScriptTests'
 
 usage() { echo "usage: $0 core|ui|session|scripts|full" >&2; }
 
+app_support_dir() {
+  if [[ -n "${INSOMNIA_HOME:-}" ]]; then
+    printf '%s\n' "$INSOMNIA_HOME"
+  else
+    printf '%s\n' "$HOME/Library/Application Support/Insomnia"
+  fi
+}
+
+state_flag() {
+  local state="$1" key="$2" value
+  value="$(/usr/bin/plutil -extract "$key" raw -o - "$state" 2>/dev/null || echo false)"
+  if [[ -z "$value" || "$value" == "false" ]]; then
+    printf 'false\n'
+  else
+    printf '%s\n' "$value"
+  fi
+}
+
+pmset_disablesleep_lines() {
+  /usr/bin/pmset -g custom 2>/dev/null | /usr/bin/grep -i 'disablesleep' | /usr/bin/grep -v 'disablesleep[[:space:]]*0' || true
+}
+
+# session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero
+hygiene_snapshot() {
+  local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false
+  if [[ -e "$dir/session.json" ]]; then
+    session_exists=true
+  fi
+  if [[ -f "$dir/state.json" ]]; then
+    sleep_held="$(state_flag "$dir/state.json" sleepDisabledByUs)"
+    low_power="$(state_flag "$dir/state.json" lowPowerSetByUs)"
+  fi
+  if [[ -n "$(pmset_disablesleep_lines)" ]]; then
+    pmset_held=true
+  fi
+  printf '%s|%s|%s|%s\n' "$session_exists" "$sleep_held" "$low_power" "$pmset_held"
+}
+
+snapshot_has_active_sleep_prevention() {
+  local snapshot="$1"
+  local session_exists sleep_held low_power pmset_held
+  IFS='|' read -r session_exists sleep_held low_power pmset_held <<< "$snapshot"
+  # A stale session.json alone is not active sleep prevention and should fail
+  # hygiene like any other leftover test state.
+  [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true ]]
+}
+
+# Check session.json and state.json in one app-support directory.
 hygiene() {
+  local dir="${1:-$(app_support_dir)}"
   local rc=0
-  local state="$HOME/Library/Application Support/Insomnia/state.json"
-  local session="$HOME/Library/Application Support/Insomnia/session.json"
+  local state="$dir/state.json"
+  local session="$dir/session.json"
 
   if [[ -e "$session" ]]; then
     echo "test hygiene: session.json still exists: $session" >&2
@@ -37,8 +86,8 @@ hygiene() {
   fi
   if [[ -f "$state" ]]; then
     local sleep_held low_power
-    sleep_held="$(/usr/bin/plutil -extract sleepDisabledByUs raw -o - "$state" 2>/dev/null || echo false)"
-    low_power="$(/usr/bin/plutil -extract lowPowerSetByUs raw -o - "$state" 2>/dev/null || echo false)"
+    sleep_held="$(state_flag "$state" sleepDisabledByUs)"
+    low_power="$(state_flag "$state" lowPowerSetByUs)"
     if [[ "$sleep_held" != "false" ]]; then
       echo "test hygiene: state.json still has sleepDisabledByUs=$sleep_held" >&2
       rc=1
@@ -48,14 +97,49 @@ hygiene() {
       rc=1
     fi
   fi
-  local disabled
-  disabled="$(/usr/bin/pmset -g custom 2>/dev/null | /usr/bin/grep -i 'disablesleep' | /usr/bin/grep -v 'disablesleep[[:space:]]*0' || true)"
+  return "$rc"
+}
+
+hygiene_pmset() {
+  local rc=0 disabled
+  disabled="$(pmset_disablesleep_lines)"
   if [[ -n "$disabled" ]]; then
     echo "test hygiene: pmset still has disablesleep set:" >&2
     echo "$disabled" >&2
     rc=1
   fi
   return "$rc"
+}
+
+run_full() {
+  local real_support="$HOME/Library/Application Support/Insomnia"
+  local before after
+  before="$(hygiene_snapshot "$real_support")"
+
+  "$SWIFT" test --disable-sandbox
+
+  after="$(hygiene_snapshot "$real_support")"
+
+  if [[ -n "${INSOMNIA_HOME:-}" ]]; then
+    # Fixtures live in INSOMNIA_HOME; check that path, not the real ~/Library.
+    hygiene "$INSOMNIA_HOME"
+    # Only inspect real pmset when the user had no active sleep prevention.
+    if ! snapshot_has_active_sleep_prevention "$before"; then
+      hygiene_pmset
+    fi
+  elif snapshot_has_active_sleep_prevention "$before"; then
+    if [[ "$before" == "$after" ]]; then
+      echo "test hygiene: skipped real-state check; pre-existing active sleep prevention unchanged ($before)"
+      return 0
+    fi
+    echo "test hygiene: real user sleep-prevention state changed during the test run" >&2
+    echo "  before: $before" >&2
+    echo "  after:  $after" >&2
+    return 1
+  else
+    hygiene "$real_support"
+    hygiene_pmset
+  fi
 }
 
 mode="${1:-}"
@@ -77,8 +161,7 @@ case "$mode" in
     "$SWIFT" test --disable-sandbox --filter "$SCRIPTS_FILTER"
     ;;
   full)
-    "$SWIFT" test --disable-sandbox
-    hygiene
+    run_full
     ;;
   *)
     usage

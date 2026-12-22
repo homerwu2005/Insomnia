@@ -101,22 +101,17 @@ recovery; newly written journals use `frozenProcesses`.
 
 ### 1. Timed sessions (the only way to keep the Mac awake)
 
-- Time is entered in a panel opened from the menu bar eye as Days / Hours /
-  Minutes pills. Enter with empty fields uses the configured default preset
-  (the Time setting). Maximum 30 days.
-- While active the menu bar shows the countdown to the minute (section 11).
-  The redraw timer runs at 1 Hz and stops while the lid is closed or every
-  display sleeps. With the countdown style set to end time it shows the
-  clock time the session ends at instead (Settings, section 10), and no
-  timer runs.
-- Click the eye/countdown to enter an extension; hold the end control to end.
-  Right-click opens the status, browser actions, Settings, and Quit menu.
+- Session length is configured in Settings as **Time** (Hours mode) or
+  **Workday** (07:00 to the configured Beijing end hour, Monday to Friday).
+  There is no duration entry panel in the menu bar.
+- The menu bar shows the eye alone (section 11). The right-click menu leads
+  with the countdown while a session runs: minute-granularity time left, or
+  the clock time the session ends at when **Countdown** is set to End time.
+  End session is there, as for every running session.
+- Right-click opens the status, browser actions, Settings, and Quit menu.
   With "Start or end a session with a double click" on, a double click
-  starts the default preset when idle and ends a running session; a single
-  click opens the duration panel (sections 10 and 11).
-- The right-click menu leads with the time left (minute granularity,
-  "Countdown: 2h 14m"), as it does with the end time countdown; End session
-  is there, as for every running session.
+  starts the configured mode when idle and ends a running session; a plain
+  single click and Option-click do nothing (sections 10 and 11).
 - Session start: write session + state to disk, arm the launchd backstop, and
   only then run `sudo pmset -a disablesleep 1`. A session never starts unless
   the backstop is armed. If pmset fails, or `pmset -g` no longer reads
@@ -1458,85 +1453,36 @@ older build is tightened when the app reads it:
 
 ### 11. Menu bar UI: Compact
 
-Insomnia always presents Compact: the menu bar carries only the eye, and a
-click opens an arrowless native panel with the same Days / Hours / Minutes
-pills, the running countdown and the hold-to-end control. There is no style
-picker; `menuBarMode` is kept in config.json for compatibility and is always
-`compact`. A config.json from an older build naming Pills, Minimal or
+Insomnia always presents Compact: the menu bar carries only the eye. There
+is no style picker, no duration panel, no inline countdown, and no
+hold-to-end control. `menuBarMode` is kept in config.json for compatibility
+and is always `compact`; an older config.json naming Pills, Minimal or
 Popover, or holding an unknown value, reads as Compact and keeps every other
 setting. The `compactMode` compatibility property always reads true and its
 setter does nothing. One persistent NSStatusItem serves every state; the app
 never hides, removes or reinserts it, so macOS and menu-bar managers such as
 Thaw keep the same item identity.
 
-**Idle.** The eye, closed, and nothing else in the bar.
+**Idle.** A closed eye, and nothing else in the bar. Workday armed but idle
+keeps the eye closed with a small transparent hole inside it, so the status
+is distinguishable from "not armed" without changing the status item width.
 
-**Duration panel.** Clicking the eye opens an arrowless NSPanel just below
-the bar, its left edge aligned with the status button with a 2-point gap.
-It uses the native popover material and window shadow with rounded corners,
-no title bar and no arrow. The app clamps it to the display. Clicking the
-eye again, clicking outside or pressing Escape dismisses it and keeps any
-unfinished duration input. Opening the panel activates Insomnia so typed
-digits reach it; closing it gives focus back to the app the user was in.
-The panel fits only the active row, shrinking for the timer and expanding
-for duration entry or a wrapped error, with a 0.32-second content-size
-animation that Reduce Motion skips.
-
-The panel reuses the shared DurationPillsView and SessionRunningControls:
-click to select, type digits, Tab or arrows to move, Delete to erase, Return
-to submit. An empty draft opens on the default focus field from Settings
-(Hours unless changed), on every opening, when the countdown is clicked to
-add time, and after a start, an extension or an end goes through; a draft
-with digits keeps its own focus. Out-of-range digits get the same feedback
-as the old inline pills, with a soft focus glow and a bounce, no text cursor
-or selection.
-
-**Running.** The eye is open, with the countdown beside it to the minute:
-the time left ("2h 31m", "45m", "1d 3h", "<1m") or, with the Countdown
-setting on End time, the clock time the session ends at. Nothing in the bar
-changes every second: the time left is redrawn when its minute text changes,
-the end time only when the session changes, and nothing at all while every
-display sleeps. The right-click menu also carries the time left, as
-"Countdown: %@", and End session. While a start is pending the eye opens at
-once with the projected countdown; a refused start closes it.
-
-**End.** The hold-to-end control appears as soon as a start is submitted, so
-a pending start can be cancelled while the recovery agent and sleep guard
-prepare. Adding time stays disabled while a request is pending, and
-cancellation stays disabled while the resulting restoration finishes. The
-panel reads the session manager's own end state, so it shows every end,
-whoever started it: a hold, the menu's End session, the timer, a battery or
-thermal floor, `--session end`, a reconcile or a failed start. From the
-request until the end restores sleep, or hands what is left to an armed
-recovery agent after `disablesleep 0` failed, the panel shows Ending… with
-its countdown and ring disabled and takes no keys, then the pills. An end
-that changed nothing leaves the session active: a busy recovery lock
-(retried in 30 s), an unreadable state.json (waits for a person) or a command
-still holding the lock (retried when it exits). The panel then shows Ending…
-with its countdown disabled; its ring stays enabled to ask for the end again.
+**Running.** The eye is open. The countdown is shown only in the right-click
+menu, with the configured style: minute-granularity time left
+("Countdown: 2h 14m") or the clock time the session ends at. The bar itself
+does not redraw every second.
 
 **Double-click toggle.** "Start or end a session with a double click"
 (`doubleClickToggles`) is on by default. A plain double click on the eye
-starts the default Time when idle and ends a running session; a plain single
-click opens the duration panel; right-click opens the menu. Option-click
-opens the panel to pick another length. A click while a start is pending or
-an end is restoring asks for nothing more. A default preset that no session
-can hold is never asked for: the click opens the panel as with the switch
-off. A refused start shows its reason in the panel without another click;
-Return retries the same length. A double-click start that goes through with
-a warning has spent its length, and a click on the countdown opens empty
-fields. The event monitor takes the press, its drags and its release before
-SwiftUI sees them, so a Control-click opens the menu and never reaches the
-eye's click.
+starts the configured mode when idle and ends a running session; a plain
+single click and Option-click do nothing. Right-click opens the status,
+browser actions, Settings, and Quit menu. The event monitor takes the press,
+its drags and its release before SwiftUI sees them, so a Control-click opens
+the menu and never reaches the eye's click.
 
 **Motion.** The eye opens and closes on a spring; the pupil scales and the
-lashes hand over so the lid lift is seen. The panel's content-size animation
-uses the same 0.32-second duration as the old inline folding animation. The
-countdown changes its digits in one step, with no content transition and no
-animation; each animated frame re-renders the status item
-(`Motion.countdownTick`). Reduce Motion turns springs into short crossfades
-and skips the spatial resize. Rendering uses the system font, an SF Symbols
-icon and no custom images.
+lashes hand over so the lid lift is seen. Reduce Motion turns springs into
+short crossfades. Rendering uses the system font and no custom images.
 
 ## Event sources (complete list)
 

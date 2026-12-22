@@ -147,6 +147,43 @@ final class WorkdayRaceTests: XCTestCase {
         XCTAssertTrue(settled, "the retry must start a session and arm the next 07:00")
     }
 
+    /// Exhausting the short-retry budget gives up on today's window, but the
+    /// next workday 07:00 must get a fresh budget rather than one attempt per
+    /// day.
+    func testWorkdayRetryCountResetsAtNextWorkdayStart() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let monday = Self.monday(10)
+        h.clock.now = monday
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        h.backstop.failArm = true
+
+        m.startWorkdayMode()
+        // limit short retries plus the initial attempt = limit + 1 failures
+        // before today's window is given up.
+        for attempt in 1...SessionManager.workdayStartRetryLimit {
+            let armed = await waitUntil { !scheduler.scheduledDates.isEmpty }
+            XCTAssertTrue(armed, "attempt \(attempt) must arm the next short retry")
+            let fire = try XCTUnwrap(scheduler.scheduledDates.first)
+            XCTAssertEqual(fire, monday.addingTimeInterval(SessionManager.workdayStartRetryDelay * Double(attempt)))
+            h.clock.advance(fire.timeIntervalSince(h.clock.now))
+            XCTAssertTrue(scheduler.fireFirst())
+            await m.waitForQueuedWork()
+        }
+        let nextDay = SessionMath.nextWorkdayStart(after: monday, timeZone: StatusItemController.beijing)
+        let exhausted = await waitUntil { scheduler.scheduledDates.first == nextDay }
+        XCTAssertTrue(exhausted, "after the retry limit the next workday 07:00 must be armed")
+
+        h.clock.advance(nextDay.timeIntervalSince(h.clock.now))
+        XCTAssertTrue(scheduler.fireFirst())
+        await m.waitForQueuedWork()
+        let freshRetry = await waitUntil { !scheduler.scheduledDates.isEmpty }
+        XCTAssertTrue(freshRetry, "the next workday must get a fresh short-retry budget")
+        XCTAssertEqual(scheduler.scheduledDates.first, nextDay.addingTimeInterval(SessionManager.workdayStartRetryDelay))
+    }
+
     /// Once Workday mode is closed, a retry scheduled by an earlier failure
     /// must not start a session or schedule another attempt.
     func testFailedWorkdayStartDoesNotRetryAfterModeClosed() async throws {

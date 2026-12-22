@@ -621,7 +621,10 @@ fi
 # bundle back when nothing is at $APP, and removing the staging directories
 # of runs that are gone. A job only ever pins $APP, never a path inside a
 # staging directory.
-if [[ -d "$PREVIOUS_APP" && ! -e "$APP" ]]; then
+# Only a real directory is a previous bundle: a symlink there (even one
+# pointing at a directory) belongs to someone else and must not be moved,
+# codesigned or deleted.
+if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" && ! -e "$APP" ]]; then
   # Stopped between the two renames: nothing at $APP.
   if ! move_bundle "$PREVIOUS_APP" "$APP"; then
     "$CAT" >&2 <<FAIL
@@ -688,7 +691,7 @@ schedule it runs was not verified here; check with 'launchctl print gui/$UID_NUM
     no) agent_note="No LaunchAgent $LABEL is loaded, so nothing retries by itself." ;;
     *) agent_note="'launchctl print gui/$UID_NUM/$LABEL' $(call_result "${held#unknown:}"), so whether a LaunchAgent is loaded is unknown." ;;
   esac
-  if [[ -d "$PREVIOUS_APP" ]]; then
+  if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" ]]; then
     pair_note="An interrupted install left a build at $APP and set the previous app aside at
 $PREVIOUS_APP. Neither bundle was moved and no LaunchAgent job was unloaded or
 replaced, so a loaded job still finds the build it pins; the new build was discarded."
@@ -727,7 +730,7 @@ fi
 
 # Recovery is resolved, so a loaded job has nothing left to retry, and the
 # rest of the repair may unload it and move bundles.
-if [[ -d "$PREVIOUS_APP" ]]; then
+if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" ]]; then
   pins_rc=0
   plist_pins_previous || pins_rc=$?
   if (( pins_rc == 124 )); then
