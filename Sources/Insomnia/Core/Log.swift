@@ -50,7 +50,7 @@ enum Log {
     static func append(level: String, _ message: String, paths: Paths = .fromEnvironment()) {
         // Local OS time zone with an explicit UTC offset, matching the
         // backstop and LaunchAgent lines in the same file.
-        var formatter = DateFormatter()
+        let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .autoupdatingCurrent
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
