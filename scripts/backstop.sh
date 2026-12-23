@@ -163,6 +163,11 @@
 # Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift),
 # but only for an explicitly marked test harness.
 set -euo pipefail
+# Preserve the caller/OS time zone for human-readable log lines. Internal
+# date parsing and process start stamps below still use TZ=UTC.
+LOG_TZ="${TZ-}"
+LOG_TZ_WAS_SET=0
+if [[ -n "${TZ+x}" ]]; then LOG_TZ_WAS_SET=1; fi
 export LC_ALL=C TZ=UTC
 if [[ -n "${INSOMNIA_HOME:-}" && "${INSOMNIA_RELOCATED_HOME:-}" != 1 ]]; then
   echo "backstop.sh: INSOMNIA_HOME is set ($INSOMNIA_HOME) without INSOMNIA_RELOCATED_HOME=1; refusing to recover a relocated tree. Nothing was changed." >&2
@@ -260,9 +265,17 @@ STATE="$APP_SUPPORT/state.json"
 LOCK="$APP_SUPPORT/.recovery.lock"
 LOG="$LOG_DIR/insomnia.log"
 
+log_timestamp() {
+  if (( LOG_TZ_WAS_SET )); then
+    TZ="$LOG_TZ" "$DATE" +%Y-%m-%dT%H:%M:%S%z
+  else
+    /usr/bin/env -u TZ "$DATE" +%Y-%m-%dT%H:%M:%S%z
+  fi
+}
+
 log() { # level message
   "$MKDIR" -p "$LOG_DIR"
-  printf '%s [%s] backstop: %s\n' "$("$DATE" -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >> "$LOG"
+  printf '%s [%s] backstop: %s\n' "$(log_timestamp)" "$1" "$2" >> "$LOG"
 }
 
 # --- Idle ---------------------------------------------------------------------

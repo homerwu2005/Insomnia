@@ -48,7 +48,13 @@ enum Log {
     }
 
     static func append(level: String, _ message: String, paths: Paths = .fromEnvironment()) {
-        let now = Date().formatted(.iso8601.year().month().day().dateTimeSeparator(.standard).time(includingFractionalSeconds: false).timeZone(separator: .omitted))
+        // Local OS time zone with an explicit UTC offset, matching the
+        // backstop and LaunchAgent lines in the same file.
+        var formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        let now = formatter.string(from: Date())
         let line = "\(now) [\(level)] insomnia: \(escapedForFile(message))\n"
         lock.lock()
         defer { lock.unlock() }

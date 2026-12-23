@@ -1520,6 +1520,20 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stderr.contains("open Insomnia.app"), r.stderr)
     }
 
+    /// backstop.sh writes human-readable log lines in the caller/OS time
+    /// zone, while keeping TZ=UTC for date parsing and UTC stamps.
+    func testBackstopLogUsesLocalTimeZone() throws {
+        let fx = try ScriptFixture()
+        defer { fx.destroy() }
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+
+        let r = try fx.run(fx.backstop, extraEnvironment: ["TZ": "Asia/Tokyo"])
+        XCTAssertEqual(r.status, 0, r.stderr + fx.log())
+        let added = fx.log().components(separatedBy: "\n").dropFirst()
+        XCTAssertTrue(added.contains { $0.contains("+0900 [info] backstop:") }, fx.log())
+    }
+
     /// Uninstall's own journal check sees App Nap entries the backstop
     /// could not put back, and stops before removing anything.
     func testUninstallAbortsOnAppNapEntriesWhenDefaultsFails() throws {

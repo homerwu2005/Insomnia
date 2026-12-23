@@ -52,6 +52,26 @@ final class LogPrivacyTests: XCTestCase {
         XCTAssertTrue(file.contains("[error] insomnia: tmux nudge to \(token) rejected"), file)
     }
 
+    /// Plain-text log lines use the OS current time zone with an explicit
+    /// offset, not UTC, so local events read at the local wall clock.
+    func testPlainTextLogTimestampUsesLocalTimeZoneWithOffset() throws {
+        let before = Date()
+        Log.append(level: "info", "local time", paths: home.paths)
+        let line = try XCTUnwrap(try String(contentsOf: home.paths.logFile, encoding: .utf8)
+            .components(separatedBy: "\n").first)
+        let stamp = String(line.split(separator: " ", maxSplits: 1)[0])
+        let zone = TimeZone.autoupdatingCurrent
+        let seconds = zone.secondsFromGMT(for: before)
+        let offset = String(format: "%@%02d%02d", seconds < 0 ? "-" : "+", abs(seconds) / 3600, (abs(seconds) % 3600) / 60)
+        XCTAssertTrue(stamp.hasSuffix(offset), "expected local offset \(offset) in \(stamp)")
+        var f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = zone
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        let parsed = try XCTUnwrap(f.date(from: stamp))
+        XCTAssertLessThan(abs(parsed.timeIntervalSince(before)), 3)
+    }
+
     /// Config strings can contain line breaks. They stay one line in
     /// insomnia.log, so a value in a message cannot forge a log level.
     func testPlainTextLogEscapesCarriageReturnsAndNewlines() throws {
