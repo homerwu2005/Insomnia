@@ -190,8 +190,8 @@ struct Store: Sendable {
     private static func stamp(_ date: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyyMMdd-HHmmss"
         return f.string(from: date)
     }
 

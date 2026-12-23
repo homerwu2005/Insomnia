@@ -13,6 +13,15 @@ final class ReconcileTests: XCTestCase {
         h.home.destroy()
     }
 
+    /// Store stamps unreadable files with the OS local `yyyyMMdd-HHmmss`.
+    private var asideStamp: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f.string(from: h.clock.now)
+    }
+
     // (a) expired session on disk -> sleep restored, pids resumed, low power cleared, files cleared
     func testExpiredSessionIsFullyRestored() async throws {
         let now = h.clock.now
@@ -439,8 +448,8 @@ final class ReconcileTests: XCTestCase {
 
         XCTAssertEqual(m.config, Config())
         XCTAssertEqual(try h.store.loadConfig(), Config(), "defaults are on disk")
-        XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-20270115T080000Z"])
-        let moved = h.home.paths.appSupport.appendingPathComponent("config.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-\(asideStamp)"])
+        let moved = h.home.paths.appSupport.appendingPathComponent("config.json.unreadable-\(asideStamp)")
         XCTAssertEqual(try Data(contentsOf: moved), bytes, "the original is kept byte for byte")
         let posts = h.notifier.posts.filter { $0.title == SessionManager.configFileTitle }
         XCTAssertEqual(posts.count, 1, "\(h.notifier.posts)")
@@ -448,7 +457,7 @@ final class ReconcileTests: XCTestCase {
 
         // A second launch sees defaults, not another bad file.
         _ = h.makeManager()
-        XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-\(asideStamp)"])
         XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.configFileTitle }.count, 1)
     }
 
@@ -522,7 +531,7 @@ final class ReconcileTests: XCTestCase {
 
         XCTAssertNil(m.session)
         XCTAssertFalse(h.guardFake.calls.contains("disablesleep 1"), "\(h.guardFake.calls)")
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
     }
 
     /// A session.json that is not a session says nothing about what to undo
@@ -538,8 +547,8 @@ final class ReconcileTests: XCTestCase {
         await m.reconcile()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: h.home.paths.sessionFile.path), "session.json left in place")
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
-        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
+        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         XCTAssertEqual(try Data(contentsOf: moved), bytes, "the bytes are kept as they were")
         XCTAssertNil(m.session)
         XCTAssertEqual(h.guardFake.calls, ["pmset -g"])
@@ -550,7 +559,7 @@ final class ReconcileTests: XCTestCase {
 
         // Next launch: no session file, nothing new moved, no second notice.
         await m.reconcile()
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
         XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.sessionFileTitle }.count, 1)
     }
 
@@ -566,7 +575,7 @@ final class ReconcileTests: XCTestCase {
         let m = h.makeManager()
         await m.reconcile()
 
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: h.home.paths.sessionFile.path))
         XCTAssertTrue(h.guardFake.calls.contains("disablesleep 0"), "\(h.guardFake.calls)")
         XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
@@ -597,8 +606,8 @@ final class ReconcileTests: XCTestCase {
 
         XCTAssertFalse(fifo.readerSeen, "session.json was opened although it is a FIFO")
         XCTAssertFalse(exists(h.home.paths.sessionFile), "session.json was not moved aside")
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
-        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
+        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         XCTAssertEqual(fileType(moved), S_IFIFO, "the FIFO was replaced instead of renamed")
         XCTAssertTrue(h.guardFake.calls.contains("disablesleep 0"), "\(h.guardFake.calls)")
         XCTAssertFalse(h.guardFake.sleepDisabled)
@@ -629,8 +638,8 @@ final class ReconcileTests: XCTestCase {
         await m.reconcile()
 
         XCTAssertFalse(exists(h.home.paths.sessionFile), "session.json was not moved aside")
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
-        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
+        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("note"), encoding: .utf8), "inside")
         XCTAssertTrue(h.guardFake.calls.contains("disablesleep 0"), "\(h.guardFake.calls)")
         XCTAssertFalse(h.guardFake.calls.contains("disablesleep 1"), "\(h.guardFake.calls)")
@@ -643,7 +652,7 @@ final class ReconcileTests: XCTestCase {
 
         let callsBefore = h.guardFake.calls.count
         await m.reconcile()
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
         XCTAssertFalse(h.guardFake.calls.dropFirst(callsBefore).contains { $0.hasPrefix("disablesleep") }, "\(h.guardFake.calls)")
     }
 
@@ -658,7 +667,7 @@ final class ReconcileTests: XCTestCase {
         try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(3600)))
         let bytes = try Data(contentsOf: h.home.paths.sessionFile)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: h.home.paths.sessionFile.path)
-        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: moved.path) }
         var st = RuntimeState()
         st.sleepDisabledByUs = true
@@ -673,7 +682,7 @@ final class ReconcileTests: XCTestCase {
         XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
         XCTAssertNil(m.session)
         XCTAssertFalse(exists(h.home.paths.sessionFile), "session.json was not moved aside")
-        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-20270115T080000Z"])
+        XCTAssertEqual(try movedAsideSessions, ["session.json.unreadable-\(asideStamp)"])
         let quit = await m.end(reason: .quit)
         XCTAssertEqual(quit, .restored)
 
@@ -695,7 +704,7 @@ final class ReconcileTests: XCTestCase {
     /// became readable there. Once the name is free, the retry moves it.
     func testSessionThatCannotBeReadOrMovedAsideKeepsTheEndPendingUntilItMoves() async throws {
         try FileManager.default.createDirectory(at: h.home.paths.sessionFile, withIntermediateDirectories: true)
-        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createSymbolicLink(atPath: taken.path, withDestinationPath: h.home.paths.appSupport.appendingPathComponent("missing").path)
         var st = RuntimeState()
         st.sleepDisabledByUs = true
@@ -746,7 +755,7 @@ final class ReconcileTests: XCTestCase {
         let now = h.clock.now
         try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(3600)))
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: h.home.paths.sessionFile.path)
-        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let moved = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: h.home.paths.sessionFile.path)
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: moved.path)
@@ -782,7 +791,7 @@ final class ReconcileTests: XCTestCase {
     /// session.json and finishes.
     func testEndFinishesOnceASessionThatCannotBeReadIsRemoved() async throws {
         try FileManager.default.createDirectory(at: h.home.paths.sessionFile, withIntermediateDirectories: true)
-        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createSymbolicLink(atPath: taken.path, withDestinationPath: h.home.paths.appSupport.appendingPathComponent("missing").path)
         try h.store.saveState(RuntimeState())
         let m = h.makeManager()
@@ -825,7 +834,7 @@ final class ReconcileTests: XCTestCase {
     func testSessionThatCannotBeMovedAsideIsKeptWhileTheJournalIsRestored() async throws {
         let bytes = Data("not json".utf8)
         try bytes.write(to: h.home.paths.sessionFile)
-        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createSymbolicLink(atPath: taken.path, withDestinationPath: h.home.paths.appSupport.appendingPathComponent("missing").path)
         var st = RuntimeState()
         st.sleepDisabledByUs = true
@@ -850,7 +859,7 @@ final class ReconcileTests: XCTestCase {
     func testSessionThatIsNotASessionAndCannotBeMovedKeepsTheEndPendingUntilItMoves() async throws {
         let bytes = Data("not json".utf8)
         try bytes.write(to: h.home.paths.sessionFile)
-        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createSymbolicLink(atPath: taken.path, withDestinationPath: h.home.paths.appSupport.appendingPathComponent("missing").path)
         var st = RuntimeState()
         st.sleepDisabledByUs = true
@@ -892,7 +901,7 @@ final class ReconcileTests: XCTestCase {
     /// a file that could not be read.
     func testQuitIsRefusedWhileASessionThatIsNotASessionStaysInPlace() async throws {
         try Data("not json".utf8).write(to: h.home.paths.sessionFile)
-        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createSymbolicLink(atPath: taken.path, withDestinationPath: h.home.paths.appSupport.appendingPathComponent("missing").path)
         try h.store.saveState(RuntimeState())
 
@@ -922,7 +931,7 @@ final class ReconcileTests: XCTestCase {
     /// start goes through.
     func testAKeptSessionFileIsRetriedWhenOnlyOutputVolumesAreOwed() async throws {
         try FileManager.default.createDirectory(at: h.home.paths.sessionFile, withIntermediateDirectories: true)
-        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createSymbolicLink(atPath: taken.path, withDestinationPath: h.home.paths.appSupport.appendingPathComponent("missing").path)
         var st = RuntimeState()
         st.savedAudioOutputs = [
@@ -958,7 +967,7 @@ final class ReconcileTests: XCTestCase {
     /// An earlier moved-aside file with the same stamp is never overwritten;
     /// the new one gets a -1 suffix.
     func testUnreadableSessionNeverOverwritesAnEarlierMovedAsideFile() async throws {
-        let earlier = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z")
+        let earlier = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
         try FileManager.default.createDirectory(at: h.home.paths.appSupport, withIntermediateDirectories: true)
         try Data("earlier".utf8).write(to: earlier)
         try Data("later".utf8).write(to: h.home.paths.sessionFile)
@@ -967,13 +976,13 @@ final class ReconcileTests: XCTestCase {
         await m.reconcile()
 
         XCTAssertEqual(try movedAsideSessions, [
-            "session.json.unreadable-20270115T080000Z",
-            "session.json.unreadable-20270115T080000Z-1",
+            "session.json.unreadable-\(asideStamp)",
+            "session.json.unreadable-\(asideStamp)-1",
         ])
         XCTAssertEqual(try String(contentsOf: earlier, encoding: .utf8), "earlier")
-        let later = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-20270115T080000Z-1")
+        let later = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)-1")
         XCTAssertEqual(try String(contentsOf: later, encoding: .utf8), "later")
-        XCTAssertTrue(h.notifier.posts.last?.body.contains("20270115T080000Z-1") == true, h.notifier.posts.last?.body ?? "")
+        XCTAssertTrue(h.notifier.posts.last?.body.contains("\(asideStamp)-1") == true, h.notifier.posts.last?.body ?? "")
     }
 
     /// An unreadable state.json refuses every transaction, reconcile

@@ -64,7 +64,7 @@ struct LaunchdBackstop: BackstopScheduling {
     /// AGENT_PROGRAM line); LaunchdBackstopTests checks the two are equal so
     /// the app recognises the plist install.sh wrote. No single quotes, so
     /// the shell can hold it in one.
-    static let agentProgram = #"r="$(/usr/bin/codesign --verify --strict "-R=$1" "$2" 2>&1)" && exec /bin/bash "$2/Contents/Resources/backstop.sh"; /bin/mkdir -p "$HOME/Library/Logs/Insomnia"; printf "%s [error] backstop agent: %s does not satisfy the pinned code requirement; backstop.sh not run. Reinstall Insomnia (scripts/install.sh). codesign: %s\n" "$(/bin/date +%Y-%m-%dT%H:%M:%S%z)" "$2" "$(printf %s "$r" | /usr/bin/tr "\n" " ")" >> "$HOME/Library/Logs/Insomnia/insomnia.log"; exit 1"#
+    static let agentProgram = #"r="$(/usr/bin/codesign --verify --strict "-R=$1" "$2" 2>&1)" && exec /bin/bash "$2/Contents/Resources/backstop.sh"; /bin/mkdir -p "$HOME/Library/Logs/Insomnia"; printf "%s [error] backstop agent: %s does not satisfy the pinned code requirement; backstop.sh not run. Reinstall Insomnia (scripts/install.sh). codesign: %s\n" "$(/bin/date +%Y-%m-%d\ %H:%M:%S)" "$2" "$(printf %s "$r" | /usr/bin/tr "\n" " ")" >> "$HOME/Library/Logs/Insomnia/insomnia.log"; exit 1"#
 
     let plistURL: URL
     let bundle: URL

@@ -10,8 +10,9 @@ final class TimeChangeTests: XCTestCase {
     override func setUp() async throws { h = Harness() }
     override func tearDown() async throws { h.home.destroy() }
 
-    /// An end tomorrow reads with its weekday until midnight, then without.
-    func testAtMidnightTheEndTimeDropsItsWeekday() async throws {
+    /// The end time carries the full date now, so crossing midnight does not
+    /// change how it reads when the deadline's date is unchanged.
+    func testAtMidnightTheEndTimeKeepsItsDate() async throws {
         let m = h.makeManager()
         m.config.countdownStyle = .endTime
         let calendar = Calendar.autoupdatingCurrent
@@ -23,12 +24,13 @@ final class TimeChangeTests: XCTestCase {
         let observer = TimeChangeObserver(center: center) { m.refreshCountdown() }
         let before = m.countdownText
         XCTAssertEqual(before, SessionMath.formatEndTime(endsAt, now: h.clock.now))
+        XCTAssertEqual(before, SessionMath.formatLocalDateTime(endsAt))
 
         h.clock.now = midnight.addingTimeInterval(60)
         XCTAssertEqual(m.countdownText, before, "no timer redraws it")
         center.post(name: .NSCalendarDayChanged, object: nil)
         XCTAssertEqual(m.countdownText, SessionMath.formatEndTime(endsAt, now: h.clock.now))
-        XCTAssertNotEqual(m.countdownText, before)
+        XCTAssertEqual(m.countdownText, before)
         withExtendedLifetime(observer) {}
     }
 

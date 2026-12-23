@@ -4,8 +4,6 @@ import Foundation
 enum SessionMath {
     /// Shortest session we accept.
     static let minimumDuration: TimeInterval = 60
-    /// Calendar days ahead that a bare weekday still names the right day.
-    private static let weekdayReachDays = 6
 
     /// Clamp a requested duration into `[minimumDuration, maxDuration]`.
     static func clamp(_ duration: TimeInterval, maxDuration: TimeInterval) -> TimeInterval {
@@ -185,23 +183,31 @@ enum SessionMath {
         }
     }
 
-    /// The clock time a session ends at, in the system's 12 or 24 hour style.
-    /// Another day adds the weekday ("Sat 03:00"), and a week or more away the
-    /// date, since a bare weekday would then name the wrong day.
+    /// Short local date-time for everything shown or logged: `yyyy-MM-dd HH:mm`,
+    /// or `yyyy-MM-dd HH:mm:ss` when `includeSeconds` is set. Always the OS
+    /// current time zone, with no weekday, timezone name or UTC offset.
+    static func formatLocalDateTime(
+        _ date: Date,
+        timeZone: TimeZone = .autoupdatingCurrent,
+        includeSeconds: Bool = false
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = includeSeconds ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// The clock time a session ends at: `yyyy-MM-dd HH:mm` in
+    /// `calendar.timeZone`. `now` and `locale` stay in the signature for
+    /// callers and tests that inject a calendar/locale.
     static func formatEndTime(
         _ endsAt: Date,
         now: Date,
         calendar: Calendar = .autoupdatingCurrent,
         locale: Locale = .autoupdatingCurrent
     ) -> String {
-        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: endsAt)).day ?? 0
-        switch days {
-        // The same style the "5 minutes left" notification prints the end in.
-        case ..<1: return endsAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
-        case 1...weekdayReachDays: return endsAt.formatted(style.weekday(.abbreviated).hour().minute())
-        default: return endsAt.formatted(style.day().month(.abbreviated).hour().minute())
-        }
+        formatLocalDateTime(endsAt, timeZone: calendar.timeZone)
     }
 
     /// What the menu bar countdown reads for a session that ends at `endsAt`.

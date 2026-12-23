@@ -52,24 +52,27 @@ final class LogPrivacyTests: XCTestCase {
         XCTAssertTrue(file.contains("[error] insomnia: tmux nudge to \(token) rejected"), file)
     }
 
-    /// Plain-text log lines use the OS current time zone with an explicit
-    /// offset, not UTC, so local events read at the local wall clock.
-    func testPlainTextLogTimestampUsesLocalTimeZoneWithOffset() throws {
+    /// Plain-text log lines use the OS current time zone in a short
+    /// `yyyy-MM-dd HH:mm:ss` format, with no T, Z, or UTC offset.
+    func testPlainTextLogTimestampIsShortLocalTime() throws {
         let before = Date()
         Log.append(level: "info", "local time", paths: home.paths)
+        let after = Date()
         let line = try XCTUnwrap(try String(contentsOf: home.paths.logFile, encoding: .utf8)
             .components(separatedBy: "\n").first)
-        let stamp = String(line.split(separator: " ", maxSplits: 1)[0])
-        let zone = TimeZone.autoupdatingCurrent
-        let seconds = zone.secondsFromGMT(for: before)
-        let offset = String(format: "%@%02d%02d", seconds < 0 ? "-" : "+", abs(seconds) / 3600, (abs(seconds) % 3600) / 60)
-        XCTAssertTrue(stamp.hasSuffix(offset), "expected local offset \(offset) in \(stamp)")
-        var f = DateFormatter()
+        let parts = line.split(separator: " ", maxSplits: 3)
+        XCTAssertEqual(parts.count, 4, line)
+        let stamp = "\(parts[0]) \(parts[1])"
+        XCTAssertNotNil(stamp.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$"#, options: .regularExpression),
+                        "expected short local date-time, got \(stamp)")
+        XCTAssertFalse(stamp.contains("T") || stamp.contains("Z") || stamp.contains("+"), stamp)
+        let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = zone
-        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let parsed = try XCTUnwrap(f.date(from: stamp))
-        XCTAssertLessThan(abs(parsed.timeIntervalSince(before)), 3)
+        XCTAssertGreaterThanOrEqual(parsed.timeIntervalSince(before), -1)
+        XCTAssertLessThanOrEqual(parsed.timeIntervalSince(after), 1)
     }
 
     /// Config strings can contain line breaks. They stay one line in

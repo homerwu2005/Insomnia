@@ -122,9 +122,15 @@ final class FailoverMachineTests: XCTestCase {
 
     func testLogLineFormat() {
         let end = t0.addingTimeInterval(130)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let startText = f.string(from: t0)
+        let endText = f.string(from: end)
         XCTAssertEqual(
             FailoverMachine.logLine(start: t0, end: end, gap: 130),
-            "2027-01-15T08:02:10Z outage start=2027-01-15T08:00:00Z end=2027-01-15T08:02:10Z gap=130s"
+            "\(endText) outage start=\(startText) end=\(endText) gap=130s"
         )
     }
 

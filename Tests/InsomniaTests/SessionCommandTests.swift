@@ -353,7 +353,7 @@ final class SessionCommandTests: XCTestCase {
         let output = commandLine(["start", "7200"], app: app)
 
         XCTAssertEqual(app.requests, ["start 7200"])
-        XCTAssertEqual(output, .init(lines: ["running until \(iso(now.addingTimeInterval(7200))) (2h left)"], status: 0))
+        XCTAssertEqual(output, .init(lines: ["running until \(SessionMath.formatLocalDateTime(now.addingTimeInterval(7200), timeZone: utc)) (2h left)"], status: 0))
         XCTAssertFalse(exists(h.home.paths.sessionCommandReply("9-9")), "the answer is removed once read")
     }
 
@@ -451,14 +451,14 @@ final class SessionCommandTests: XCTestCase {
         let now = h.clock.now
         try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(90 * 60)))
 
-        XCTAssertEqual(commandLine(["status"]), .init(lines: ["running until \(iso(now.addingTimeInterval(5400))) (1h 30m left)"], status: 0))
+        XCTAssertEqual(commandLine(["status"]), .init(lines: ["running until \(SessionMath.formatLocalDateTime(now.addingTimeInterval(5400), timeZone: utc)) (1h 30m left)"], status: 0))
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("9-9")))
     }
 
     func testTheRemainingTimeIsRoundedUpToTheMinute() {
         let now = h.clock.now
         let session = Session(startedAt: now, endsAt: now.addingTimeInterval(119))
-        XCTAssertEqual(SessionCommandLine.describe(session, now: now, timeZone: utc), "running until \(iso(now.addingTimeInterval(119))) (2m left)")
+        XCTAssertEqual(SessionCommandLine.describe(session, now: now, timeZone: utc), "running until \(SessionMath.formatLocalDateTime(now.addingTimeInterval(119), timeZone: utc)) (2m left)")
     }
 
     func testUsageErrorsExit64AndOtherArgumentsAreNotThisMode() {
@@ -507,11 +507,5 @@ final class SessionCommandTests: XCTestCase {
 
     private func exists(_ url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.path)
-    }
-
-    private func iso(_ date: Date) -> String {
-        let format = ISO8601DateFormatter()
-        format.timeZone = utc
-        return format.string(from: date)
     }
 }

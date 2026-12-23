@@ -52,10 +52,11 @@ struct FailoverMachine: Sendable, Equatable {
         return [.joinHotspot, .scheduleRetry(after: delay)]
     }
 
-    /// One handoffs.log line per outage.
+    /// One handoffs.log line per outage, with short local date-times.
     static func logLine(start: Date, end: Date, gap: TimeInterval) -> String {
-        let f = ISO8601DateFormatter()
-        return "\(f.string(from: end)) outage start=\(f.string(from: start)) end=\(f.string(from: end)) gap=\(Int(gap.rounded()))s"
+        let endText = SessionMath.formatLocalDateTime(end, includeSeconds: true)
+        let startText = SessionMath.formatLocalDateTime(start, includeSeconds: true)
+        return "\(endText) outage start=\(startText) end=\(endText) gap=\(Int(gap.rounded()))s"
     }
 
     /// "2m 10s", "45s", "1h 2m 3s".

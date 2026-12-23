@@ -1288,7 +1288,7 @@ final class SessionManager {
     /// the lock and removes it (`exclusive`). Announced once per command.
     private func recordedLockHolder(_ error: Error) -> String {
         guard case .busy? = error as? RecoveryLockError, let record = store.loadUnfinishedCommand() else { return "" }
-        let command = L10n.tr("`%@`, left running by Insomnia since %@,", record.command, iso(record.since))
+        let command = L10n.tr("`%@`, left running by Insomnia since %@,", record.command, localTime(record.since))
         switch (record.identity, processLookup(record.pid)) {
         case let (recorded?, .present(live)) where live.identity == recorded:
             let line = L10n.tr("%@ still runs as pid %@ and holds it; stop it by hand with sudo kill %@", command, String(record.pid), String(record.pid))
@@ -1759,7 +1759,7 @@ final class SessionManager {
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
-        Log.info("session started until \(iso(new.endsAt)) (\(Int(duration))s requested)")
+        Log.info("session started until \(localTime(new.endsAt)) (\(Int(duration))s requested)")
         await armDeadline(new.endsAt)
         applyAppNapInJournal()
         endRequestedSinceStart = false
@@ -1819,7 +1819,7 @@ final class SessionManager {
         }
         session = updated
         lastError = nil
-        Log.info("session extended by \(Int(extra))s until \(iso(updated.endsAt))")
+        Log.info("session extended by \(Int(extra))s until \(localTime(updated.endsAt))")
         await armDeadline(updated.endsAt)
         syncScreenAwake()
         // The cap is now + maxDuration, so at the cap the end only creeps out
@@ -3407,7 +3407,7 @@ final class SessionManager {
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
-            Log.info("reconcile: session valid until \(iso(s.endsAt))")
+            Log.info("reconcile: session valid until \(localTime(s.endsAt))")
             if !state.lowPowerSetByUs, state.displayRestoredUnderLowPower != nil {
                 dropDisplayWrite(reason: "the mode is not ours")
             }
@@ -4095,8 +4095,8 @@ final class SessionManager {
             errors.append(L10n.tr("could not mark the %@ for retry: %@; it still counts as not restored, and Insomnia retries it itself until the journal takes the change", what, error.localizedDescription))
         }
     }
-    private func iso(_ d: Date) -> String {
-        ISO8601DateFormatter().string(from: d)
+    private func localTime(_ d: Date) -> String {
+        SessionMath.formatLocalDateTime(d, includeSeconds: true)
     }
 
     static var incompleteTitle: String { L10n.tr("Restore incomplete") }

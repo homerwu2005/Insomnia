@@ -668,17 +668,27 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: home.paths.configFile), bytes)
     }
 
+    /// Store stamps unreadable files with the OS local `yyyyMMdd-HHmmss`.
+    private func localStamp(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f.string(from: date)
+    }
+
     func testMoveAsideUnreadableConfigKeepsTheBytesAndNeverOverwrites() throws {
         let bytes = Data("bad config".utf8)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let stamp = localStamp(now)
         try bytes.write(to: home.paths.configFile)
         let first = try store.moveAsideUnreadableConfig(now: now)
-        XCTAssertEqual(first.lastPathComponent, "config.json.unreadable-20270115T080000Z")
+        XCTAssertEqual(first.lastPathComponent, "config.json.unreadable-\(stamp)")
         XCTAssertEqual(try Data(contentsOf: first), bytes)
 
         try bytes.write(to: home.paths.configFile)
         let second = try store.moveAsideUnreadableConfig(now: now)
-        XCTAssertEqual(second.lastPathComponent, "config.json.unreadable-20270115T080000Z-1")
+        XCTAssertEqual(second.lastPathComponent, "config.json.unreadable-\(stamp)-1")
         XCTAssertEqual(try Data(contentsOf: first), bytes, "the first original was not overwritten")
         XCTAssertEqual(try Data(contentsOf: second), bytes)
     }

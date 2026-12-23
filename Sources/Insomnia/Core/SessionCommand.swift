@@ -354,15 +354,14 @@ enum SessionCommandLine {
         }
     }
 
-    /// `running until <ISO 8601 time> (<remaining> left)` or
-    /// `no session is running`. The remaining time is rounded up to the
-    /// minute, so a session just started for 2m reads 2m, not 1m.
+    /// `running until <yyyy-MM-dd HH:mm> (<remaining> left)` or
+    /// `no session is running`. The time is local to `timeZone` (the OS zone
+    /// in the app). The remaining time is rounded up to the minute, so a
+    /// session just started for 2m reads 2m, not 1m.
     static func describe(_ session: Session?, now: Date, timeZone: TimeZone) -> String {
         guard let session, !session.isExpired(at: now) else { return "no session is running" }
-        let format = ISO8601DateFormatter()
-        format.timeZone = timeZone
         let left = (session.remaining(at: now) / 60).rounded(.up) * 60
-        return "running until \(format.string(from: session.endsAt)) (\(SessionMath.formatRemaining(left)) left)"
+        return "running until \(SessionMath.formatLocalDateTime(session.endsAt, timeZone: timeZone)) (\(SessionMath.formatRemaining(left)) left)"
     }
 
     /// Another process of this bundle id, that is the menu bar app, and

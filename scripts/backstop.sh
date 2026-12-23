@@ -138,7 +138,7 @@
 #     the app's Session decoder accepts (session_shape_problems). It is
 #     treated as expired. Once the journal is clean (already, or after the
 #     undo above succeeded) the file is renamed to
-#     session.json.unreadable-<UTC stamp>, never deleted or overwritten, so
+#     session.json.unreadable-<local stamp>, never deleted or overwritten, so
 #     the next run sees no session. While the journal stays dirty it stays.
 #   - session.json present but not readable at all (permissions, I/O), or
 #     not a regular file (a FIFO or device is never opened: open(2) could
@@ -163,8 +163,9 @@
 # Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift),
 # but only for an explicitly marked test harness.
 set -euo pipefail
-# Preserve the caller/OS time zone for human-readable log lines. Internal
-# date parsing and process start stamps below still use TZ=UTC.
+# Preserve the caller/OS time zone for human-readable log lines, logged endsAt
+# and unreadable stamps. Internal date parsing and process start stamps below
+# still use TZ=UTC.
 LOG_TZ="${TZ-}"
 LOG_TZ_WAS_SET=0
 if [[ -n "${TZ+x}" ]]; then LOG_TZ_WAS_SET=1; fi
@@ -267,9 +268,25 @@ LOG="$LOG_DIR/insomnia.log"
 
 log_timestamp() {
   if (( LOG_TZ_WAS_SET )); then
-    TZ="$LOG_TZ" "$DATE" +%Y-%m-%dT%H:%M:%S%z
+    TZ="$LOG_TZ" "$DATE" +%Y-%m-%d\ %H:%M:%S
   else
-    /usr/bin/env -u TZ "$DATE" +%Y-%m-%dT%H:%M:%S%z
+    /usr/bin/env -u TZ "$DATE" +%Y-%m-%d\ %H:%M:%S
+  fi
+}
+# Human-readable local time for an epoch second, in the caller/OS time zone.
+local_time_at() { # epoch
+  if (( LOG_TZ_WAS_SET )); then
+    TZ="$LOG_TZ" "$DATE" -r "$1" +%Y-%m-%d\ %H:%M:%S
+  else
+    /usr/bin/env -u TZ "$DATE" -r "$1" +%Y-%m-%d\ %H:%M:%S
+  fi
+}
+# Short local stamp for a moved-aside file, in the caller/OS time zone.
+local_stamp() {
+  if (( LOG_TZ_WAS_SET )); then
+    TZ="$LOG_TZ" "$DATE" +%Y%m%d-%H%M%S
+  else
+    /usr/bin/env -u TZ "$DATE" +%Y%m%d-%H%M%S
   fi
 }
 
@@ -964,7 +981,6 @@ session_shape_problems() { # file
 # --- Read the session --------------------------------------------------------
 # session_state: none | valid | expired | malformed | unreadable
 session_state=none
-ends_at=""
 unreadable_why=""
 session_problems=""
 if [[ -e "$SESSION" ]]; then
@@ -981,7 +997,6 @@ if [[ -e "$SESSION" ]]; then
     if [[ -n "$session_problems" ]]; then
       session_state=malformed
     else
-      ends_at="$(extract "$SESSION" endsAt || true)"
       if (( $(epoch_at "$SESSION" endsAt) > $("$DATE" -u +%s) )); then
         session_state=valid
       else
@@ -1082,7 +1097,7 @@ quarantine_session() {
   done <<< "$session_problems"
   what="session.json unreadable"
   [[ "$session_state" == unreadable ]] && what="session.json cannot be read ($unreadable_why)"
-  base="$SESSION.unreadable-$("$DATE" -u +%Y%m%dT%H%M%SZ)"
+  base="$SESSION.unreadable-$(local_stamp)"
   dest="$base"; n=0
   while [[ -e "$dest" || -L "$dest" ]]; do n=$((n + 1)); dest="$base-$n"; done
   if "$MV" -n "$SESSION" "$dest" 2>/dev/null && [[ ! -e "$SESSION" && ! -L "$SESSION" ]] && [[ -e "$dest" || -L "$dest" ]]; then
@@ -1097,10 +1112,16 @@ quarantine_session() {
   return 1
 }
 
+local_ends_at="unknown"
+if [[ "$session_state" == valid || "$session_state" == expired ]]; then
+  if ends_epoch="$(epoch_at "$SESSION" endsAt)" && [[ -n "$ends_epoch" ]]; then
+    local_ends_at="$(local_time_at "$ends_epoch")"
+  fi
+fi
 case "$session_state" in
   none)       session_note="no session" ;;
-  valid)      session_note="forced end of session (endsAt=$ends_at)" ;;
-  expired)    session_note="session expired (endsAt=$ends_at)" ;;
+  valid)      session_note="forced end of session (endsAt=$local_ends_at)" ;;
+  expired)    session_note="session expired (endsAt=$local_ends_at)" ;;
   malformed)  session_note="session.json unreadable" ;;
   unreadable) session_note="session.json cannot be read ($unreadable_why), so its end time is unknown; treated as expired" ;;
 esac

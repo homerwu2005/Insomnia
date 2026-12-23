@@ -338,17 +338,13 @@ final class StatusItemController: NSObject {
         Self.menuItems(manager: manager, status: status, now: clock())
     }
 
-    /// The Workday line under the session: the configured next start, in
-    /// the local system time zone and the app's language.
+    /// The Workday line under the session: the configured next start in
+    /// `yyyy-MM-dd HH:mm`, in the OS time zone.
     static func workdayStatus(manager: SessionManager, now: Date) -> String? {
         guard manager.workdayModeEnabled else { return nil }
         let zone = manager.workdayTimeZone()
         let next = SessionMath.nextWorkdayStart(after: now, timeZone: zone)
-        let formatter = DateFormatter()
-        formatter.timeZone = zone
-        formatter.locale = Locale(identifier: L10n.language == .chinese ? "zh_CN" : "en_US_POSIX")
-        formatter.dateFormat = L10n.language == .chinese ? "EEE HH:mm" : "EEE HH:mm"
-        return L10n.tr("Workday on · next %@", formatter.string(from: next))
+        return L10n.tr("Workday on · next %@", SessionMath.formatLocalDateTime(next, timeZone: zone))
     }
 
     /// The menu's lines from what the session and the status source report

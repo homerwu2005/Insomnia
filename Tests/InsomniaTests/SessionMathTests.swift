@@ -185,23 +185,29 @@ final class SessionMathTests: XCTestCase {
         SessionMath.formatEndTime(t0.addingTimeInterval(offset), now: t0, calendar: utc, locale: Locale(identifier: locale))
     }
 
-    func testEndTimeReadsTheClockTimeToday() {
-        XCTAssertEqual(endTime(after: 9 * 3600 + 40 * 60), "17:40")
-        XCTAssertEqual(endTime(after: 9 * 3600 + 40 * 60 + 59), "17:40", "seconds are not shown")
+    func testEndTimeReadsTheShortLocalDateTimeToday() {
+        XCTAssertEqual(endTime(after: 9 * 3600 + 40 * 60), "2027-01-15 17:40")
+        XCTAssertEqual(endTime(after: 9 * 3600 + 40 * 60 + 59), "2027-01-15 17:40", "seconds are not shown")
     }
 
-    func testEndTimeAddsTheWeekdayWhenItIsNotToday() {
-        XCTAssertEqual(endTime(after: 19 * 3600), "Sat 03:00")
-        XCTAssertEqual(endTime(after: 6 * 86400 + 9 * 3600 + 40 * 60), "Thu 17:40")
+    func testEndTimeIncludesTheDateWhenItIsNotToday() {
+        XCTAssertEqual(endTime(after: 19 * 3600), "2027-01-16 03:00")
+        XCTAssertEqual(endTime(after: 6 * 86400 + 9 * 3600 + 40 * 60), "2027-01-21 17:40")
     }
 
-    func testEndTimeAddsTheDateOnceTheWeekdayWouldBeAmbiguous() {
-        XCTAssertEqual(endTime(after: 7 * 86400 + 9 * 3600 + 40 * 60), "22 Jan at 17:40")
+    func testEndTimeIncludesTheDateFarAhead() {
+        XCTAssertEqual(endTime(after: 7 * 86400 + 9 * 3600 + 40 * 60), "2027-01-22 17:40")
     }
 
-    func testEndTimeFollowsTheTwelveHourLocale() {
-        let text = endTime(after: 9 * 3600 + 40 * 60, locale: "en_US").replacingOccurrences(of: "\u{202F}", with: " ")
-        XCTAssertEqual(text, "5:40 PM")
+    func testEndTimeIgnoresTheInjectedLocale() {
+        XCTAssertEqual(endTime(after: 9 * 3600 + 40 * 60, locale: "en_US"), "2027-01-15 17:40")
+    }
+
+    func testFormatLocalDateTimeIncludesSecondsWhenAsked() {
+        XCTAssertEqual(
+            SessionMath.formatLocalDateTime(t0, timeZone: utc.timeZone, includeSeconds: true),
+            "2027-01-15 08:00:00"
+        )
     }
 
     func testCountdownTextFollowsTheStyle() {
@@ -209,7 +215,7 @@ final class SessionMathTests: XCTestCase {
         XCTAssertEqual(SessionMath.countdownText(endsAt: end, shape: .hours, style: .remaining, now: t0), "4:00:00")
         XCTAssertEqual(
             SessionMath.countdownText(endsAt: end, shape: .hours, style: .endTime, now: t0, calendar: utc, locale: Locale(identifier: "en_GB")),
-            "12:00"
+            "2027-01-15 12:00"
         )
     }
 }

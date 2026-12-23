@@ -346,7 +346,8 @@ final class LaunchdBackstopTests: XCTestCase {
         XCTAssertTrue(p.contains(#">> "$HOME/Library/Logs/Insomnia/insomnia.log""#), "the refusal is logged where the app logs")
         XCTAssertFalse(p.contains("'"), "install.sh holds the program in single quotes")
         XCTAssertFalse(p.contains("\n"), "one line, so install.sh's AGENT_PROGRAM line stays one line")
-        XCTAssertTrue(p.contains(#"/bin/date +%Y-%m-%dT%H:%M:%S%z"#), "the refusal line uses the local time zone: \(p)")
+        XCTAssertTrue(p.contains(#"/bin/date +%Y-%m-%d\ %H:%M:%S"#), "the refusal line uses a short local date-time: \(p)")
+        XCTAssertFalse(p.contains("%z"), "the refusal line has no UTC offset: \(p)")
         XCTAssertFalse(p.contains("/bin/date -u"), "the refusal line is not UTC: \(p)")
 
 

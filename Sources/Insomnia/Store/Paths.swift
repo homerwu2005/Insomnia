@@ -71,13 +71,13 @@ struct Paths: Sendable, Equatable {
     }
 
     var sessionFile: URL { appSupport.appendingPathComponent("session.json") }
-    /// Where an unreadable session.json goes: this prefix, a UTC stamp
-    /// (yyyyMMddTHHmmssZ) and, if that name is taken, -1, -2, ... The same
-    /// shape is produced by backstop.sh and removed by `uninstall.sh --purge`.
+    /// Where an unreadable session.json goes: this prefix, an OS-local short
+    /// stamp (yyyyMMdd-HHmmss) and, if that name is taken, -1, -2, ... The
+    /// same shape is produced by backstop.sh and removed by `uninstall.sh --purge`.
     static let unreadableSessionPrefix = "session.json.unreadable-"
     var stateFile: URL { appSupport.appendingPathComponent("state.json") }
     var configFile: URL { appSupport.appendingPathComponent("config.json") }
-    /// Where an unreadable config.json goes: the same UTC-stamped, never
+    /// Where an unreadable config.json goes: the same locally stamped, never
     /// overwritten shape as session.json, so a bad file is kept as evidence
     /// before defaults are written in its place.
     static let unreadableConfigPrefix = "config.json.unreadable-"

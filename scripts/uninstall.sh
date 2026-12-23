@@ -807,7 +807,7 @@ MSG
 # Copies of session.json that the app or backstop.sh moved aside, taken
 # straight from the glob into MOVED_ASIDE, so a path holding a newline stays
 # one path. A copy is a regular file whose name has exactly the shape the
-# move writes (prefix, UTC stamp, optional -n). Anything else with such a
+# move writes (prefix, local time stamp, optional -n). Anything else with such a
 # name (a directory, a FIFO, a symlink) goes to NOT_MOVED_ASIDE and is never
 # removed, even when the app or backstop.sh renamed it there: a file that
 # cannot be read is moved without being opened, whatever it is, and Insomnia
@@ -820,7 +820,7 @@ collect_moved_aside() {
   for prefix in session.json.unreadable config.json.unreadable; do
     for f in "$APP_SUPPORT"/"$prefix"-*; do
       [[ -e "$f" || -L "$f" ]] || continue
-      [[ "${f##*/}" =~ ^${prefix//./\\.}-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] || continue
+      [[ "${f##*/}" =~ ^${prefix//./\\.}-[0-9]{8}-[0-9]{6}(-[0-9]+)?$ ]] || continue
       if [[ -f "$f" && ! -L "$f" ]]; then
         MOVED_ASIDE+=("$f")
       else

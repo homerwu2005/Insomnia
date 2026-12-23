@@ -102,8 +102,8 @@ recovery; newly written journals use `frozenProcesses`.
 ### 1. Timed sessions (the only way to keep the Mac awake)
 
 - Session length is configured in Settings as **Time** (Hours mode) or
-  **Workday** (07:00 to the configured end hour in the Mac's configured local
-  time zone, Monday to Friday).
+  **Workday** (07:00 to the configured end hour in the OS time zone,
+  Monday to Friday).
   There is no duration entry panel in the menu bar.
 - The menu bar shows the eye alone (section 11). The right-click menu leads
   with the countdown while a session runs: minute-granularity time left, or
@@ -1049,7 +1049,7 @@ Reconcile runs at every Insomnia launch:
    decode or cannot be read, whose end time is unknown.
    Unverified entries and failed restoration remain unresolved, not successful.
    A session file that does not decode counts as expired: it is renamed under
-   the lock to `session.json.unreadable-<UTC stamp>` (never deleted, never
+   the lock to `session.json.unreadable-<local stamp>` (never deleted, never
    overwriting an earlier copy), the user is told where, and the journal is
    restored as with no session. `backstop.sh` does the same once the journal
    is clean. A session file that decodes as JSON but lacks a key or type
@@ -1350,14 +1350,14 @@ older build is tightened when the app reads it:
   `defaultEndsWorkday = false`; Workday writes `defaultEndsWorkday = true`
   and leaves the other settings alone.
   Workday end hour (08:00-23:00, 19:00 by default; the start is fixed at
-  07:00 in the Mac's configured local time zone), countdown (what the
-  right-click menu shows during a session: the time left, or the end time;
-  the time left by default). With "Time left", a 1 Hz timer calls
-  `refreshCountdown` and updates the menu text only; it does not redraw the
-  status item, and with "End time" there is no tick. The end time is the
-  clock time in the system's 12 or 24 hour style, with the weekday when it
-  is another day and the date a week or more away. The right-click menu
-  gains a "Countdown: %@" line. A change reaches a running session at once.
+  07:00 in the OS time zone), countdown (what the right-click menu shows
+  during a session: the time left, or the end time; the time left by
+  default). With "Time left", a 1 Hz timer calls `refreshCountdown` and
+  updates the menu text only; it does not redraw the status item, and with
+  "End time" there is no tick. The end time is short OS-local
+  `yyyy-MM-dd HH:mm`, with no weekday, time-zone name or UTC offset. The
+  right-click menu gains a "Countdown: %@" line. A change reaches a running
+  session at once.
   A value this build does not know reads as the time left.
 - `menuBarMode` is kept in config.json for compatibility but only `compact`
   exists; any older or unknown value reads as Compact, and the `compactMode`
@@ -1471,7 +1471,8 @@ is distinguishable from "not armed" without changing the status item width.
 
 **Running.** The eye is open. The countdown is shown only in the right-click
 menu, with the configured style: minute-granularity time left
-("Countdown: 2h 14m") or the clock time the session ends at. The bar itself
+("Countdown: 2h 14m") or the session end time as `yyyy-MM-dd HH:mm`. The
+bar itself
 does not redraw every second.
 
 **Double-click toggle.** "Start or end a session with a double click"

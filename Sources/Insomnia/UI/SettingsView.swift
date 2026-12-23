@@ -231,7 +231,7 @@ struct SettingsView: View {
                         Text(Self.hourLabel(hour)).tag(hour)
                     }
                 }
-                .help(L10n.tr("Workday keeps the Mac awake from 07:00 to %@ in the Mac's configured time zone, Monday to Friday", Self.hourLabel(manager.config.workdayEndHour)))
+                .help(L10n.tr("Workday keeps the Mac awake from 07:00 to %@, Monday to Friday", Self.hourLabel(manager.config.workdayEndHour)))
             } else {
                 Picker(L10n.tr("Time").l10n, selection: manager.binding(\.defaultPreset)) {
                     ForEach(lengths, id: \.self) { length in
@@ -243,7 +243,7 @@ struct SettingsView: View {
                 Text(L10n.tr("Hours")).tag(RunMode.hours)
                 Text(L10n.tr("Workday")).tag(RunMode.workday)
             }
-            .help(L10n.tr("Hours starts a session of the chosen Time. Workday keeps the Mac awake from 07:00 to the chosen hour in the Mac's configured time zone, Monday to Friday."))
+            .help(L10n.tr("Hours starts a session of the chosen Time. Workday keeps the Mac awake from 07:00 to the chosen hour, Monday to Friday."))
             Picker(L10n.tr("Countdown").l10n, selection: manager.binding(\.countdownStyle)) {
                 Text(L10n.tr("Time left")).tag(CountdownStyle.remaining)
                 Text(L10n.tr("End time")).tag(CountdownStyle.endTime)

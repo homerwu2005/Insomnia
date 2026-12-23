@@ -746,8 +746,8 @@ final class RecoveryScriptTests: XCTestCase {
     private static let stampFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyyMMdd-HHmmss"
         return f
     }()
 
@@ -766,7 +766,7 @@ final class RecoveryScriptTests: XCTestCase {
         let moved = try movedAsideSessions()
         XCTAssertEqual(moved.count, 1, "\(moved)")
         let name = try XCTUnwrap(moved.first)
-        XCTAssertNotNil(name.range(of: #"^session\.json\.unreadable-[0-9]{8}T[0-9]{6}Z$"#, options: .regularExpression), name)
+        XCTAssertNotNil(name.range(of: #"^session\.json\.unreadable-[0-9]{8}-[0-9]{6}$"#, options: .regularExpression), name)
         XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(name), encoding: .utf8), "not json", "bytes kept as they were")
         XCTAssertTrue(fx.log().contains("[warn] backstop: session.json unreadable; moved to \(fx.home.appendingPathComponent(name).path)"), fx.log())
 
@@ -831,8 +831,8 @@ final class RecoveryScriptTests: XCTestCase {
     func testMalformedSessionNeverOverwritesAnEarlierMovedAsideFile() throws {
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
-        fx.setMode("date", "20260101T000000Z")
-        let taken = ["session.json.unreadable-20260101T000000Z", "session.json.unreadable-20260101T000000Z-1"]
+        fx.setMode("date", "20260101-000000")
+        let taken = ["session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-1"]
         for name in taken {
             try "earlier".write(to: fx.home.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
@@ -844,8 +844,8 @@ final class RecoveryScriptTests: XCTestCase {
         for name in taken {
             XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(name), encoding: .utf8), "earlier", "\(name) was overwritten")
         }
-        XCTAssertEqual(try movedAsideSessions(), taken + ["session.json.unreadable-20260101T000000Z-2"])
-        XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent("session.json.unreadable-20260101T000000Z-2"), encoding: .utf8), "not json")
+        XCTAssertEqual(try movedAsideSessions(), taken + ["session.json.unreadable-20260101-000000-2"])
+        XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent("session.json.unreadable-20260101-000000-2"), encoding: .utf8), "not json")
     }
 
     /// A session.json whose endsAt parses but that lacks what the app's
@@ -1293,7 +1293,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// shape Insomnia produces. Anything else under the prefix stays.
     func testUninstallPurgeRemovesOnlyMovedAsideSessionFilesOfInsomniasShape() throws {
         try fx.installMachinery()
-        let ours = ["session.json.unreadable-20260101T000000Z", "session.json.unreadable-20260101T000000Z-3"]
+        let ours = ["session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-3"]
         let notOurs = "session.json.unreadable-notes.txt"
         for name in ours + [notOurs] {
             try "x".write(to: fx.home.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -1312,10 +1312,10 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallPurgeLeavesADirectoryNamedLikeAMovedAsideCopyAndFinishes() throws {
         try fx.installMachinery()
         try fx.writeConfig("{}")
-        let dir = fx.home.appendingPathComponent("session.json.unreadable-20260101T000000Z")
+        let dir = fx.home.appendingPathComponent("session.json.unreadable-20260101-000000")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try "keep".write(to: dir.appendingPathComponent("inside"), atomically: true, encoding: .utf8)
-        let ours = "session.json.unreadable-20260101T000000Z-1"
+        let ours = "session.json.unreadable-20260101-000000-1"
         try "x".write(to: fx.home.appendingPathComponent(ours), atomically: true, encoding: .utf8)
 
         let r = try fx.run(fx.uninstall, ["--purge"])
@@ -1351,7 +1351,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallPurgeHandlesANewlineInTheHomePath() throws {
         let home = fx.root.appendingPathComponent("nl\nvictim", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let name = "session.json.unreadable-20260101T000000Z"
+        let name = "session.json.unreadable-20260101-000000"
         try "x".write(to: home.appendingPathComponent(name), atomically: true, encoding: .utf8)
         let victimDir = fx.root.appendingPathComponent("victim", isDirectory: true)
         try FileManager.default.createDirectory(at: victimDir, withIntermediateDirectories: true)
@@ -1520,18 +1520,52 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stderr.contains("open Insomnia.app"), r.stderr)
     }
 
-    /// backstop.sh writes human-readable log lines in the caller/OS time
-    /// zone, while keeping TZ=UTC for date parsing and UTC stamps.
+    /// backstop.sh writes human-readable log lines (including endsAt) and
+    /// unreadable stamps in the caller/OS time zone, in short local form with
+    /// no zone suffix or UTC offset, while keeping TZ=UTC for date parsing.
     func testBackstopLogUsesLocalTimeZone() throws {
-        let fx = try ScriptFixture()
-        defer { fx.destroy() }
-        try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        let endsAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 60)
+        let zones: [(name: String, zone: TimeZone)] = [
+            ("Asia/Tokyo", TimeZone(identifier: "Asia/Tokyo")!),
+            ("UTC", TimeZone(identifier: "UTC")!),
+        ]
+        let localFormatter = DateFormatter()
+        localFormatter.locale = Locale(identifier: "en_US_POSIX")
+        localFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
 
-        let r = try fx.run(fx.backstop, extraEnvironment: ["TZ": "Asia/Tokyo"])
-        XCTAssertEqual(r.status, 0, r.stderr + fx.log())
-        let added = fx.log().components(separatedBy: "\n").dropFirst()
-        XCTAssertTrue(added.contains { $0.contains("+0900 [info] backstop:") }, fx.log())
+        func checkLog(_ log: String, zone: TimeZone) throws -> (stamp: String, date: Date) {
+            let lines = Array(log.components(separatedBy: "\n").dropFirst()).filter { !$0.isEmpty }
+            XCTAssertFalse(lines.isEmpty)
+            let lineStamp = #"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} \["#
+            for line in lines {
+                XCTAssertNotNil(line.range(of: lineStamp, options: .regularExpression), line)
+                if let range = line.range(of: #"endsAt=[^)]*"#, options: .regularExpression) {
+                    localFormatter.timeZone = zone
+                    XCTAssertEqual(String(line[range]), "endsAt=\(localFormatter.string(from: endsAt))", line)
+                }
+            }
+            let stamp = String(lines[0].prefix(19))
+            localFormatter.timeZone = zone
+            return (stamp, try XCTUnwrap(localFormatter.date(from: stamp)))
+        }
+
+        var results: [(stamp: String, date: Date)] = []
+        for (name, zone) in zones {
+            fx.destroy()
+            fx = try ScriptFixture()
+            try fx.installMachinery()
+            try fx.writeSession(endsAt: endsAt)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+
+            let r = try fx.run(fx.backstop, extraEnvironment: ["TZ": name])
+            XCTAssertEqual(r.status, 0, r.stderr + fx.log())
+            let log = fx.log()
+            XCTAssertTrue(log.contains("endsAt="), log)
+            results.append(try checkLog(log, zone: zone))
+        }
+        XCTAssertNotEqual(results[0].stamp, results[1].stamp, "Asia/Tokyo and UTC must differ")
+        XCTAssertLessThan(abs(results[0].date.timeIntervalSince(results[1].date)), 10,
+                          "both stamps must read as the same instant in their own zones")
     }
 
     /// Uninstall's own journal check sees App Nap entries the backstop
@@ -7529,12 +7563,12 @@ private final class ScriptFixture {
         [[ "$mode" == hang ]] && exec /bin/sleep 300
         exit "$status"
         """)
-        // date: the real tool, except that with date.mode present the stamp
-        // a moved-aside session.json is named after (`-u +%Y%m%dT%H%M%SZ`)
+        // date: the real tool, except that with date.mode present the local
+        // stamp a moved-aside session.json is named after (`+%Y%m%d-%H%M%S`)
         // is the mode's text, so a test can take that exact name first.
         // Not logged: it changes nothing.
         try writeFake("date", """
-        if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" && -f "\(r)/date.mode" ]]; then
+        if [[ "$*" == "+%Y%m%d-%H%M%S" && -f "\(r)/date.mode" ]]; then
           cat "\(r)/date.mode"; echo; exit 0
         fi
         exec /bin/date "$@"

@@ -52,7 +52,7 @@ final class ReminderScheduler {
     private func fire(endsAt: Date) {
         scheduledFor = nil
         timer = nil
-        let body = "Sleep is restored at \(endsAt.formatted(date: .omitted, time: .shortened)). Extend from the menu bar."
+        let body = "Sleep is restored at \(SessionMath.formatLocalDateTime(endsAt)). Extend from the menu bar."
         Log.info("reminder: 5 minutes left")
         guard Self.canNotify else {
             Log.info("reminder not posted: not running from an app bundle")

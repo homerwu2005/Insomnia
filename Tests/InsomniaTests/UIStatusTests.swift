@@ -166,8 +166,9 @@ final class UIStatusTests: XCTestCase {
 
             manager.startWorkdayMode()
             let line = StatusItemController.workdayStatus(manager: manager, now: h.clock.now)
-            XCTAssertNotNil(line)
-            XCTAssertTrue(line!.hasPrefix("Workday on · next "), line!)
+            let zone = manager.workdayTimeZone()
+            let next = SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: zone)
+            XCTAssertEqual(line, "Workday on · next \(SessionMath.formatLocalDateTime(next, timeZone: zone))")
             let items = StatusItemController.menuItems(manager: manager, status: status, now: h.clock.now)
             XCTAssertTrue(items.contains { $0.kind == .info && $0.title == line })
             XCTAssertFalse(items.contains { $0.kind == .startSession })

@@ -70,13 +70,13 @@ final class MenuBarCountdownOptionTests: XCTestCase {
             StatusRootView.eyeAccessibilityValue(running: true, style: .remaining, endTime: ""),
             "Keeping awake")
         XCTAssertEqual(
-            StatusRootView.eyeAccessibilityValue(running: true, style: .endTime, endTime: "6:30 PM"),
-            "Ends at 6:30 PM")
+            StatusRootView.eyeAccessibilityValue(running: true, style: .endTime, endTime: "2027-01-15 18:30"),
+            "Ends at 2027-01-15 18:30")
         XCTAssertEqual(
             StatusRootView.eyeAccessibilityValue(running: true, style: .endTime, endTime: ""),
             "Keeping awake", "no stale time to read")
         XCTAssertEqual(
-            StatusRootView.eyeAccessibilityValue(running: false, style: .endTime, endTime: "6:30 PM"),
+            StatusRootView.eyeAccessibilityValue(running: false, style: .endTime, endTime: "2027-01-15 18:30"),
             "Inactive")
     }
 
