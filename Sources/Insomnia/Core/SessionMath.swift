@@ -13,8 +13,8 @@ enum SessionMath {
         return min(max(duration, minimumDuration), upper)
     }
 
-    /// Beijing workday window starts at 07:00; only the end hour is set in
-    /// Settings. The start is deliberately fixed so Workday has one meaning.
+    /// The local system time zone workday window starts at 07:00; only the
+    /// end hour is set in Settings. The start is deliberately fixed.
     static let workdayStartHour = 7
 
     /// The one-off default session length. Workday is no longer a one-off
@@ -30,7 +30,7 @@ enum SessionMath {
         preset
     }
 
-    /// Whether `now` is inside the Beijing workday window.
+    /// Whether `now` is inside the workday window in `timeZone`.
     static func isWithinWorkday(
         now: Date,
         endHour: Int,
@@ -48,8 +48,8 @@ enum SessionMath {
         return true
     }
 
-    /// Seconds from `now` to the configured end of the current Beijing
-    /// workday, or nil when `now` is outside the window.
+    /// Seconds from `now` to the configured end of the current workday in
+    /// `timeZone`, or nil when `now` is outside the window.
     static func workdayRemaining(
         now: Date,
         endHour: Int,
@@ -65,7 +65,7 @@ enum SessionMath {
         return due.timeIntervalSince(now)
     }
 
-    /// The next Beijing workday 07:00 strictly after `now`.
+    /// The next workday 07:00 strictly after `now`, in `timeZone`.
     static func nextWorkdayStart(after now: Date, timeZone: TimeZone) -> Date {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -86,9 +86,9 @@ enum SessionMath {
     }
 
     /// Seconds from `now` to the next `hour:00` on a Monday-to-Friday day in
-    /// Beijing time. If today is a weekend, or the hour has passed, the next
+    /// `timeZone`. If today is a weekend, or the hour has passed, the next
     /// workday is used. The clock and calendar are injected so tests can pin
-    /// a local time; Beijing has no daylight saving time.
+    /// a local time; note that some supplied zones observe daylight saving.
     static func seconds(untilWorkdayHour hour: Int, now: Date, timeZone: TimeZone) -> TimeInterval {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone

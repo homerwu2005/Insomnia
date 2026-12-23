@@ -480,6 +480,10 @@ final class SessionManager {
     /// Where `LidObserver.displaysChanged` is posted.
     private let displayNotifications: NotificationCenter
     private let clock: @Sendable () -> Date
+    /// Time zone for the Workday window (07:00 to `config.workdayEndHour` on
+    /// weekdays). `.autoupdatingCurrent` in the app, so the window follows the
+    /// OS time zone; injectable for tests that need a fixed zone.
+    let workdayTimeZone: @Sendable () -> TimeZone
     /// What the process table says a pid is now. Read only, to tell whether
     /// a recorded command is still running (`recordedLockHolder`).
     private let processLookup: @Sendable (Int32) -> ProcessLookup
@@ -733,6 +737,7 @@ final class SessionManager {
         lidAtDesk: @escaping @Sendable () -> Bool = { LidObserver.readLid() == .closedAtDesk },
         externalDisplay: @escaping @Sendable () -> Bool? = { LidObserver.readExternalDisplay() },
         clock: @escaping @Sendable () -> Date = { Date() },
+        workdayTimeZone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent },
         processLookup: @escaping @Sendable (Int32) -> ProcessLookup = { SignalProcessControl.processTableState(pid: $0) },
         recoveryLockTimeout: TimeInterval = 10,
         acquireRecoveryLock: @escaping @Sendable (RecoveryLock, TimeInterval) async throws -> RecoveryLockHandle = { try await $0.acquire(timeout: $1) },
@@ -764,6 +769,7 @@ final class SessionManager {
         self.lidAtDesk = lidAtDesk
         self.externalDisplay = externalDisplay
         self.clock = clock
+        self.workdayTimeZone = workdayTimeZone
         self.processLookup = processLookup
         self.recoveryLock = RecoveryLock(url: paths.recoveryLock)
         self.recoveryLockTimeout = recoveryLockTimeout
@@ -1486,7 +1492,7 @@ final class SessionManager {
     /// setting may have been applied before the error or timeout), so it is
     /// undone from the journal like an end, and the journal keeps the entry
     /// until that undo is confirmed.
-    /// Workday mode is on: keep evaluating the Beijing workday window and
+    /// Workday mode is on: keep evaluating the local system time zone workday window and
     /// start a session at 07:00, or now if the window is already open.
     /// Calling this while it is on is harmless.
     func startWorkdayMode() {
@@ -1537,7 +1543,7 @@ final class SessionManager {
     /// open.
     private func isWorkdayStartWindowOpen(at now: Date) -> Bool {
         guard let remaining = SessionMath.workdayRemaining(
-            now: now, endHour: config.workdayEndHour, timeZone: StatusItemController.beijing
+            now: now, endHour: config.workdayEndHour, timeZone: workdayTimeZone()
         ), remaining >= SessionMath.minimumDuration, clamshell() == false else { return false }
         return true
     }
@@ -1547,7 +1553,7 @@ final class SessionManager {
         guard workdayModeEnabled, config.defaultEndsWorkday, !quitRequested else { return }
         guard session == nil, pendingEnd == nil, !isEnding, !workdayStartPending else { return }
         let now = clock()
-        let zone = StatusItemController.beijing
+        let zone = workdayTimeZone()
         guard let remaining = SessionMath.workdayRemaining(
             now: now, endHour: config.workdayEndHour, timeZone: zone
         ), remaining >= SessionMath.minimumDuration, clamshell() == false else {
@@ -1592,8 +1598,11 @@ final class SessionManager {
 
     private func scheduleNextWorkdayStart(after now: Date) {
         guard workdayModeEnabled else { return }
-        let next = SessionMath.nextWorkdayStart(after: now, timeZone: StatusItemController.beijing)
+        let next = SessionMath.nextWorkdayStart(after: now, timeZone: workdayTimeZone())
         if let workdayNextStart, workdayNextStart == next { return }
+        // A time-zone change can move the next 07:00 to a different instant.
+        // Drop the old timer before publishing the new one.
+        workdayScheduler.cancel()
         workdayNextStart = next
         workdayScheduler.schedule(at: next) { [weak self] in
             // Entering a new workday 07:00 starts a fresh retry budget.
@@ -3809,6 +3818,14 @@ final class SessionManager {
     /// Recompute `remainingText` and `countdownText` from the injected clock.
     /// Each is only assigned when it changes, so observers are not woken every
     /// second for the minute-granularity text.
+    /// Clock, calendar, locale or time-zone change arrived from the system.
+    /// Refresh the displayed countdown and re-evaluate the Workday window,
+    /// which may now be at a different local hour/weekday.
+    func timeZoneChanged() {
+        refreshCountdown()
+        evaluateWorkdayMode()
+    }
+
     func refreshCountdown() {
         guard let s = session else {
             remainingText = ""

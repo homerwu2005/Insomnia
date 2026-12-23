@@ -81,6 +81,13 @@ BASENAME=/usr/bin/basename
 HEAD=/usr/bin/head
 TR=/usr/bin/tr
 AWK=/usr/bin/awk
+WC=/usr/bin/wc
+SLEEP=/bin/sleep
+# Same limits as backstop.sh: refuse an oversized journal or an array with
+# too many entries before per-entry forks, so one local file cannot keep the
+# recovery lock for an unbounded amount of work.
+MAX_STATE_BYTES=1048576
+MAX_JOURNAL_ENTRIES=256
 # The folder this script is in. backstop.sh is taken from there only when it
 # is the scripts/ folder of a source checkout, with Package.swift one level
 # up (in_checkout). A release zip's folder is not, and the zip has no
@@ -201,7 +208,7 @@ bounded() { # command args...
     # seconds for sudo to stop on SIGTERM.
     deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS + 3 ))
     while [[ ! -s "$base.rc" ]] && (( SECONDS <= deadline )); do
-      sleep 0.01
+      "$SLEEP" 0.01
     done
     if [[ ! -s "$base.rc" ]]; then
       BOUNDED_PID="$(cat "$base.pid" 2>/dev/null || true)"
@@ -229,7 +236,7 @@ supervise() { # base command args...
   echo "$cpid" > "$base.pid"
   deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS ))
   while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
-    sleep 0.01
+    "$SLEEP" 0.01
   done
   # Past the limit, and the shell has not reaped the call: it is still there.
   if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
@@ -237,7 +244,7 @@ supervise() { # base command args...
     if [[ "$1" != "$SUDO" ]]; then
       deadline=$(( SECONDS + 1 ))
       while [[ -n "$(jobs -rp)" ]] && (( SECONDS <= deadline )); do
-        sleep 0.01
+        "$SLEEP" 0.01
       done
       if [[ -n "$(jobs -rp)" ]]; then kill -KILL %1 2>/dev/null || true; fi
     fi
@@ -259,7 +266,7 @@ recovery_supervise() { # base command args...
   echo "$cpid" > "$base.pid"
   deadline=$(( SECONDS + TOTAL_RECOVERY_TIMEOUT_SECONDS ))
   while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
-    sleep 0.01
+    "$SLEEP" 0.01
   done
   if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
     kill -TERM %1 2>/dev/null || true
@@ -470,6 +477,17 @@ journal_shape_problems() { # file
     echo "state.json is not a JSON object"
     return 0
   fi
+  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
+    [[ "$(type_of "$f" "$key")" == array ]] || continue
+    i=0
+    while [[ -n "$(type_of "$f" "$key.$i")" ]]; do
+      i=$((i + 1))
+      if (( i > MAX_JOURNAL_ENTRIES )); then
+        echo "$key has more than $MAX_JOURNAL_ENTRIES entries"
+        break
+      fi
+    done
+  done
   for key in sleepDisabledByUs lowPowerSetByUs dockerFrozen savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
@@ -507,6 +525,7 @@ journal_shape_problems() { # file
           [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "frozenProcesses[$i].bootSession is a $t, not a string"
         fi
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -519,6 +538,7 @@ journal_shape_problems() { # file
       while [[ -n "$(type_of "$f" "frozenPids.$i")" ]]; do
         [[ "$(type_of "$f" "frozenPids.$i")" == integer ]] || echo "frozenPids[$i] is not an integer"
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -544,6 +564,7 @@ journal_shape_problems() { # file
           [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "savedAudioOutputs[$i].saveID is a $t, not a string"
         fi
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -562,6 +583,7 @@ journal_shape_problems() { # file
           [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "appNapOverrides[$i].previous is a $t, not a bool"
         fi
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -670,6 +692,10 @@ journal_problems() {
     echo "state.json is not a regular file, so it was not opened"
     return 0
   fi
+  if (( $("$WC" -c < "$STATE") > MAX_STATE_BYTES )); then
+    echo "state.json exceeds $MAX_STATE_BYTES bytes, so it was not read"
+    return 0
+  fi
   if ! "$PLUTIL" -convert json -o /dev/null "$STATE" >/dev/null 2>&1; then
     echo "state.json is unreadable or malformed"
     return 0
@@ -697,7 +723,7 @@ journal_problems() {
     echo "saved audio settings (volume/mute) are not restored; only the app can do that"
   fi
   i=0
-  while extract_json "$STATE" "savedAudioOutputs.$i" >/dev/null; do
+  while (( i < MAX_JOURNAL_ENTRIES )) && extract_json "$STATE" "savedAudioOutputs.$i" >/dev/null; do
     value="$(extract "$STATE" "savedAudioOutputs.$i.name" || extract "$STATE" "savedAudioOutputs.$i.deviceUID" || true)"
     echo "$value is still muted from a lid close; only the app can restore its volume, once the device is connected"
     i=$((i + 1))
@@ -922,14 +948,20 @@ only_api_client() { # pgrep-output
 app_running() {
   local rc=0
   bounded "$PGREP" -x Insomnia || rc=$?
-  if (( rc == 124 )); then
-    echo "pgrep did not answer within ${CALL_TIMEOUT_SECONDS}s; treating Insomnia as running." >&2
-    return 0
-  fi
   if (( rc == 0 )) && only_api_client "$BOUNDED_OUTPUT"; then
     return 1
   fi
-  return "$rc"
+  # Only pgrep's explicit "no processes matched" (rc=1) means the app is
+  # gone. Anything else, including a pgrep error, is unknown: fail closed.
+  if (( rc == 1 )); then
+    return 1
+  fi
+  if (( rc == 124 )); then
+    echo "pgrep did not answer within ${CALL_TIMEOUT_SECONDS}s; treating Insomnia as running." >&2
+  else
+    echo "pgrep failed (exit $rc); treating Insomnia as running: we cannot tell whether it is still open." >&2
+  fi
+  return 0
 }
 
 # 1. Quit the app --------------------------------------------------------------
@@ -940,7 +972,7 @@ if app_running; then
   "$OSASCRIPT" -e 'tell application id "com.kgarg.insomnia" to quit' >/dev/null 2>&1 || true
   for (( i = 0; i < QUIT_WAIT_SECONDS; i++ )); do
     app_running || break
-    sleep 1
+    "$SLEEP" 1
   done
   if app_running; then
     echo "Insomnia is still running (it may be refusing to quit until its own recovery finishes)." >&2
@@ -1117,7 +1149,7 @@ step "Removing app bundle"
 # A staging directory whose run is still alive belongs to an install that
 # has not reached the lock yet, and stays. kill -0 only asks whether the
 # process exists; it sends no signal. Symlinks and any other name are left.
-APP_DIR="$(dirname "$APP")"
+APP_DIR="$("$DIRNAME" "$APP")"
 PREVIOUS_APP="$APP_DIR/.Insomnia.app.previous"
 if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" ]]; then
   "$RM" -rf "$PREVIOUS_APP"

@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             playSessionSound: { SessionSounds.shared.play($0) }
         )
         displaySleep = DisplaySleepObserver { [manager] asleep in manager.displaysAsleepChanged(asleep) }
-        timeChange = TimeChangeObserver { [manager] in manager.refreshCountdown() }
+        timeChange = TimeChangeObserver { [manager] in manager.timeZoneChanged() }
         sessionCommands.onRequest = { [manager] request in
             Task { await manager.serve(request) }
         }

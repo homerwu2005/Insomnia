@@ -44,9 +44,9 @@ struct Config: Codable, Equatable, Sendable {
     var defaultPreset: TimeInterval = 4 * 3600
     /// When on, the Settings "Run Mode" picker selects Workday. A
     /// default start then turns on Workday mode, a process-only recurring
-    /// window from 07:00 to `workdayEndHour` in Beijing time on weekdays.
+    /// window from 07:00 to `workdayEndHour` in the local system time zone on weekdays.
     var defaultEndsWorkday: Bool = false
-    /// Beijing end hour for Workday. The window starts at 07:00, so this is
+    /// Local system time zone end hour for Workday. The window starts at 07:00, so this is
     /// clamped to 8...23.
     var workdayEndHour: Int = 19
     /// What the menu bar countdown reads during a session.

@@ -241,7 +241,7 @@ final class StatusItemController: NSObject {
     }
 
     /// The menu's Start and the double click share this path. Workday mode
-    /// asks the manager to arm its Beijing window; otherwise the session
+    /// asks the manager to arm its local system time zone window; otherwise the session
     /// runs for the preset chosen in Settings.
     func startDefaultLength() {
         if manager.config.defaultEndsWorkday {
@@ -339,12 +339,13 @@ final class StatusItemController: NSObject {
     }
 
     /// The Workday line under the session: the configured next start, in
-    /// Beijing time and the app's language.
+    /// the local system time zone and the app's language.
     static func workdayStatus(manager: SessionManager, now: Date) -> String? {
         guard manager.workdayModeEnabled else { return nil }
-        let next = SessionMath.nextWorkdayStart(after: now, timeZone: beijing)
+        let zone = manager.workdayTimeZone()
+        let next = SessionMath.nextWorkdayStart(after: now, timeZone: zone)
         let formatter = DateFormatter()
-        formatter.timeZone = beijing
+        formatter.timeZone = zone
         formatter.locale = Locale(identifier: L10n.language == .chinese ? "zh_CN" : "en_US_POSIX")
         formatter.dateFormat = L10n.language == .chinese ? "EEE HH:mm" : "EEE HH:mm"
         return L10n.tr("Workday on · next %@", formatter.string(from: next))
@@ -395,10 +396,6 @@ final class StatusItemController: NSObject {
             remaining: manager.isActive ? manager.countdownText : nil
         )
     }
-
-    /// The calendar Workday uses. Fixed to Asia/Shanghai so the machine's
-    /// time zone cannot move the deadline; also used by SessionManager.
-    static let beijing = TimeZone(identifier: "Asia/Shanghai") ?? .gmt
 
     func stopWaitingForOutput(_ waiting: SavedAudioOutput) {
         Task { await manager.stopWaitingForOutput(waiting) }

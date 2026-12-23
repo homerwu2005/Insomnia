@@ -7,6 +7,10 @@ import XCTest
 /// icons, and session lengths.
 @MainActor
 final class SettingsTests: XCTestCase {
+    /// A supplied time zone injected into the manager so Workday tests do
+    /// not depend on the machine's OS time zone.
+    nonisolated private static let workdayZone = TimeZone(identifier: "Asia/Shanghai")!
+
     /// An iPhone names its hotspot with a curly apostrophe and a keyboard
     /// types a straight one; the suggestion fills in the exact name.
     func testHotspotSuggestionsMatchEitherApostrophe() {
@@ -212,10 +216,10 @@ final class SettingsTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let monday = Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 10
+            timeZone: Self.workdayZone, year: 2026, month: 12, day: 21, hour: 10
         ))!
         h.clock.now = monday
-        let m = h.makeManager()
+        let m = h.makeManager(workdayTimeZone: { Self.workdayZone })
         m.updateConfig { $0.defaultEndsWorkday = true }
 
         m.startWorkdayMode()
@@ -224,7 +228,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(started)
         let endsAt = try XCTUnwrap(m.session?.endsAt)
         XCTAssertEqual(endsAt, Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 19
+            timeZone: Self.workdayZone, year: 2026, month: 12, day: 21, hour: 19
         ))!)
 
         _ = await m.end(reason: .timer)
@@ -237,10 +241,10 @@ final class SettingsTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let monday = Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 6
+            timeZone: Self.workdayZone, year: 2026, month: 12, day: 21, hour: 6
         ))!
         h.clock.now = monday
-        let m = h.makeManager()
+        let m = h.makeManager(workdayTimeZone: { Self.workdayZone })
         m.updateConfig { $0.defaultEndsWorkday = true }
 
         m.startWorkdayMode()
@@ -249,7 +253,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(m.isActive)
 
         h.clock.now = Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 10
+            timeZone: Self.workdayZone, year: 2026, month: 12, day: 21, hour: 10
         ))!
         h.workdayLidWatcher.deliver(closed: false)
         let started = await waitUntil { m.isActive }
@@ -261,10 +265,10 @@ final class SettingsTests: XCTestCase {
         let h = Harness()
         defer { h.home.destroy() }
         let early = Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone(identifier: "Asia/Shanghai"), year: 2026, month: 12, day: 21, hour: 6
+            timeZone: Self.workdayZone, year: 2026, month: 12, day: 21, hour: 6
         ))!
         h.clock.now = early
-        let m = h.makeManager()
+        let m = h.makeManager(workdayTimeZone: { Self.workdayZone })
         m.updateConfig { $0.defaultEndsWorkday = true }
         let idle = StatusItemController.menuItems(manager: m, status: PlaceholderStatus())
         XCTAssertTrue(idle.contains { $0.kind == .startSession })
@@ -332,7 +336,7 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    func testTodayHourLabelIsBeijing24Hour() {
+    func testTodayHourLabelIsLocal24Hour() {
         XCTAssertEqual(SettingsView.hourLabel(0), "00:00")
         XCTAssertEqual(SettingsView.hourLabel(19), "19:00")
         XCTAssertEqual(SettingsView.hourLabel(23), "23:00")

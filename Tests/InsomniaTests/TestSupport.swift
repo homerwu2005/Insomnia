@@ -1079,6 +1079,8 @@ struct Harness {
     /// pass by itself, as a real timer does.
     /// `acquireRecoveryLock` replaces the wait for the recovery lock, for a
     /// test that says when a wait ends (`HeldLockWaits`).
+    /// `workdayTimeZone` replaces the OS time zone for the Workday window, for
+    /// a test that needs a fixed zone.
     /// `confirmDelay` is 0 so a closed lid's owed sleep is asked at once,
     /// without the display check's confirmation.
     func makeManager(
@@ -1096,6 +1098,7 @@ struct Harness {
         displayAssertions: (any DisplayAssertionHolding)? = nil,
         bootSession: String = SignalProcessControl.bootSession,
         clock customClock: (@Sendable () -> Date)? = nil,
+        workdayTimeZone: (@Sendable () -> TimeZone)? = nil,
         workdayWatcher: (any LidWatching)? = nil
     ) -> SessionManager {
         let c = clock
@@ -1119,6 +1122,7 @@ struct Harness {
             lidAtDesk: { lid.closed == true && lid.atDesk },
             externalDisplay: { lid.externalDisplay },
             clock: customClock ?? { c.now },
+            workdayTimeZone: workdayTimeZone ?? { .autoupdatingCurrent },
             processLookup: { table.lookup($0) },
             recoveryLockTimeout: lockTimeout,
             acquireRecoveryLock: acquireRecoveryLock ?? { try await $0.acquire(timeout: $1) },

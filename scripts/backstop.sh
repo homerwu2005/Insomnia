@@ -195,6 +195,7 @@ CAT=/bin/cat
 GREP=/usr/bin/grep
 HEAD=/usr/bin/head
 TR=/usr/bin/tr
+SLEEP=/bin/sleep
 # A journal is small by design. Refuse an oversized file or an array with too
 # many entries before any per-entry fork, so a local file cannot keep the
 # recovery lock for an unbounded amount of work.
@@ -366,7 +367,7 @@ is_positive_int() {
 wait_for_status() { # file seconds
   local deadline=$(( SECONDS + $2 ))
   while [[ ! -s "$1" ]] && (( SECONDS <= deadline )); do
-    sleep 0.1
+    "$SLEEP" 0.1
   done
   [[ -s "$1" ]]
 }
@@ -548,7 +549,7 @@ job_running() { # pid
 wait_for_job() { # pid seconds
   local deadline=$(( SECONDS + $2 ))
   while job_running "$1" && (( SECONDS <= deadline )); do
-    sleep 0.1
+    "$SLEEP" 0.1
   done
   ! job_running "$1"
 }
@@ -1240,6 +1241,22 @@ observe() { # pid
 app_index=()
 app_pid=()
 app_args=()
+# Removes only regular files Insomnia wrote; anything else is left and named,
+# as in uninstall.sh's remove_owned. Used for scratch files beside the private
+# answer directory below.
+remove_owned() { # path...
+  local f
+  for f in "$@"; do
+    if [[ -f "$f" && ! -L "$f" ]]; then
+      if ! "$RM" -f "$f"; then
+        log error "could not remove $f; left in place" || true
+      fi
+    elif [[ -e "$f" || -L "$f" ]]; then
+      log info "left $f: it is not a regular file, so Insomnia did not write it" || true
+    fi
+  done
+  return 0
+}
 # Ask the app binary about every collected entry in one bounded call (see
 # the frozenProcesses rule in the header). It answers one line per entry, in
 # input order, "<pid> <word>", and exits 0 when every word is resumed or
@@ -1276,9 +1293,24 @@ resume_via_app() {
   fi
   # A private directory with a fresh name for the binary's input and answer,
   # after removing any left by an earlier run that was itself killed
-  # mid-call. One line per entry on standard input: there is no limit on its
+  # mid-call. Only a real directory with that exact six-alphanumeric suffix
+  # is removed with its contents; an ordinary owned file goes through
+  # remove_owned, and symlinks and other names stay, as in uninstall.sh's
+  # --purge. One line per entry on standard input: there is no limit on its
   # size, unlike the binary's argument list.
-  "$RM" -rf "$APP_SUPPORT"/.backstop-resume.*
+  resume_re='^\.backstop-resume\.[A-Za-z0-9]{6}$'
+  for f in "$APP_SUPPORT"/.backstop-resume.*; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    if [[ -d "$f" && ! -L "$f" ]]; then
+      if [[ "${f##*/}" =~ $resume_re ]]; then
+        "$RM" -rf "$f"
+      else
+        log info "left $f: it is not a .backstop-resume directory with a six-character suffix" || true
+      fi
+    else
+      remove_owned "$f"
+    fi
+  done
   if ! app_answer_dir="$("$MKTEMP" -d "$APP_SUPPORT/.backstop-resume.XXXXXX" 2>/dev/null)"; then
     app_answer_dir=""
     log error "could not create a private directory in $APP_SUPPORT for the app binary's input and answer"

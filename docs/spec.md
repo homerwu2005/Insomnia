@@ -102,7 +102,8 @@ recovery; newly written journals use `frozenProcesses`.
 ### 1. Timed sessions (the only way to keep the Mac awake)
 
 - Session length is configured in Settings as **Time** (Hours mode) or
-  **Workday** (07:00 to the configured Beijing end hour, Monday to Friday).
+  **Workday** (07:00 to the configured end hour in the Mac's configured local
+  time zone, Monday to Friday).
   There is no duration entry panel in the menu bar.
 - The menu bar shows the eye alone (section 11). The right-click menu leads
   with the countdown while a session runs: minute-granularity time left, or
@@ -142,7 +143,7 @@ recovery; newly written journals use `frozenProcesses`.
   a read of 1 or a set that holds takes the row down. The right-click
   menu's sleep line still comes from the journal and says it is not
   verified live.
-- Session end (timer, End now, Quit, battery floor, thermal critical):
+- Session end (timer, End session, Quit, battery floor, thermal critical):
   `sudo pmset -a disablesleep 0`, undo every RuntimeState entry, delete
   session, notify.
 - An end that cannot finish stays pending until a retry finishes it. One
@@ -274,7 +275,7 @@ Quit, or reconcile.
 | Docker rule (default off) | if Docker Desktop is running and `docker ps -q` is empty, journal its tree, ask `docker ps -q` once more right before the SIGSTOP and freeze it only on a second clean empty answer; busy, a failed probe, a timeout, a lid open or a session end at either point leaves it running | resume |
 | Mute (optional, default on) | journal the default output's UID, name, volume and mute state as its own entry, unless that device already has one, then mute that device; another device's entry never stops it. A device without a settable volume (a monitor's speakers) is journaled with volume 0 and `noVolume: true`; a device without a settable mute is skipped with an info line | restore each entry on its own device, never on another output, and clear only that entry; a device the user unmuted meanwhile is left as it is; a device that is not connected keeps its entry (see below) |
 | Low Power Mode | on (optional, default on) | off unless a battery or thermal floor still wants it |
-| Countdown redraw | stop timer | restart timer; with the end time, format the text again only |
+| Countdown redraw | stop timer | restart timer; with the end time, no redraw timer runs |
 
 The display and keyboard rows go through private frameworks with no ABI
 contract: the DisplayServices C functions and CoreBrightness's
@@ -1346,15 +1347,16 @@ older build is tightened when the app reads it:
 
 - presets (the choices for **Time**, the default session length), default
   preset, **Run Mode** (Hours or Workday). Hours writes
-  `defaultEndsWorkday = false` and `defaultFocusField = .hours`; Workday
-  writes `defaultEndsWorkday = true` and leaves the other settings alone.
+  `defaultEndsWorkday = false`; Workday writes `defaultEndsWorkday = true`
+  and leaves the other settings alone.
   Workday end hour (08:00-23:00, 19:00 by default; the start is fixed at
-  07:00), countdown (what the menu bar shows during a session: the time
-  left, or the end time; the time left by default). The end time is the
+  07:00 in the Mac's configured local time zone), countdown (what the
+  right-click menu shows during a session: the time left, or the end time;
+  the time left by default). With "Time left", a 1 Hz timer calls
+  `refreshCountdown` and updates the menu text only; it does not redraw the
+  status item, and with "End time" there is no tick. The end time is the
   clock time in the system's 12 or 24 hour style, with the weekday when it
-  is another day and the date a week or more away. No timer redraws the
-  status item: the text is formatted again only when the session changes or
-  the time zone, the clock, the day or the locale does. The right-click menu
+  is another day and the date a week or more away. The right-click menu
   gains a "Countdown: %@" line. A change reaches a running session at once.
   A value this build does not know reads as the time left.
 - `menuBarMode` is kept in config.json for compatibility but only `compact`
@@ -1506,20 +1508,27 @@ Insomnia/
   Package.swift
   Sources/Insomnia/
     InsomniaApp.swift
+    main.swift
     Model/
       Config.swift
       RuntimeState.swift
       Session.swift
+      UnfinishedCommandRecord.swift
     Store/
+      OwnerOnly.swift
       Paths.swift
       Store.swift
     Core/
       AppServices.swift
+      BackstopCommand.swift
       FloorRules.swift
       LaunchdBackstop.swift
       LidActions.swift
       Log.swift
       ProcessControl.swift
+      ProcessExit.swift
+      RecoveryLock.swift
+      ResumeFrozenCommand.swift
       SessionCommand.swift
       SessionManager.swift
       SessionMath.swift
@@ -1528,8 +1537,13 @@ Insomnia/
     System/
       AppNap.swift
       AudioControl.swift
+      BrightnessSampler.swift
       BrowserThrottle.swift
+      CancellableCommand.swift
+      ClosedLidSleep.swift
+      CodeRequirement.swift
       DisplayPower.swift
+      DisplaySleepObserver.swift
       DockerRule.swift
       Freezer.swift
       HotspotJoiner.swift
@@ -1537,46 +1551,111 @@ Insomnia/
       LidSimulation.swift
       LocationPermission.swift
       NetworkFailover.swift
-      ScreenAwake.swift
       Notifier.swift
       PowerMonitor.swift
+      ScreenAwake.swift
+      ScreenLock.swift
       ShellTimeout.swift
+      TimeChangeObserver.swift
       TmuxNudge.swift
     UI/
-      DurationInput.swift
-      HoldToEndButton.swift
-      HotspotSecretStore.swift
-      LiveStatusSource.swift
-      MenuBarModel.swift
-      Motion.swift
-      PillView.swift
-      ReminderScheduler.swift
-      StatusMenu.swift
-      SettingsView.swift
+      AppIconArtwork.swift
       AppsSheet.swift
+      BrandPalette.swift
+      DesignTokens.swift
+      EyeLensGeometry.swift
+      EyeMark.swift
+      EyeMarkGeometry.swift
+      HotspotFailoverRow.swift
+      HotspotPasswordField.swift
+      HotspotSecretStore.swift
       HotspotSheet.swift
+      HoverHighlight.swift
+      L10n.swift
+      LiveStatusSource.swift
+      LoginItem.swift
+      Motion.swift
+      RefocusWait.swift
+      ReminderScheduler.swift
+      RunningApps.swift
+      SessionManager+Settings.swift
+      SessionSounds.swift
+      SettingsView.swift
+      SettingsWindow.swift
       StatusItemController.swift
+      StatusMenu.swift
       StatusRootView.swift
       StatusSource.swift
   Tests/InsomniaTests/
+    AppNapTests.swift
+    AutomationSafetyTests.swift
+    BrandingTests.swift
+    BrightnessSamplerTests.swift
     BrowserThrottleTests.swift
+    ClosedDisplayModeTests.swift
+    ClosedLidSleepTests.swift
+    CommandCancellationTests.swift
     ConfigTests.swift
+    DeadlineTimerTests.swift
     DisplayPowerTests.swift
-    DurationInputTests.swift
+    DisplaySleepTests.swift
+    EarlierBootLowPowerClaimTests.swift
     FailoverMachineTests.swift
     FloorRulesTests.swift
     FreezerTests.swift
     HardwarePortsParserTests.swift
+    HotspotFailoverRowTests.swift
     IntegrationWiringTests.swift
+    KeyboardBrightnessRestoreTests.swift
+    KeychainStoreTests.swift
     LaunchdBackstopTests.swift
     LidActionsTests.swift
+    LidCloseCopyTests.swift
+    LidObserverTests.swift
+    LidSimulationGateScriptTests.swift
+    LidSimulationTests.swift
+    LocalInstallTests.swift
+    LoginItemTests.swift
+    MenuBarCountdownOptionTests.swift
+    MenuClickEventTests.swift
+    MinimalConfigTests.swift
+    OwnerOnlyTests.swift
+    PackagingTests.swift
     PmsetParsingTests.swift
+    PowerMonitorTests.swift
+    PrivateDisplayGuardTests.swift
+    PrivilegedCommandLockTests.swift
+    ProcessExitTests.swift
+    ProcessIdentityTests.swift
     ReconcileLidGatingTests.swift
     ReconcileTests.swift
+    RecoveryLockTests.swift
+    RecoverySafetyTests.swift
+    RecoveryScriptTests.swift
+    ResumeFrozenCommandTests.swift
+    ScreenAwakeTests.swift
+    ScreenLockTests.swift
+    SessionCommandTests.swift
     SessionMathTests.swift
+    SettingsPasswordNoticeTests.swift
+    SettingsTests.swift
+    SleepCheckTests.swift
+    SleepGuardReadBackTests.swift
+    StatusMenuGeometryTests.swift
+    StatusMenuWarningTests.swift
+    StillRunningCommandTests.swift
     StoreTests.swift
+    TestFilterHygieneTests.swift
+    TestIsolationTests.swift
+    TestScripts.swift
     TestSupport.swift
+    TimeChangeTests.swift
+    TrapProbe.swift
+    UIFeedbackTests.swift
     UIStatusTests.swift
+    UndoClearFailureTests.swift
+    WorkdayRaceTests.swift
+    WorkdayWaitingIconTests.swift
   scripts/
     build-app.sh           build, bundle (backstop.sh sealed inside), codesign
     install.sh             build-app.sh, sudoers, launchd
@@ -1613,7 +1692,7 @@ validation record.
 2. **Stays awake.** Start 30m session, close lid, wait 5 minutes, ping the Mac
    from the phone or check the heartbeat log. Open lid: session still running,
    sleep still disabled until end.
-3. **Restores.** End now → `pmset -g` shows no `SleepDisabled`. Quit → same.
+3. **Restores.** End session → `pmset -g` shows no `SleepDisabled`. Quit → same.
    Timer expiry → same, plus notification.
 4. **Backstop.** Force-quit a supervised disposable session, then verify
    deadline recovery and retry after an injected restore failure. Separately

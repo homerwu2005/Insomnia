@@ -13,9 +13,11 @@
 # checks that the run left no real sleep-prevention state behind.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIRNAME=/usr/bin/dirname
+SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SWIFT=/usr/bin/swift
+SLEEP=/bin/sleep
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
@@ -48,13 +50,13 @@ pmset_disablesleep_lines() {
   # SleepGuard reads the global SleepDisabled line from `pmset -g`;
   # `pmset -g custom` can omit it when the bit is set outside a power-source
   # setting. Match what the app itself considers sleep prevention.
-  /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '$1 == "SleepDisabled" && $2 != "0" { print }'
+  /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '$1 == "SleepDisabled" && $2 == "1" { print }'
 }
 
 # session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero
 hygiene_snapshot() {
   local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false
-  if [[ -e "$dir/session.json" ]]; then
+  if [[ -e "$dir/session.json" || -L "$dir/session.json" ]]; then
     session_exists=true
   fi
   if [[ -f "$dir/state.json" ]]; then
@@ -83,7 +85,7 @@ hygiene() {
   local state="$dir/state.json"
   local session="$dir/session.json"
 
-  if [[ -e "$session" ]]; then
+  if [[ -e "$session" || -L "$session" ]]; then
     echo "test hygiene: session.json still exists: $session" >&2
     rc=1
   fi
@@ -105,7 +107,10 @@ hygiene() {
 
 hygiene_pmset() {
   local rc=0 disabled
-  disabled="$(pmset_disablesleep_lines)"
+  if ! disabled="$(pmset_disablesleep_lines)"; then
+    echo "test hygiene: could not read pmset state ('pmset -g' failed)" >&2
+    return 1
+  fi
   if [[ -n "$disabled" ]]; then
     echo "test hygiene: pmset still has disablesleep set:" >&2
     echo "$disabled" >&2
@@ -126,6 +131,14 @@ run_full() {
   if [[ -n "${INSOMNIA_HOME:-}" ]]; then
     # Fixtures live in INSOMNIA_HOME; check that path, not the real ~/Library.
     hygiene "$INSOMNIA_HOME"
+    # The tests must not touch the real user's sleep-prevention state or
+    # session/journal even when their fixtures live in INSOMNIA_HOME.
+    if [[ "$before" != "$after" ]]; then
+      echo "test hygiene: INSOMNIA_HOME run changed the real user's sleep-prevention state" >&2
+      echo "  before: $before" >&2
+      echo "  after:  $after" >&2
+      return 1
+    fi
     # Only inspect real pmset when the user had no active sleep prevention.
     if ! snapshot_has_active_sleep_prevention "$before"; then
       hygiene_pmset

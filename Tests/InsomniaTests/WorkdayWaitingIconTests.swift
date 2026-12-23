@@ -29,12 +29,13 @@ final class WorkdayWaitingIconTests: XCTestCase {
     func testWaitingDoesNotChangeTheStatusItemWidthOrTheRunningEye() async {
         let h = Harness()
         defer { h.home.destroy() }
+        let zone = TimeZone(identifier: "Asia/Shanghai")!
         let early = Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone(identifier: "Asia/Shanghai"),
+            timeZone: zone,
             year: 2026, month: 12, day: 21, hour: 6
         ))!
         h.clock.now = early
-        let manager = h.makeManager()
+        let manager = h.makeManager(workdayTimeZone: { zone })
         manager.updateConfig { $0.defaultEndsWorkday = true }
         func width() -> CGFloat {
             StatusItemController.makeHostingView(

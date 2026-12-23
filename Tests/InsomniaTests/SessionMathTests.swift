@@ -13,41 +13,43 @@ final class SessionMathTests: XCTestCase {
         XCTAssertEqual(SessionMath.clamp(40 * 24 * 3600, maxDuration: maxDuration), maxDuration)
     }
 
-    func testWorkdayDurationUsesBeijingAndSkipsWeekends() throws {
-        let beijing = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+    /// Pure functions are checked against a supplied time zone (here a fixed
+    /// offset zone with no daylight saving) rather than the host's zone.
+    func testWorkdayDurationUsesSuppliedTimeZoneAndSkipsWeekends() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = beijing
+        calendar.timeZone = zone
         let morning = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 9, minute: 30))!
-        let seconds = SessionMath.workdayRemaining(now: morning, endHour: 19, timeZone: beijing)
+        let seconds = SessionMath.workdayRemaining(now: morning, endHour: 19, timeZone: zone)
         XCTAssertEqual(try XCTUnwrap(seconds), 9.5 * 3600, accuracy: 1, "09:30 is inside the 07:00-19:00 Workday window")
 
         // 18 Dec 2026 is a Friday: after 19:00 the next workday is Monday.
         let evening = calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 20))!
-        let monday = SessionMath.workdayRemaining(now: evening, endHour: 19, timeZone: beijing)
+        let monday = SessionMath.workdayRemaining(now: evening, endHour: 19, timeZone: zone)
         XCTAssertNil(monday, "after the end hour waits for the next workday")
 
         // A Saturday morning also lands on Monday, not Sunday.
         let saturday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 9))!
-        let fromSaturday = SessionMath.workdayRemaining(now: saturday, endHour: 19, timeZone: beijing)
+        let fromSaturday = SessionMath.workdayRemaining(now: saturday, endHour: 19, timeZone: zone)
         XCTAssertNil(fromSaturday, "weekends are outside the Workday window")
 
-        let preset = SessionMath.defaultDuration(endsWorkday: false, hour: 19, preset: 3600, now: morning, timeZone: beijing)
+        let preset = SessionMath.defaultDuration(endsWorkday: false, hour: 19, preset: 3600, now: morning, timeZone: zone)
         XCTAssertEqual(preset, 3600)
     }
 
     func testWorkdayWindowStartAndNextStart() throws {
-        let beijing = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = beijing
+        calendar.timeZone = zone
         let monday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 6, minute: 30))!
-        XCTAssertFalse(SessionMath.isWithinWorkday(now: monday, endHour: 19, timeZone: beijing))
+        XCTAssertFalse(SessionMath.isWithinWorkday(now: monday, endHour: 19, timeZone: zone))
         let atSeven = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 7, minute: 0))!
-        XCTAssertTrue(SessionMath.isWithinWorkday(now: atSeven, endHour: 19, timeZone: beijing))
-        let next = SessionMath.nextWorkdayStart(after: monday, timeZone: beijing)
+        XCTAssertTrue(SessionMath.isWithinWorkday(now: atSeven, endHour: 19, timeZone: zone))
+        let next = SessionMath.nextWorkdayStart(after: monday, timeZone: zone)
         XCTAssertEqual(next, atSeven)
         let afterEnd = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 19, minute: 30))!
         let tuesday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 7, minute: 0))!
-        XCTAssertEqual(SessionMath.nextWorkdayStart(after: afterEnd, timeZone: beijing), tuesday)
+        XCTAssertEqual(SessionMath.nextWorkdayStart(after: afterEnd, timeZone: zone), tuesday)
     }
 
     func testEndsAtUsesClampedDuration() {

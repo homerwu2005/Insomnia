@@ -55,6 +55,7 @@ GREP=/usr/bin/grep
 SED=/usr/bin/sed
 HEAD=/usr/bin/head
 TR=/usr/bin/tr
+SLEEP=/bin/sleep
 LOCK_TIMEOUT_SECONDS=10
 # The limit for one call to sudo, pgrep, launchctl or codesign made while this
 # run holds the recovery lock (and for the sudoers check before it); see
@@ -158,7 +159,7 @@ bounded() { # command args...
     # seconds for sudo to stop on SIGTERM.
     deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS + 3 ))
     while [[ ! -s "$base.rc" ]] && (( SECONDS <= deadline )); do
-      sleep 0.01
+      "$SLEEP" 0.01
     done
     if [[ ! -s "$base.rc" ]]; then
       BOUNDED_PID="$(cat "$base.pid" 2>/dev/null || true)"
@@ -186,7 +187,7 @@ supervise() { # base command args...
   echo "$cpid" > "$base.pid"
   deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS ))
   while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
-    sleep 0.01
+    "$SLEEP" 0.01
   done
   # Past the limit, and the shell has not reaped the call: it is still there.
   if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
@@ -194,7 +195,7 @@ supervise() { # base command args...
     if [[ "$1" != "$SUDO" ]]; then
       deadline=$(( SECONDS + 1 ))
       while [[ -n "$(jobs -rp)" ]] && (( SECONDS <= deadline )); do
-        sleep 0.01
+        "$SLEEP" 0.01
       done
       if [[ -n "$(jobs -rp)" ]]; then kill -KILL %1 2>/dev/null || true; fi
     fi
@@ -216,7 +217,7 @@ recovery_supervise() { # base command args...
   echo "$cpid" > "$base.pid"
   deadline=$(( SECONDS + TOTAL_RECOVERY_TIMEOUT_SECONDS ))
   while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
-    sleep 0.01
+    "$SLEEP" 0.01
   done
   if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
     kill -TERM %1 2>/dev/null || true
@@ -464,7 +465,7 @@ if app_running; then
   "$OSASCRIPT" -e 'tell application id "com.kgarg.insomnia" to quit' >/dev/null 2>&1 || true
   for (( i = 0; i < QUIT_WAIT_SECONDS; i++ )); do
     app_running || break
-    sleep 1
+    "$SLEEP" 1
   done
   if app_running; then
     echo "Insomnia is still running after ${QUIT_WAIT_SECONDS}s (it may be refusing to quit until its own recovery finishes)." >&2
@@ -989,16 +990,18 @@ fi
 # loaded after the swap is this run's. On failure that job is unloaded
 # (print confirms it) before the swap is undone and anything is reloaded.
 bounded "$LAUNCHCTL" bootout "gui/$UID_NUM/$LABEL" || true
-if [[ "$before" != no ]]; then
-  cleared="$(loaded_state)"
-  if [[ "$cleared" != no ]]; then
-    reload_hint=""
-    if [[ "$cleared" != yes && -f "$PLIST" ]]; then
-      reload_hint="If no job is loaded, load the previous one again:
+# Confirm absence unconditionally: even when `before` said no, a job that
+# appeared since then or an `unknown` print after the bootout must stop the
+# swap rather than let two builds' agents overlap.
+cleared="$(loaded_state)"
+if [[ "$cleared" != no ]]; then
+  reload_hint=""
+  if [[ "$cleared" != yes && -f "$PLIST" ]]; then
+    reload_hint="If no job is loaded, load the previous one again:
   $(command_line launchctl bootstrap "gui/$UID_NUM" "$PLIST")
 "
-    fi
-    "$CAT" >&2 <<FAIL
+  fi
+  "$CAT" >&2 <<FAIL
 
 Install stopped: unloading the previous LaunchAgent job was not confirmed
 (launchctl print: $cleared), so the app at $APP was not replaced and the new
@@ -1006,8 +1009,7 @@ build was discarded. $PLIST was not modified.
 $SUDOERS is installed and the recovery journal was clean when checked above.
 ${reload_hint}Check 'launchctl print gui/$UID_NUM/$LABEL' and rerun this script.
 FAIL
-    exit 1
-  fi
+  exit 1
 fi
 # A rename that fails is handled like a failed load: no job of this run was
 # loaded, and the failure branch below puts back what moved and reloads the

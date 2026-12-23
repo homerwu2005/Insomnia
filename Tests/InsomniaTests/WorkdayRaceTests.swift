@@ -28,17 +28,30 @@ private final class RecordingWorkdayScheduler: WorkdayScheduling {
     }
 }
 
+private final class ZoneBox: @unchecked Sendable {
+    var value: TimeZone
+    init(_ value: TimeZone) { self.value = value }
+}
+
 @MainActor
 final class WorkdayRaceTests: XCTestCase {
+    /// A supplied time zone injected into the manager so these tests do not
+    /// depend on the machine's OS time zone.
+    nonisolated private static let workdayZone = TimeZone(identifier: "Asia/Shanghai")!
+
     private static func monday(_ hour: Int) -> Date {
         Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: StatusItemController.beijing, year: 2026, month: 12, day: 21, hour: hour
+            timeZone: workdayZone, year: 2026, month: 12, day: 21, hour: hour
         ))!
     }
 
     /// Same wiring as `Harness.makeManager`, with a workday scheduler the
     /// test can inspect and fire.
-    private func makeManager(h: Harness, scheduler: RecordingWorkdayScheduler) -> SessionManager {
+    private func makeManager(
+        h: Harness,
+        scheduler: RecordingWorkdayScheduler,
+        zone: @escaping @Sendable () -> TimeZone = { WorkdayRaceTests.workdayZone }
+    ) -> SessionManager {
         let c = h.clock
         let lid = h.clamshell
         let table = h.processes
@@ -61,6 +74,7 @@ final class WorkdayRaceTests: XCTestCase {
             lidAtDesk: { lid.closed == true && lid.atDesk },
             externalDisplay: { lid.externalDisplay },
             clock: { c.now },
+            workdayTimeZone: zone,
             processLookup: { table.lookup($0) },
             recoveryLockTimeout: 0.3,
             recoveryRetryDelay: 60,
@@ -80,6 +94,28 @@ final class WorkdayRaceTests: XCTestCase {
             await Task.yield()
         }
         return condition()
+    }
+
+    /// A system time-zone change reschedules Workday's next 07:00 in the new
+    /// local time zone instead of leaving the old timer armed.
+    func testTimeZoneChangeReschedulesTheWorkdayWindow() {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let zone = ZoneBox(Self.workdayZone)
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler, zone: { zone.value })
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        h.clock.now = Self.monday(6)
+        m.startWorkdayMode()
+        let original = try! XCTUnwrap(scheduler.scheduledDates.first)
+
+        let utc = TimeZone(identifier: "UTC")!
+        zone.value = utc
+        m.timeZoneChanged()
+        let changed = try! XCTUnwrap(scheduler.scheduledDates.first)
+        XCTAssertGreaterThan(scheduler.cancelCount, 0)
+        XCTAssertNotEqual(changed, original)
+        XCTAssertEqual(changed, SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: utc))
     }
 
     /// Switching Run Mode to Hours while Workday's automatic start is waiting
@@ -137,12 +173,12 @@ final class WorkdayRaceTests: XCTestCase {
         XCTAssertEqual(scheduler.scheduledDates.first, monday.addingTimeInterval(SessionManager.workdayStartRetryDelay))
         XCTAssertNotEqual(
             scheduler.scheduledDates.first,
-            SessionMath.nextWorkdayStart(after: monday, timeZone: StatusItemController.beijing))
+            SessionMath.nextWorkdayStart(after: monday, timeZone: Self.workdayZone))
 
         h.backstop.failArm = false
         h.clock.advance(SessionManager.workdayStartRetryDelay)
         XCTAssertTrue(scheduler.fireFirst())
-        let next = SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: StatusItemController.beijing)
+        let next = SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: Self.workdayZone)
         let settled = await waitUntil { m.isActive && scheduler.scheduledDates.first == next }
         XCTAssertTrue(settled, "the retry must start a session and arm the next 07:00")
     }
@@ -172,7 +208,7 @@ final class WorkdayRaceTests: XCTestCase {
             XCTAssertTrue(scheduler.fireFirst())
             await m.waitForQueuedWork()
         }
-        let nextDay = SessionMath.nextWorkdayStart(after: monday, timeZone: StatusItemController.beijing)
+        let nextDay = SessionMath.nextWorkdayStart(after: monday, timeZone: Self.workdayZone)
         let exhausted = await waitUntil { scheduler.scheduledDates.first == nextDay }
         XCTAssertTrue(exhausted, "after the retry limit the next workday 07:00 must be armed")
 

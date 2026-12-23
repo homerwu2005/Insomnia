@@ -91,11 +91,12 @@ file and explains how upgrades replace them.
    from the right-click menu (**Start session**) or by double-clicking the
    eye. In **Hours** mode, **Time** chooses the default session length.
    In **Workday** mode, starting turns on Workday mode: it runs Monday to
-   Friday from 07:00 to the configured end hour (19:00 by default). It stays
-   on until you stop it or quit; each workday starts at 07:00 and ends at the
-   configured hour.
-2. **Extend.** Double-click the eye during a session, or use the `--session
-   extend` command. There is no duration panel.
+   Friday from 07:00 to the configured end hour (19:00 by default) in the
+   Mac's configured local time zone. It stays on until you stop it or quit;
+   each workday starts at 07:00 and ends at the configured hour.
+2. **Extend.** Only `--session extend` can extend a running session; there is
+   no UI entry for extending. Double-clicking the eye during a session ends it
+   (when a session or Workday mode is running), and there is no duration panel.
 3. **End early.** Double-click the eye or right-click the menu bar item and
    choose **End session**. Ending also closes Workday mode. The eye opens
    while a session runs and closes when it ends; Workday waiting is shown as

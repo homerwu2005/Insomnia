@@ -1751,6 +1751,26 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.contents(of: tmp), [], "the scratch directory is gone, including the stopped call's files")
     }
 
+    /// A `pgrep` that fails (exit 2, or anything except the explicit "no
+    /// match" rc=1 and only the API client) is unknown, so uninstall fails
+    /// closed and removes nothing.
+    func testUninstallTreatsAPgrepErrorAsRunning() throws {
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("pgrep", "2\n")
+
+        let r = try fx.run(fx.uninstall, ["--purge"])
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("pgrep failed (exit 2); treating Insomnia as running"), r.stderr)
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo") || $0.hasPrefix("launchctl") }, "\(fx.calls())")
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, true)
+        XCTAssertTrue(fx.exists(fx.plist))
+        XCTAssertTrue(fx.exists(fx.sudoers))
+        XCTAssertTrue(fx.exists(fx.app))
+        XCTAssertTrue(try fx.lockIsFree())
+    }
+
     /// A `pgrep` that never answers under the lock counts as "Insomnia is
     /// running": uninstall stops before the backstop runs and lets go of
     /// the lock.
@@ -1949,6 +1969,41 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.app))
         XCTAssertTrue(fx.exists(fx.state))
         XCTAssertTrue(r.stderr.contains("sleepDisabledByUs is still true"), r.stderr)
+    }
+
+    /// Uninstall enforces the same MAX_STATE_BYTES and MAX_JOURNAL_ENTRIES
+    /// bounds as backstop.sh, before any per-entry fork, and leaves the
+    /// machine untouched when the journal is too big or too long.
+    func testUninstallRefusesOversizedJournalAndTooManyEntries() throws {
+        let cases: [(label: String, state: String, expected: String)] = [
+            ("bytes",
+             #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"pad":"# + String(repeating: "x", count: 600) + #""}"#,
+             "state.json exceeds 512 bytes"),
+            ("entries",
+             #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"frozenPids":[1,2,3,4,5]}"#,
+             "frozenPids has more than 4 entries"),
+        ]
+        for item in cases {
+            fx.destroy()
+            fx = try ScriptFixture()
+            try fx.installMachinery()
+            // An older backstop that claims success without restoring anything:
+            // uninstall's own journal check is what must refuse the file.
+            try TestScripts.write("#!/bin/bash\nexit 0\n", to: fx.installedBackstop, executable: false)
+            try fx.writeState(item.state)
+            let text = try String(contentsOf: fx.uninstall, encoding: .utf8)
+            try ScriptFixture.patch(text, ["MAX_STATE_BYTES": "512", "MAX_JOURNAL_ENTRIES": "4"])
+                .write(to: fx.uninstall, atomically: true, encoding: .utf8)
+
+            let r = try fx.run(fx.uninstall, ["--purge"])
+
+            XCTAssertNotEqual(r.status, 0, "\(item.label): \(r.stderr + r.stdout)")
+            XCTAssertTrue(r.stderr.contains(item.expected), "\(item.label): \(r.stderr)")
+            XCTAssertTrue(fx.exists(fx.plist), item.label)
+            XCTAssertTrue(fx.exists(fx.sudoers), item.label)
+            XCTAssertTrue(fx.exists(fx.app), item.label)
+            XCTAssertTrue(fx.exists(fx.state), item.label)
+        }
     }
 
     func testUninstallSuccessRemovesMachineryAndKeepsConfig() throws {
@@ -2429,6 +2484,37 @@ final class RecoveryScriptTests: XCTestCase {
             return String(text[start.lowerBound..<end.upperBound])
         }
         XCTAssertEqual(try helper("install.sh"), try helper("uninstall.sh"))
+    }
+
+    /// Fixed tool paths only: no bare `dirname` or `sleep` can pick up a
+    /// caller's PATH inside the recovery scripts.
+    func testRecoveryScriptsUseFixedToolPathsForDirnameAndSleep() throws {
+        let scripts = ScriptFixture.productionScripts
+        for name in ["backstop.sh", "install.sh", "uninstall.sh", "run-tests.sh"] {
+            let text = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
+            for rawLine in text.components(separatedBy: "\n") {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !line.hasPrefix("#") else { continue }
+                XCTAssertFalse(line.contains("$(dirname ") || line.contains("`dirname "), "\(name): bare dirname: \(line)")
+                XCTAssertFalse(line == "sleep" || line.hasPrefix("sleep ") || line.hasPrefix("sleep\t"), "\(name): bare sleep: \(line)")
+            }
+            XCTAssertEqual(text.components(separatedBy: "\n").filter { $0.hasPrefix("SLEEP=") }, ["SLEEP=/bin/sleep"], name)
+        }
+        for name in ["uninstall.sh", "run-tests.sh"] {
+            let text = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
+            XCTAssertEqual(text.components(separatedBy: "\n").filter { $0.hasPrefix("DIRNAME=") }, ["DIRNAME=/usr/bin/dirname"], name)
+        }
+    }
+
+    /// run-tests.sh's pmset hygiene matches SleepGuard's strict `SleepDisabled 1`
+    /// line and its session check catches dangling symlinks too.
+    func testRunTestsHygieneMatchesSleepGuardAndCatchesDanglingSymlinks() throws {
+        let text = try String(contentsOf: ScriptFixture.productionScripts.appendingPathComponent("run-tests.sh"), encoding: .utf8)
+        XCTAssertTrue(text.contains("$1 == \"SleepDisabled\" && $2 == \"1\""), "hygiene must use the exact flag SleepGuard reads")
+        XCTAssertFalse(text.contains("$2 != \"0\""), "any non-zero value is not sleep prevention")
+        XCTAssertTrue(text.contains("[[ -e \"$session\" || -L \"$session\" ]]"), "hygiene must catch a dangling session symlink")
+        XCTAssertTrue(text.contains("[[ -e \"$dir/session.json\" || -L \"$dir/session.json\" ]]"), "the snapshot must catch a dangling session symlink")
+        XCTAssertTrue(text.contains("if ! disabled=\"$(pmset_disablesleep_lines)\"; then"), "pmset failure must be reported, not silently exit")
     }
 
     /// An uninstall killed while its `launchctl bootout` does not answer:
@@ -3551,6 +3637,51 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 2 < 5101 \(started) 0 \(fx.bootUUID)"])
     }
 
+    /// Before making its private answer directory, backstop.sh clears only
+    /// leftovers of that exact mktemp pattern: a real directory with a
+    /// six-alphanumeric suffix goes with its in/out files, an ordinary owned
+    /// file goes through remove_owned, and symlinks (including dangling ones)
+    /// and other names stay, as in uninstall.sh --purge.
+    func testBackstopResumeCleanupOnlyRemovesExactOwnedLeftovers() throws {
+        try writeMicrosecondEntry(pid: 5100, started: 1_789_388_423, micros: 17)
+        let valid = fx.home.appendingPathComponent(".backstop-resume.ABC123", isDirectory: true)
+        try FileManager.default.createDirectory(at: valid, withIntermediateDirectories: true)
+        try "in\n".write(to: valid.appendingPathComponent("in"), atomically: true, encoding: .utf8)
+        try "out\n".write(to: valid.appendingPathComponent("out"), atomically: true, encoding: .utf8)
+        let ownedFile = fx.home.appendingPathComponent(".backstop-resume.4242")
+        try "scratch".write(to: ownedFile, atomically: true, encoding: .utf8)
+        let elsewhere = fx.root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try "keep".write(to: elsewhere.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        let link = fx.home.appendingPathComponent(".backstop-resume.DEF456")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+        let dangling = fx.home.appendingPathComponent(".backstop-resume.GHI789")
+        let missing = fx.home.appendingPathComponent("no-such-target")
+        try FileManager.default.createSymbolicLink(at: dangling, withDestinationURL: missing)
+        let wrongSuffix = [".backstop-resume.ABC12", ".backstop-resume.ABC1234", ".backstop-resume.ABC12-"]
+        for name in wrongSuffix {
+            let dir = fx.home.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "keep".write(to: dir.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        }
+
+        let r = try fx.run(fx.backstop)
+
+        XCTAssertEqual(r.status, 0, r.stderr + fx.log())
+        XCTAssertFalse(fx.exists(valid), "the exact six-alphanumeric resume directory and its in/out are gone")
+        XCTAssertFalse(fx.exists(ownedFile), "an ordinary owned scratch file goes through remove_owned")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), elsewhere.path)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: dangling.path), missing.path)
+        XCTAssertEqual(try String(contentsOf: elsewhere.appendingPathComponent("keep.txt"), encoding: .utf8), "keep", "a symlink's target is never touched")
+        for name in wrongSuffix {
+            XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(name).appendingPathComponent("keep.txt"), encoding: .utf8), "keep", name)
+        }
+        let leftovers = try fx.backstopFiles()
+        XCTAssertEqual(leftovers.filter { $0.hasPrefix(".backstop-resume.") },
+                       ([dangling.lastPathComponent, link.lastPathComponent] + wrongSuffix).sorted(),
+                       "only the fresh answer directory was removed at the end of the call: \(leftovers)")
+    }
+
     func testAppBinaryGoneClearsTheEntryWithoutSignal() throws {
         try writeMicrosecondEntry(pid: 5102, started: 1_789_388_423, micros: 5)
         try fx.insomniaTable([(5102, "gone")])
@@ -3869,7 +4000,8 @@ final class RecoveryScriptTests: XCTestCase {
         fx.setMode("insomnia", "hang")
 
         let started = Date()
-        let r = try fx.run(try backstop(commandTimeout: 4), extraEnvironment: ["PATH": try fx.slowPollingPath()])
+        let path = try fx.slowPollingPath()
+        let r = try fx.run(try backstop(commandTimeout: 4), extraEnvironment: ["PATH": path])
         let elapsed = Date().timeIntervalSince(started)
 
         XCTAssertNotEqual(r.status, 0)
@@ -4334,7 +4466,8 @@ final class RecoveryScriptTests: XCTestCase {
         fx.setMode("sudo", "logs-term")
 
         let started = Date()
-        let r = try fx.run(try backstop(commandTimeout: 4), extraEnvironment: ["PATH": try fx.slowPollingPath()])
+        let path = try fx.slowPollingPath()
+        let r = try fx.run(try backstop(commandTimeout: 4), extraEnvironment: ["PATH": path])
         let elapsed = Date().timeIntervalSince(started)
 
         XCTAssertEqual(r.status, 1, r.stderr + fx.log())
@@ -7506,7 +7639,8 @@ private final class ScriptFixture {
         //     lists the job. "ambiguous": bootout and print fail with errors.
         //   "loaded-then-lost": print says loaded once, then not loaded;
         //     bootstrap always fails. "no-then-error": print says not loaded
-        //     once, then fails with an error; bootstrap fails.
+        //     for the before and after-bootout checks, then fails with an
+        //     error; bootstrap fails.
         //   "bootstrap-fails": nothing is loaded and every bootstrap fails.
         //   "print-hangs": print never answers (see hangHere); bootout succeeds.
         //   "bootout-hangs": bootout never answers (see hangHere); print
@@ -7572,7 +7706,7 @@ private final class ScriptFixture {
           bootstrap:ok) exit 0 ;;
           bootstrap:loaded-then-lost|bootstrap:no-then-error|bootstrap:bootstrap-fails) echo "Bootstrap failed: 5: Input/output error" >&2; exit 5 ;;
           print:loaded-then-lost) if (( prints == 1 )); then exit 0; fi; exit 113 ;;
-          print:no-then-error) if (( prints == 1 )); then exit 113; fi; echo "Could not print domain: 1: Operation not permitted" >&2; exit 1 ;;
+          print:no-then-error) if (( prints <= 2 )); then exit 113; fi; echo "Could not print domain: 1: Operation not permitted" >&2; exit 1 ;;
           print:ok|print:bootstrap-fails) exit 113 ;;
           bootout:ambiguous) echo "Boot-out failed: 1: Operation not permitted" >&2; exit 1 ;;
           print:ambiguous) echo "Could not print domain: 1: Operation not permitted" >&2; exit 1 ;;
@@ -7946,8 +8080,10 @@ private final class ScriptFixture {
 
     /// A PATH whose `sleep` waits a quarter second before the sleep it was
     /// asked for, so every poll install.sh and uninstall.sh make is slow, as
-    /// on a loaded machine where each fork takes long. The scripts call sleep
-    /// by name; the fakes call /bin/sleep. Each call is counted (slowPolls()).
+    /// on a loaded machine where each fork takes long. The scripts now call
+    /// `$SLEEP` (fixed to /bin/sleep), so their fixture copies point SLEEP at
+    /// this stub; the fakes call /bin/sleep directly. Each call is counted
+    /// (slowPolls()).
     func slowPollingPath() throws -> String {
         let dir = root.appendingPathComponent("slow-poll", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -7959,6 +8095,11 @@ private final class ScriptFixture {
         exec /bin/sleep "$@"
 
         """, to: stub)
+        for script in [backstop, uninstall, install, installRedirected] {
+            guard fm.fileExists(atPath: script.path) else { continue }
+            let text = try String(contentsOf: script, encoding: .utf8)
+            try Self.patch(text, ["SLEEP": stub.path]).write(to: script, atomically: true, encoding: .utf8)
+        }
         return "\(dir.path):/usr/bin:/bin:/usr/sbin:/sbin"
     }
 
