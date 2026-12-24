@@ -106,8 +106,8 @@ QUIT_WAIT_SECONDS=10
 # launchctl, codesign) may run before it is stopped with SIGTERM, then
 # SIGKILL. A call made under the recovery lock keeps the lock until it has
 # exited or been stopped, even if this run is killed first (see bounded()).
-# backstop.sh bounds its own commands; the two sudo calls
-# prompt for a password and are left to sudo's own prompt timeout.
+# backstop.sh bounds its own commands; the sudo probe below uses -n and
+# cannot prompt, while the sudoers removal is bounded like any other call.
 CALL_TIMEOUT_SECONDS=30
 # The whole --force recovery step gets its own ceiling, independent of how
 # many journal entries it has to examine.
@@ -186,8 +186,8 @@ trap '"$RM" -f "$WORK"/call.* 2>/dev/null; "$RMDIR" "$WORK" 2>/dev/null || true'
 # Run one external call with a time limit. Its combined output is left in
 # BOUNDED_OUTPUT (trailing newline removed) and its exit status returned, or
 # 124 when it did not finish within CALL_TIMEOUT_SECONDS and was stopped, or
-# 125 when it is sudo and still running (pid in BOUNDED_PID; this script
-# bounds no sudo call). The same helper as install.sh's, which says more.
+# 125 when it is sudo and still running (pid in BOUNDED_PID). The same helper
+# as install.sh's, which says more.
 # supervise() enforces the limit itself, even if this run is killed while it
 # waits: SIGTERM once the limit has passed on bash's SECONDS clock, SIGKILL
 # one to two seconds later, never SIGKILL for sudo. The supervisor and the call keep fd 9 (the recovery lock) until the
@@ -195,7 +195,6 @@ trap '"$RM" -f "$WORK"/call.* 2>/dev/null; "$RMDIR" "$WORK" 2>/dev/null || true'
 # an agent the app confirms after this run is gone.
 BOUNDED_OUTPUT=""
 BOUNDED_PID=""
-# shellcheck disable=SC2034  # BOUNDED_PID is for sudo, and this script bounds none
 bounded() { # command args...
   local base supervisor rc deadline
   base="$("$MKTEMP" "$WORK/call.XXXXXX")"
@@ -1135,8 +1134,20 @@ if [[ -d "$CANDIDATE_DIR" && ! -L "$CANDIDATE_DIR" ]]; then "$RMDIR" "$CANDIDATE
 
 step "Removing $SUDOERS (requires your password)"
 # -n keeps a missing rule from prompting for a password just to answer no.
-if [[ -e "$SUDOERS" ]] || "$SUDO" -n test -e "$SUDOERS"; then
-  "$SUDO" rm -f "$SUDOERS"
+# Fixed absolute paths for both commands: neither may come from PATH. Bound
+# the removal too, so a sudo that hangs cannot let this run go on to remove
+# the app while the rule is still there.
+if [[ -e "$SUDOERS" ]] || bounded "$SUDO" -n /usr/bin/test -e "$SUDOERS"; then
+  sudoers_rc=0
+  bounded "$SUDO" /bin/rm -f "$SUDOERS" || sudoers_rc=$?
+  if (( sudoers_rc != 0 )); then
+    if (( sudoers_rc == 125 )); then
+      echo "bounded sudo /bin/rm -f $SUDOERS did not finish within ${CALL_TIMEOUT_SECONDS}s and is still running as pid ${BOUNDED_PID:-?} after SIGTERM; nothing else was removed. Stop it and rerun." >&2
+    else
+      echo "bounded sudo /bin/rm -f $SUDOERS failed (exit $sudoers_rc${BOUNDED_OUTPUT:+: $BOUNDED_OUTPUT}); nothing else was removed." >&2
+    fi
+    exit 1
+  fi
 fi
 
 step "Removing app bundle"

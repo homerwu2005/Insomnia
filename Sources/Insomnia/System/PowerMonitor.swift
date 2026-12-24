@@ -129,6 +129,25 @@ final class PowerMonitor {
         if recheck == nil { scheduleRecheckIfUnreadable() }
     }
 
+    /// The synchronous menu read that also feeds the change path. The menu
+    /// can see a battery or charger change before the IOKit event arrives
+    /// (or without one ever arriving); reporting the change here runs the
+    /// floor rules on the new state immediately, and because the state is
+    /// already updated, the later `handleBattery()` sees no change and does
+    /// not run them a second time. `refreshBattery()` itself stays quiet
+    /// for the startup snapshot and existing callers.
+    @discardableResult
+    func refreshBatteryNotifyingIfChanged() -> Bool {
+        let before = (battery, isCharging)
+        refreshBattery()
+        let changed = before != (battery, isCharging)
+        if changed {
+            Log.info("battery \(Self.describe(battery)) \(isCharging ? "charging" : "on battery")")
+            onChange?()
+        }
+        return changed
+    }
+
     /// The read behind IOKit events and the recheck. A miss after a miss
     /// counts up, so the floor rules can tell one transient failure from a
     /// battery that stays unreadable.
@@ -268,7 +287,9 @@ final class PowerMonitor {
         MainActor.assumeIsolated { monitor.handleBattery() }
     }
 
-    private func handleBattery() {
+    /// The IOKit event path (`callback` and the unreadable-battery recheck).
+    /// Internal so tests can drive the event that follows a menu refresh.
+    func handleBattery() {
         let before = (battery, isCharging)
         readCountingMisses()
         if before != (battery, isCharging) {

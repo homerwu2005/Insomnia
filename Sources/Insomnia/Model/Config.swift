@@ -262,81 +262,97 @@ struct Config: Codable, Equatable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
+        // A non-object root still throws, so Store can treat a broken file as
+        // corrupt. Every individual key, though, is decoded on its own: one
+        // bad key must not cost the user the rest of the config.
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
+        func decode<T: Decodable>(_ key: CodingKeys, as type: T.Type = T.self, fallback: T) -> T {
+            (try? c.decodeIfPresent(type, forKey: key)) ?? fallback
+        }
+        func decodeIfPresent<T: Decodable>(_ key: CodingKeys, as type: T.Type = T.self) -> T? {
+            try? c.decodeIfPresent(type, forKey: key)
+        }
         // Any value from an older build (pills, minimal, popover, standard)
         // or one this build does not know reads as Compact; one bad key must
         // not cost the user the rest of the config.
-        menuBarMode = (try? c.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode)) ?? d.menuBarMode
-        language = (try? c.decodeIfPresent(Language.self, forKey: .language)) ?? d.language
-        doubleClickToggles = try c.decodeIfPresent(Bool.self, forKey: .doubleClickToggles) ?? d.doubleClickToggles
-        let decodedPresets = try c.decodeIfPresent([TimeInterval].self, forKey: .presets) ?? d.presets
+        menuBarMode = decode(.menuBarMode, as: MenuBarMode.self, fallback: d.menuBarMode)
+        language = decode(.language, as: Language.self, fallback: d.language)
+        doubleClickToggles = decode(.doubleClickToggles, fallback: d.doubleClickToggles)
+        let decodedPresets = decode(.presets, fallback: d.presets)
         presets = Config.boundedDurations(decodedPresets, fallback: d.presets)
         defaultPreset = Config.boundedDuration(
-            try c.decodeIfPresent(TimeInterval.self, forKey: .defaultPreset),
+            decode(.defaultPreset, fallback: d.defaultPreset),
             fallback: d.defaultPreset
         )
-        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
-        defaultEndsWorkday = try c.decodeIfPresent(Bool.self, forKey: .defaultEndsWorkday)
-            ?? (try? legacy.decodeIfPresent(Bool.self, forKey: .defaultEndsToday)) ?? d.defaultEndsWorkday
-        let decodedHour = try c.decodeIfPresent(Int.self, forKey: .workdayEndHour)
-            ?? (try? legacy.decodeIfPresent(Int.self, forKey: .todayEndHour)) ?? d.workdayEndHour
+        let legacy = try? decoder.container(keyedBy: LegacyCodingKeys.self)
+        defaultEndsWorkday = decode(
+            .defaultEndsWorkday,
+            fallback: (try? legacy?.decodeIfPresent(Bool.self, forKey: .defaultEndsToday)) ?? d.defaultEndsWorkday
+        )
+        let decodedHour = decode(
+            .workdayEndHour,
+            fallback: (try? legacy?.decodeIfPresent(Int.self, forKey: .todayEndHour)) ?? d.workdayEndHour
+        )
         workdayEndHour = min(max(decodedHour, SessionMath.workdayStartHour + 1), 23)
         // oneClickStart was removed. A config that chose one-click start and
         // turned double click off would otherwise leave the eye with no
         // action, so keep that old choice usable as a double click.
-        if (try? legacy.decodeIfPresent(Bool.self, forKey: .oneClickStart)) == true {
+        if (try? legacy?.decodeIfPresent(Bool.self, forKey: .oneClickStart)) == true {
             doubleClickToggles = true
         }
         // A style this build does not know falls back to the time left; one
         // bad key must not cost the user the rest of the config.
-        countdownStyle = (try? c.decodeIfPresent(CountdownStyle.self, forKey: .countdownStyle)) ?? d.countdownStyle
-        let decodedMax = try c.decodeIfPresent(TimeInterval.self, forKey: .maxDuration) ?? d.maxDuration
+        countdownStyle = decode(.countdownStyle, as: CountdownStyle.self, fallback: d.countdownStyle)
+        let decodedMax = decode(.maxDuration, fallback: d.maxDuration)
         maxDuration = decodedMax.isFinite
           ? min(max(decodedMax, Config.maxDurationMin), Config.maxDurationMax)
           : d.maxDuration
-        keepScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwake) ?? d.keepScreenAwake
+        keepScreenAwake = decode(.keepScreenAwake, fallback: d.keepScreenAwake)
         freezeList = Config.boundedIdentifiers(
-            try c.decodeIfPresent([String].self, forKey: .freezeList),
+            decode(.freezeList, fallback: d.freezeList),
             fallback: d.freezeList
         )
-        freezeAllApps = try c.decodeIfPresent(Bool.self, forKey: .freezeAllApps) ?? d.freezeAllApps
-        dockerRule = try c.decodeIfPresent(Bool.self, forKey: .dockerRule) ?? d.dockerRule
-        lidCloseDefaultsApplied = try c.decodeIfPresent(Bool.self, forKey: .lidCloseDefaultsApplied) ?? false
-        lidCloseDefaultsNotice = try c.decodeIfPresent(LidCloseDefaultsChange.self, forKey: .lidCloseDefaultsNotice)
+        freezeAllApps = decode(.freezeAllApps, fallback: d.freezeAllApps)
+        dockerRule = decode(.dockerRule, fallback: d.dockerRule)
+        lidCloseDefaultsApplied = decode(.lidCloseDefaultsApplied, fallback: false)
+        lidCloseDefaultsNotice = decodeIfPresent(.lidCloseDefaultsNotice, as: LidCloseDefaultsChange.self)
         // Earlier builds read a missing key as off, so the update below
         // sees what such a config.json actually did.
-        muteOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .muteOnLidClose) ?? (lidCloseDefaultsApplied && d.muteOnLidClose)
-        darkenDisplayOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .darkenDisplayOnLidClose) ?? d.darkenDisplayOnLidClose
-        lockScreenOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .lockScreenOnLidClose) ?? d.lockScreenOnLidClose
-        lowPowerOnLidClose = try c.decodeIfPresent(Bool.self, forKey: .lowPowerOnLidClose) ?? d.lowPowerOnLidClose
+        muteOnLidClose = decode(
+            .muteOnLidClose,
+            fallback: (lidCloseDefaultsApplied && d.muteOnLidClose)
+        )
+        darkenDisplayOnLidClose = decode(.darkenDisplayOnLidClose, fallback: d.darkenDisplayOnLidClose)
+        lockScreenOnLidClose = decode(.lockScreenOnLidClose, fallback: d.lockScreenOnLidClose)
+        lowPowerOnLidClose = decode(.lowPowerOnLidClose, fallback: d.lowPowerOnLidClose)
         agentList = Config.boundedIdentifiers(
-            try c.decodeIfPresent([String].self, forKey: .agentList),
+            decode(.agentList, fallback: d.agentList),
             fallback: d.agentList
         )
-        disableAppNapForAgents = try c.decodeIfPresent(Bool.self, forKey: .disableAppNapForAgents) ?? d.disableAppNapForAgents
-        lowPowerFloor = try c.decodeIfPresent(Int.self, forKey: .lowPowerFloor) ?? d.lowPowerFloor
-        endFloor = try c.decodeIfPresent(Int.self, forKey: .endFloor) ?? d.endFloor
-        thermalRules = try c.decodeIfPresent(Bool.self, forKey: .thermalRules) ?? d.thermalRules
-        thermalHoldUntilNominal = try c.decodeIfPresent(Bool.self, forKey: .thermalHoldUntilNominal) ?? d.thermalHoldUntilNominal
+        disableAppNapForAgents = decode(.disableAppNapForAgents, fallback: d.disableAppNapForAgents)
+        lowPowerFloor = decode(.lowPowerFloor, fallback: d.lowPowerFloor)
+        endFloor = decode(.endFloor, fallback: d.endFloor)
+        thermalRules = decode(.thermalRules, fallback: d.thermalRules)
+        thermalHoldUntilNominal = decode(.thermalHoldUntilNominal, fallback: d.thermalHoldUntilNominal)
         hotspotSSID = Config.boundedText(
-            try c.decodeIfPresent(String.self, forKey: .hotspotSSID),
+            decode(.hotspotSSID, fallback: d.hotspotSSID),
             fallback: d.hotspotSSID,
             limit: Config.maxTextLength
         ) ?? d.hotspotSSID
-        let decodedNudge = try c.decodeIfPresent(TimeInterval.self, forKey: .nudgeThreshold) ?? d.nudgeThreshold
+        let decodedNudge = decode(.nudgeThreshold, fallback: d.nudgeThreshold)
         nudgeThreshold = decodedNudge.isFinite
           ? min(max(decodedNudge, Config.nudgeThresholdMin), Config.nudgeThresholdMax)
           : d.nudgeThreshold
         tmuxTargets = Config.boundedIdentifiers(
-            try c.decodeIfPresent([String].self, forKey: .tmuxTargets),
+            decode(.tmuxTargets, fallback: d.tmuxTargets),
             fallback: d.tmuxTargets
         )
-        tmuxNudgePressesEnter = try c.decodeIfPresent(Bool.self, forKey: .tmuxNudgePressesEnter) ?? d.tmuxNudgePressesEnter
-        sessionSounds = try c.decodeIfPresent(Bool.self, forKey: .sessionSounds) ?? d.sessionSounds
-        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+        tmuxNudgePressesEnter = decode(.tmuxNudgePressesEnter, fallback: d.tmuxNudgePressesEnter)
+        sessionSounds = decode(.sessionSounds, fallback: d.sessionSounds)
+        launchAtLogin = decode(.launchAtLogin, fallback: d.launchAtLogin)
         launchAtLoginInstall = Config.boundedText(
-            try c.decodeIfPresent(String.self, forKey: .launchAtLoginInstall),
+            decodeIfPresent(.launchAtLoginInstall, as: String.self),
             fallback: nil,
             limit: Config.maxTextLength
         )

@@ -66,7 +66,7 @@ final class AppServices {
     /// watches the support directory for lid events.
     private let lidSimulation: (any LidSimulating)?
     private let lidSimulationEnabled: Bool
-    private let power = PowerMonitor()
+    private let power: PowerMonitor
     private let browser: BrowserThrottle
     /// Last trusted display/keyboard brightness for the lid close (spec
     /// section 4): read every 30 s while the lid is open, at start, and 3 s
@@ -110,7 +110,8 @@ final class AppServices {
         browser: BrowserThrottle? = nil,
         idleSeconds: @escaping @Sendable () -> Double = { UserInput.secondsSinceLastInput() },
         lidSimulation: (any LidSimulating)? = LidSimulationBuild.makeWatcher(),
-        lidSimulationEnabled: Bool = LidSimulationBuild.isCompiledIn
+        lidSimulationEnabled: Bool = LidSimulationBuild.isCompiledIn,
+        powerMonitor: PowerMonitor? = nil
     ) {
         self.paths = paths
         self.notifier = notifier
@@ -125,6 +126,7 @@ final class AppServices {
         self.keychain = keychain
         self.locationPermission = locationPermission
         self.browser = browser ?? BrowserThrottle()
+        self.power = powerMonitor ?? PowerMonitor()
         status.refresher = { [weak self] in await self?.refreshOnDemand() }
     }
 
@@ -259,7 +261,17 @@ final class AppServices {
     /// During a session the lid is the observer's, so a lid closed at a desk
     /// reads as the session takes it.
     func refreshInstant() {
-        power.refreshBattery()
+        // A menu refresh can see the battery or charger change before the
+        // IOKit event (or with no event at all). During a session, feed that
+        // change through `power.onChange` so the floor rules run on the new
+        // state; the later event sees no change and does not run them twice.
+        // Outside a session, only the hardware snapshot is taken and no
+        // session rules are triggered.
+        if running {
+            power.refreshBatteryNotifyingIfChanged()
+        } else {
+            power.refreshBattery()
+        }
         syncPower()
         // Read here, not through the monitor: its copy moves only with the
         // notification, so the floors see every change, and it is not

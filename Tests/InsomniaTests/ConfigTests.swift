@@ -432,6 +432,62 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(c, expected)
     }
 
+    /// One wrong-typed key must not cost the user the rest of the config:
+    /// each bad key falls back on its own while valid keys still load.
+    func testWrongTypedKeysFallBackIndividuallyAndKeepTheRestOfTheConfig() throws {
+        let json = #"""
+        {
+            "doubleClickToggles": "true",
+            "presets": [60, "x"],
+            "freezeAllApps": 1,
+            "workdayEndHour": "19",
+            "hotspotSSID": 123,
+            "language": "english",
+            "endFloor": 15,
+            "nudgeThreshold": 300,
+            "tmuxTargets": ["agents:0.0"],
+            "lidCloseDefaultsApplied": true
+        }
+        """#
+        let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
+        var expected = Config()
+        expected.language = .english
+        expected.endFloor = 15
+        expected.nudgeThreshold = 300
+        expected.tmuxTargets = ["agents:0.0"]
+        XCTAssertEqual(config, expected)
+        XCTAssertEqual(config.doubleClickToggles, Config().doubleClickToggles)
+        XCTAssertEqual(config.presets, Config.defaultPresets)
+        XCTAssertFalse(config.freezeAllApps)
+        XCTAssertEqual(config.workdayEndHour, Config().workdayEndHour)
+        XCTAssertEqual(config.hotspotSSID, "")
+    }
+
+    /// A wrong-typed current key still falls back to the legacy key, and a
+    /// wrong-typed legacy key does not stop the rest of the file from loading.
+    func testWrongTypedKeyFallsBackToLegacyKeyAndKeepsTheRestOfTheConfig() throws {
+        let json = #"{"defaultEndsWorkday": "true", "defaultEndsToday": true, "todayEndHour": 7, "endFloor": 15}"#
+        let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
+        XCTAssertTrue(config.defaultEndsWorkday)
+        XCTAssertEqual(config.workdayEndHour, 8)
+        XCTAssertEqual(config.endFloor, 15)
+
+        let badLegacy = try Store.makeDecoder().decode(
+            Config.self,
+            from: Data(#"{"defaultEndsToday": 1, "todayEndHour": "7", "oneClickStart": "true", "endFloor": 15}"#.utf8)
+        )
+        XCTAssertFalse(badLegacy.defaultEndsWorkday)
+        XCTAssertEqual(badLegacy.workdayEndHour, Config().workdayEndHour)
+        XCTAssertTrue(badLegacy.doubleClickToggles)
+        XCTAssertEqual(badLegacy.endFloor, 15)
+    }
+
+    /// A root that is not an object is a corrupt file, not a partial config.
+    func testNonObjectRootStillThrows() {
+        XCTAssertThrowsError(try Store.makeDecoder().decode(Config.self, from: Data("[1, 2]".utf8)))
+        XCTAssertThrowsError(try Store.makeDecoder().decode(Config.self, from: Data("42".utf8)))
+    }
+
     func testLowPowerOnLidCloseDecodesAndDefaultsOn() throws {
         let off = try Store.makeDecoder().decode(Config.self, from: Data(#"{"lowPowerOnLidClose": false}"#.utf8))
         XCTAssertFalse(off.lowPowerOnLidClose)

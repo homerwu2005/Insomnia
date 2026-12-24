@@ -910,6 +910,77 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
+    /// A session.json over MAX_SESSION_BYTES or with more than
+    /// MAX_SESSION_ENTRIES extensions is malformed: the run ends normally,
+    /// the limit is logged, the file is moved aside, and a counting plutil
+    /// wrapper shows no unbounded per-entry loop under the lock.
+    func testBackstopBoundsOversizedSessionBytesAndExtensions() throws {
+        let cases: [(label: String, constants: [String: String], session: String, expected: String, maxCalls: Int)] = [
+            ("bytes", ["MAX_SESSION_BYTES": "512"],
+             #"{"startedAt":"2026-01-01T00:00:00Z","endsAt":"2099-01-01T00:00:00Z","extensions":[],"pad":"# + String(repeating: "x", count: 600) + #""}"#,
+             "session.json exceeds 512 bytes", 80),
+            ("entries", ["MAX_SESSION_ENTRIES": "4"],
+             #"{"startedAt":"2026-01-01T00:00:00Z","endsAt":"2099-01-01T00:00:00Z","extensions":["# + Array(repeating: "1", count: 300).joined(separator: ",") + #"]}"#,
+             "extensions has more than 4 entries", 80),
+        ]
+        for item in cases {
+            fx.destroy()
+            fx = try ScriptFixture()
+            let countingPlutil = fx.bin.appendingPathComponent("plutil-counting")
+            try TestScripts.write("""
+            #!/bin/bash
+            printf 'plutil %s\\n' "$*" >> "\(fx.callsLog.path)"
+            exec /usr/bin/plutil "$@"
+            """, to: countingPlutil)
+            let constants = item.constants.merging(["PLUTIL": countingPlutil.path]) { $1 }
+            try ScriptFixture.patch(try String(contentsOf: fx.backstop, encoding: .utf8), constants)
+                .write(to: fx.backstop, atomically: true, encoding: .utf8)
+            try item.session.write(to: fx.session, atomically: true, encoding: .utf8)
+            try fx.writeState(Self.compactCleanJournal)
+
+            let started = Date()
+            let r = try fx.run(fx.backstop)
+            let elapsed = Date().timeIntervalSince(started)
+            let plutilCalls = fx.calls().filter { $0.hasPrefix("plutil ") }.count
+
+            XCTAssertEqual(r.status, 0, "\(item.label): \(r.stderr + fx.log())")
+            XCTAssertEqual(fx.calls().filter { $0.hasPrefix("sudo") }, [], item.label)
+            XCTAssertTrue(fx.log().contains(item.expected), "\(item.label): \(fx.log())")
+            XCTAssertEqual(try movedAsideSessions().count, 1, "\(item.label): \(fx.calls())")
+            XCTAssertLessThan(plutilCalls, item.maxCalls, "\(item.label): \(plutilCalls) plutil calls")
+            XCTAssertLessThan(elapsed, 10, "\(item.label): took \(elapsed)s")
+        }
+    }
+
+    /// MAX_STATE_BYTES alone is not enough: a 1 MB journal can still hold
+    /// thousands of short array entries. The detailed journal loops stop at
+    /// MAX_JOURNAL_ENTRIES too, so plutil calls stay bounded and nothing is
+    /// undone when an array has too many entries.
+    func testBackstopBoundsDetailedJournalLoops() throws {
+        let countingPlutil = fx.bin.appendingPathComponent("plutil-counting")
+        try TestScripts.write("""
+        #!/bin/bash
+        printf 'plutil %s\\n' "$*" >> "\(fx.callsLog.path)"
+        exec /usr/bin/plutil "$@"
+        """, to: countingPlutil)
+        try ScriptFixture.patch(try String(contentsOf: fx.backstop, encoding: .utf8),
+                                ["PLUTIL": countingPlutil.path, "MAX_JOURNAL_ENTRIES": "4"])
+            .write(to: fx.backstop, atomically: true, encoding: .utf8)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"frozenPids":["# + Array(repeating: "1", count: 300).joined(separator: ",") + #"]}"#)
+
+        let started = Date()
+        let r = try fx.run(fx.backstop)
+        let elapsed = Date().timeIntervalSince(started)
+        let plutilCalls = fx.calls().filter { $0.hasPrefix("plutil ") }.count
+
+        XCTAssertNotEqual(r.status, 0, r.stderr + fx.log())
+        XCTAssertTrue(fx.log().contains("frozenPids has more than 4 entries"), "\(fx.log())\(r.stderr)")
+        XCTAssertTrue(fx.log().contains("is unreadable or malformed; nothing undone"), fx.log())
+        XCTAssertEqual(fx.calls().filter { $0.hasPrefix("sudo") }, [], "\(fx.calls())")
+        XCTAssertLessThan(plutilCalls, 150, "\(plutilCalls) plutil calls")
+        XCTAssertLessThan(elapsed, 10, "took \(elapsed)s")
+    }
+
     /// The fixture's own session, which has every field the decoder needs,
     /// is a session: a future one keeps sleep disabled and nothing runs.
     func testCompleteSessionWithAFutureEndsAtIsValid() throws {
@@ -2065,8 +2136,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.calls().contains("sudo -n \(fx.fakePmset) -a disablesleep 0"), "\(fx.calls())")
         XCTAssertTrue(fx.calls().contains("launchctl bootout gui/\(fx.uid)/com.insomnia.backstop"), "boot out by service target: \(fx.calls())")
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl bootout gui/\(fx.uid) \(fx.home.path)") }, "\(fx.calls())")
-        XCTAssertTrue(fx.calls().contains("sudo rm -f \(fx.sudoers.path)"), "\(fx.calls())")
-        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo -n test -e") }, "an existing rule needs no sudo probe: \(fx.calls())")
+        XCTAssertTrue(fx.calls().contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo -n /usr/bin/test -e") }, "an existing rule needs no sudo probe: \(fx.calls())")
         XCTAssertFalse(fx.exists(fx.plist))
         XCTAssertFalse(fx.exists(fx.sudoers))
         XCTAssertFalse(fx.exists(fx.app))
@@ -2102,8 +2173,35 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.uninstall)
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertTrue(fx.calls().contains("sudo -n test -e \(fx.sudoers.path)"), "\(fx.calls())")
-        XCTAssertFalse(fx.calls().contains("sudo rm -f \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertTrue(fx.calls().contains("sudo -n /usr/bin/test -e \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(fx.calls())")
+    }
+
+    /// Removing the sudoers rule uses fixed absolute /usr/bin/test and
+    /// /bin/rm paths and runs the removal through bounded(). When sudo
+    /// ignores SIGTERM, bounded() returns 125 and uninstall stops before
+    /// removing the app bundle.
+    func testUninstallStopsWhenBoundedSudoersRemovalTimesOut() throws {
+        try fx.installMachinery()
+        try fx.writeState(Self.compactCleanJournal)
+        fx.setMode("sudo", "rm-ignore-term")
+
+        let started = Date()
+        let r = try fx.run(fx.uninstall)
+        let elapsed = Date().timeIntervalSince(started)
+        fx.releaseCommand()
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertLessThan(elapsed, 30, "bounded sudo must not block until the fake's 60 s watchdog")
+        XCTAssertTrue(r.stderr.contains("bounded sudo /bin/rm -f \(fx.sudoers.path) did not finish"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("nothing else was removed"), r.stderr)
+        let calls = fx.calls()
+        XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains("sudo SIGTERM"), "\(calls)")
+        XCTAssertFalse(calls.contains("sudo REFUSED"), "fixed absolute paths must work: \(calls)")
+        XCTAssertTrue(fx.exists(fx.app), "the app bundle must survive a sudoers removal timeout")
+        XCTAssertTrue(fx.exists(fx.sudoers), "the rule was not removed")
+        XCTAssertTrue(fx.hungProcessGone("sudo"), "the hung fake sudo should be released")
     }
 
     func testUninstallPurgeRemovesOwnedFilesAndEmptyDirectoriesOnly() throws {
@@ -6612,7 +6710,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(calls.filter { $0 == verifyCall(clientPid) }.count, 3, "\(calls)")
         XCTAssertEqual(count(ignoredLine, in: r.stdout), 1, r.stdout)
         XCTAssertTrue(calls.contains("sudo -n \(fx.fakePmset) -a disablesleep 0"), "\(calls)")
-        XCTAssertTrue(calls.contains("sudo rm -f \(fx.sudoers.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
         XCTAssertFalse(fx.exists(fx.plist))
         XCTAssertFalse(fx.exists(fx.sudoers))
         XCTAssertFalse(fx.exists(fx.app))
@@ -6684,7 +6782,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(calls.filter { $0 == verifyCall(clientPid) }.count, 2, "\(calls)")
         XCTAssertEqual(count(ignoredLine, in: r.stdout), 1, r.stdout)
         XCTAssertFalse(r.stderr.contains("started again"), r.stderr)
-        XCTAssertTrue(calls.contains("sudo rm -f \(fx.sudoers.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
         XCTAssertFalse(fx.exists(fx.plist))
     }
 
@@ -7230,9 +7328,16 @@ private final class ScriptFixture {
         mode="$(cat "\(r)/sudo.mode" 2>/dev/null || echo ok)"
         \(sudoHangHere())
         \(lockHeldHere())
-        # uninstall.sh probes a missing rule with `sudo -n test -e`: strip
-        # the -n and run the same fixture-only test as the plain form.
-        if [[ "${1:-}" == -n && "${2:-}" == test ]]; then shift; fi
+        # uninstall.sh uses fixed absolute /usr/bin/test and /bin/rm for the
+        # sudoers rule. Mode "rm-ignore-term" makes `sudo /bin/rm` ignore
+        # SIGTERM so bounded() reports 125 for the timeout test.
+        if [[ "${1:-}" == /bin/rm && "$mode" == rm-ignore-term ]]; then hang_on_term ignore; fi
+        # Normalize those paths to the bare names the fixture dispatch uses,
+        # and strip -n from `sudo -n test -e` so a missing rule needs no
+        # password just to answer no.
+        if [[ "${1:-}" == -n && ( "${2:-}" == test || "${2:-}" == /usr/bin/test ) ]]; then shift; fi
+        if [[ "${1:-}" == /usr/bin/test ]]; then set -- test "${@:2}"; fi
+        if [[ "${1:-}" == /bin/rm ]]; then set -- rm "${@:2}"; fi
         # "ignore-term" and "closes-fd9" behave like a pmset that ignores
         # SIGTERM: they live until the test creates the release file (or the
         # fixture is destroyed, or a 60 s wall-clock watchdog), so a test decides when

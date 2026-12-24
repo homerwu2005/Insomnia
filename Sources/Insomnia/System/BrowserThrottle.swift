@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 /// Spec section 5: Chromium browsers throttle occluded windows unless
@@ -27,57 +28,84 @@ enum ChromiumFlags {
         return ids
     }
 
-    /// Splits a `ps -o args=` line into arguments, honouring single and
-    /// double quotes and backslash escapes, so a flag that only appears
-    /// inside another argument's quoted value is not counted.
-    static func tokenize(_ args: String) -> [String] {
-        var out: [String] = []
-        var current = ""
-        var inSingle = false, inDouble = false, escaped = false, hasToken = false
-        for ch in args {
-            if escaped {
-                current.append(ch)
-                escaped = false
-                hasToken = true
-                continue
-            }
-            switch ch {
-            case "\\" where !inSingle:
-                escaped = true
-            case "'" where !inDouble:
-                inSingle.toggle()
-                hasToken = true
-            case "\"" where !inSingle:
-                inDouble.toggle()
-                hasToken = true
-            case " ", "\t", "\n":
-                if inSingle || inDouble {
-                    current.append(ch)
-                } else if hasToken {
-                    out.append(current)
-                    current = ""
-                    hasToken = false
-                }
-            default:
-                current.append(ch)
-                hasToken = true
-            }
-        }
-        if hasToken { out.append(current) }
-        return out
+    /// The name before `=` of a `--flag` or `--flag=value` argument.
+    /// Anything else (including a path with spaces or quotes) is nil.
+    private static func flagName(of argument: String) -> String? {
+        guard argument.hasPrefix("--") else { return nil }
+        return argument.split(separator: "=", maxSplits: 1).first.map(String.init) ?? argument
     }
 
-    /// True when both required flags are present as their own arguments.
-    static func hasBothFlags(args: String) -> Bool {
-        let tokens = Set(tokenize(args).map { $0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? $0 })
-        return required.allSatisfy { tokens.contains($0) }
+    /// True when both required flags are present as their own argv elements
+    /// (`--flag` or `--flag=value`). A flag string inside another argument's
+    /// value, such as `--user-data-dir=/tmp/--disable-...`, is never counted.
+    static func hasBothFlags(argv: [String]) -> Bool {
+        let flags = Set(argv.compactMap(flagName(of:)))
+        return required.allSatisfy { flags.contains($0) }
     }
 
     /// Arguments worth carrying over on relaunch so the same profile opens.
-    static func preservedArgs(args: String) -> [String] {
-        tokenize(args).dropFirst().filter {
+    static func preservedArgs(argv: [String]) -> [String] {
+        argv.dropFirst().filter {
             $0.hasPrefix("--user-data-dir=") || $0.hasPrefix("--profile-directory=")
         }
+    }
+
+    /// Splits `ps -o args=` output on whitespace only. `ps` joins raw argv
+    /// with spaces and emits no shell quotes, so shell-style parsing corrupts
+    /// paths containing `'` or `\`. Real processes use `argv` above; this is
+    /// only for string-shaped callers and the `ps` fallback.
+    static func tokenize(_ args: String) -> [String] {
+        args.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }).map(String.init)
+    }
+
+    static func hasBothFlags(args: String) -> Bool {
+        hasBothFlags(argv: tokenize(args))
+    }
+
+    static func preservedArgs(args: String) -> [String] {
+        preservedArgs(argv: tokenize(args))
+    }
+}
+
+/// The raw argv of a process, read from the kernel without any shell
+/// quoting layer. `KERN_PROCARGS2` returns an `Int32` argc, the NUL-terminated
+/// executable path, NUL padding, then `argc` NUL-terminated argv strings
+/// (followed by the environment, which is deliberately ignored).
+enum ProcessArgv {
+    static func read(pid: Int32) -> [String]? {
+        guard pid > 0 else { return nil }
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        let ok = buffer.withUnsafeMutableBytes { pointer in
+            sysctl(&mib, UInt32(mib.count), pointer.baseAddress, &size, nil, 0) == 0
+        }
+        guard ok else { return nil }
+        return parseProcArgs2(Array(buffer.prefix(size)))
+    }
+
+    /// Pure parser for the `KERN_PROCARGS2` payload, so the layout handling
+    /// is testable without reading a live process.
+    static func parseProcArgs2(_ bytes: [UInt8]) -> [String]? {
+        let header = MemoryLayout<Int32>.size
+        guard bytes.count > header else { return nil }
+        let argc = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: Int32.self) }
+        guard argc > 0 else { return nil }
+        guard let pathEnd = bytes[header...].firstIndex(of: 0) else { return nil }
+        var offset = pathEnd + 1
+        while offset < bytes.count, bytes[offset] == 0 { offset += 1 }
+        guard offset < bytes.count else { return nil }
+        var argv: [String] = []
+        argv.reserveCapacity(Int(argc))
+        for _ in 0..<Int(argc) {
+            guard offset < bytes.count else { return nil }
+            let end = bytes[offset...].firstIndex(of: 0) ?? bytes.count
+            argv.append(String(decoding: bytes[offset..<end], as: UTF8.self))
+            guard end < bytes.count else { break }
+            offset = end + 1
+        }
+        return argv.isEmpty ? nil : argv
     }
 }
 
@@ -100,48 +128,70 @@ struct ThrottledBrowser: Sendable, Hashable {
 
 /// Waits for AppKit termination notifications with one timeout event. This
 /// keeps relaunch event-driven instead of waking every few hundred ms.
+/// Cancellation ends the wait at once and cleans up the observer and timer.
 @MainActor
-private final class ApplicationTerminationWaiter {
+final class ApplicationTerminationWaiter {
     private let applications: [NSRunningApplication]
+    private let center: NotificationCenter
+    private let terminate: @MainActor (NSRunningApplication) -> Void
     private var pending: Set<Int32> = []
     private var observer: NSObjectProtocol?
     private var timer: Timer?
     private var continuation: CheckedContinuation<Bool, Never>?
 
-    init(applications: [NSRunningApplication]) {
+    /// True while a wait is suspended on a continuation.
+    var isWaiting: Bool { continuation != nil }
+
+    init(
+        applications: [NSRunningApplication],
+        center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        terminate: @escaping @MainActor (NSRunningApplication) -> Void = { $0.terminate() }
+    ) {
         self.applications = applications
+        self.center = center
+        self.terminate = terminate
     }
 
     func terminateAndWait(timeout: TimeInterval) async -> Bool {
         pending = Set(applications.lazy.filter { !$0.isTerminated }.map(\.processIdentifier))
         guard !pending.isEmpty else { return true }
 
-        return await withCheckedContinuation { continuation in
-            self.continuation = continuation
-            let center = NSWorkspace.shared.notificationCenter
-            observer = center.addObserver(
-                forName: NSWorkspace.didTerminateApplicationNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                let pid = app.processIdentifier
-                Task { @MainActor [weak self] in self?.applicationTerminated(pid) }
-            }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                guard !Task.isCancelled else {
+                    finish(allTerminated: false)
+                    return
+                }
+                observer = center.addObserver(
+                    forName: NSWorkspace.didTerminateApplicationNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] notification in
+                    guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                    // Delivered on the main queue, so the wait's state can be
+                    // updated synchronously, with no pending Task racing the
+                    // timeout or cancellation.
+                    MainActor.assumeIsolated { self?.applicationTerminated(app.processIdentifier) }
+                }
 
-            let timeoutTimer = Timer(timeInterval: timeout, repeats: false) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.finish(allTerminated: false) }
-            }
-            RunLoop.main.add(timeoutTimer, forMode: .common)
-            timer = timeoutTimer
+                let timeoutTimer = Timer(timeInterval: timeout, repeats: false) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.finish(allTerminated: false) }
+                }
+                RunLoop.main.add(timeoutTimer, forMode: .common)
+                timer = timeoutTimer
 
-            for application in applications where !application.isTerminated {
-                application.terminate()
+                for application in applications where !application.isTerminated {
+                    terminate(application)
+                }
             }
+        } onCancel: { [weak self] in
+            Task { @MainActor [weak self] in self?.finish(allTerminated: false) }
         }
     }
 
     private func applicationTerminated(_ pid: Int32) {
+        guard continuation != nil else { return }
         pending.remove(pid)
         if pending.isEmpty { finish(allTerminated: true) }
     }
@@ -149,10 +199,11 @@ private final class ApplicationTerminationWaiter {
     private func finish(allTerminated: Bool) {
         guard let continuation else { return }
         self.continuation = nil
+        pending.removeAll()
         timer?.invalidate()
         timer = nil
         if let observer {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            center.removeObserver(observer)
             self.observer = nil
         }
         continuation.resume(returning: allTerminated)
@@ -324,6 +375,7 @@ enum RelaunchOutcome: Equatable, Sendable {
 @MainActor
 final class BrowserThrottle {
     typealias ArgsReader = @Sendable (_ pid: Int32) async throws -> String
+    typealias ArgvReader = @Sendable (_ pid: Int32) async throws -> [String]
 
     /// How long a browser gets to quit before the relaunch gives up.
     nonisolated static let quitTimeout: TimeInterval = 10
@@ -337,12 +389,40 @@ final class BrowserThrottle {
         statuses.filter { !$0.unthrottled }.map { ThrottledBrowser(bundleId: $0.bundleId, name: $0.name) }
     }
 
-    private let readArgs: ArgsReader
+    private let readArgs: ArgsReader?
+    private let argvReader: ArgvReader?
     private let processes: any BrowserProcessControlling
 
-    init(readArgs: ArgsReader? = nil, processes: (any BrowserProcessControlling)? = nil) {
-        self.readArgs = readArgs ?? BrowserThrottle.psArgs
+    init(
+        readArgs: ArgsReader? = nil,
+        argvReader: ArgvReader? = nil,
+        processes: (any BrowserProcessControlling)? = nil
+    ) {
+        self.readArgs = readArgs
+        self.argvReader = argvReader
         self.processes = processes ?? WorkspaceBrowserProcesses()
+    }
+
+    /// The real argv of `pid`. Production reads the kernel's argv array;
+    /// when that sysctl is unavailable, `ps -ww -o args=` is split on
+    /// whitespace only (a partial fallback: it cannot recover spaces inside
+    /// a single argv element). Injected readers keep their string or array
+    /// form for tests.
+    private func readArgv(pid: Int32) async throws -> [String] {
+        if let argvReader { return try await argvReader(pid) }
+        if let readArgs {
+            let line = try await readArgs(pid)
+            guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw BrowserProcessError(detail: "ps printed nothing for pid \(pid)")
+            }
+            return ChromiumFlags.tokenize(line)
+        }
+        if let argv = ProcessArgv.read(pid: pid), !argv.isEmpty { return argv }
+        let line = try await Self.psArgs(pid)
+        guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BrowserProcessError(detail: "ps printed nothing for pid \(pid)")
+        }
+        return ChromiumFlags.tokenize(line)
     }
 
     /// Inspect every running Chromium browser's main process.
@@ -355,8 +435,8 @@ final class BrowserThrottle {
             let pid = app.processIdentifier
             let name = app.localizedName ?? id
             do {
-                let args = try await readArgs(pid)
-                out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(args: args)))
+                let argv = try await readArgv(pid: pid)
+                out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(argv: argv)))
             } catch {
                 Log.error("browser throttle: could not read args of \(name): \(error.localizedDescription)")
             }
@@ -395,19 +475,20 @@ final class BrowserThrottle {
             guard main.identity != nil else {
                 throw BrowserProcessError(detail: "the start time of pid \(main.pid) could not be read to check them")
             }
-            let args = try await readArgs(main.pid)
-            guard !args.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw BrowserProcessError(detail: "ps printed nothing for pid \(main.pid)")
-            }
+            let argv = try await readArgv(pid: main.pid)
             guard processes.isRunning(main) else {
                 throw BrowserProcessError(detail: "pid \(main.pid) exited while they were read, or could not be checked")
             }
-            extra = ChromiumFlags.preservedArgs(args: args)
+            extra = ChromiumFlags.preservedArgs(argv: argv)
         } catch {
             Log.error("relaunch: could not read args of \(bundleId) (pid \(main.pid)): \(error.localizedDescription); not quitting")
             return .argumentsUnreadable(error.localizedDescription)
         }
         let quit = await processes.terminateAndWait(instances, timeout: Self.quitTimeout)
+        do { try Task.checkCancellation() } catch {
+            Log.info("relaunch: \(bundleId) cancelled after the quit wait; not launching")
+            return .cancelled
+        }
         let remaining = processes.runningInstances(bundleId: bundleId).map(\.pid)
         guard quit, remaining.isEmpty else {
             Log.error("relaunch: \(bundleId) still running after \(Int(Self.quitTimeout)) s (pids \(remaining)); not launching")
@@ -435,7 +516,7 @@ final class BrowserThrottle {
     }
 
     static let psArgs: ArgsReader = { pid in
-        let r = try await Shell.run("/bin/ps", ["-o", "args=", "-p", String(pid)], timeout: 5)
+        let r = try await Shell.run("/bin/ps", ["-ww", "-o", "args=", "-p", String(pid)], timeout: 5)
         return r.stdout
     }
 }

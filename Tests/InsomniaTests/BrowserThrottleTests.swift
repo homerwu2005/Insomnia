@@ -6,44 +6,127 @@ final class BrowserThrottleTests: XCTestCase {
     let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
     func testBothFlagsPresent() {
+        XCTAssertTrue(ChromiumFlags.hasBothFlags(argv: [
+            chrome, "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+        ]))
+        XCTAssertTrue(ChromiumFlags.hasBothFlags(argv: [
+            chrome, "--disable-renderer-backgrounding", "--foo=bar", "--disable-backgrounding-occluded-windows",
+        ]))
+        XCTAssertTrue(ChromiumFlags.hasBothFlags(argv: [
+            chrome, "--disable-backgrounding-occluded-windows=1", "--disable-renderer-backgrounding=true",
+        ]))
+        // String-compatible entry points (injected ps-style reader / fallback).
         XCTAssertTrue(ChromiumFlags.hasBothFlags(args: "\(chrome) --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"))
         XCTAssertTrue(ChromiumFlags.hasBothFlags(args: "\(chrome) --disable-renderer-backgrounding --foo=bar --disable-backgrounding-occluded-windows\n"))
     }
 
     func testOneFlagIsNotEnough() {
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome, "--disable-backgrounding-occluded-windows"]))
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome, "--disable-renderer-backgrounding"]))
         XCTAssertFalse(ChromiumFlags.hasBothFlags(args: "\(chrome) --disable-backgrounding-occluded-windows"))
         XCTAssertFalse(ChromiumFlags.hasBothFlags(args: "\(chrome) --disable-renderer-backgrounding"))
     }
 
     func testNoFlags() {
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome]))
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: []))
         XCTAssertFalse(ChromiumFlags.hasBothFlags(args: chrome))
         XCTAssertFalse(ChromiumFlags.hasBothFlags(args: ""))
     }
 
-    func testFlagsInsideQuotedArgDoNotCount() {
-        let args = "\(chrome) --user-data-dir=\"/tmp/--disable-backgrounding-occluded-windows --disable-renderer-backgrounding\""
-        XCTAssertFalse(ChromiumFlags.hasBothFlags(args: args))
-        let single = "\(chrome) --note='--disable-backgrounding-occluded-windows --disable-renderer-backgrounding'"
-        XCTAssertFalse(ChromiumFlags.hasBothFlags(args: single))
+    /// A flag string inside the value of another argv element is not a flag.
+    func testFlagsInsideAnotherArgumentDoNotCount() {
+        let path = "--user-data-dir=/tmp/--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome, path]))
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [
+            chrome, "--note='--disable-backgrounding-occluded-windows --disable-renderer-backgrounding'",
+        ]))
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(args: "\(chrome) --user-data-dir=\"/tmp/--disable-backgrounding-occluded-windows --disable-renderer-backgrounding\""))
     }
 
-    func testFlagsNextToQuotedArgStillCount() {
-        let args = "\(chrome) --user-data-dir=\"/Users/me/My Profile\" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
-        XCTAssertTrue(ChromiumFlags.hasBothFlags(args: args))
+    /// M12: real argv elements containing `'`, `\` and spaces stay intact,
+    /// and flags beside them are still recognised.
+    func testRealArgvWithQuotesBackslashesAndSpaces() {
+        let profileWithFlags = "--user-data-dir=/Users/O'Brien/My\\ Profile/--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome, profileWithFlags]))
+        XCTAssertEqual(ChromiumFlags.preservedArgs(argv: [chrome, profileWithFlags]), [profileWithFlags])
+
+        let argv = [
+            chrome,
+            "--user-data-dir=/Users/O'Brien/My Profile",
+            "--profile-directory=Profile 2",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+        ]
+        XCTAssertTrue(ChromiumFlags.hasBothFlags(argv: argv))
+        XCTAssertEqual(
+            ChromiumFlags.preservedArgs(argv: argv),
+            ["--user-data-dir=/Users/O'Brien/My Profile", "--profile-directory=Profile 2"]
+        )
+    }
+
+    /// M12: the KERN_PROCARGS2 payload is argc + executable path + NUL
+    /// padding + argv + environment. Environment entries must not be parsed
+    /// as argv, and exact argument bytes must survive.
+    func testParseProcArgs2PreservesQuotesBackslashesAndSpaces() {
+        let argv = [
+            chrome,
+            "--user-data-dir=/Users/O'Brien/My\\ Profile",
+            "--profile-directory=Profile 2",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+        ]
+        var bytes: [UInt8] = []
+        withUnsafeBytes(of: Int32(argv.count)) { bytes.append(contentsOf: $0) }
+        func append(_ string: String) {
+            bytes.append(contentsOf: string.utf8)
+            bytes.append(0)
+        }
+        append(chrome)
+        bytes.append(contentsOf: [0, 0, 0]) // padding between the path and argv[0]
+        for argument in argv { append(argument) }
+        append("PATH=/usr/bin")
+        append("--user-data-dir=/tmp/env-only")
+
+        let parsed = ProcessArgv.parseProcArgs2(bytes)
+        XCTAssertEqual(parsed, argv)
+        XCTAssertTrue(ChromiumFlags.hasBothFlags(argv: parsed ?? []))
+        XCTAssertEqual(
+            ChromiumFlags.preservedArgs(argv: parsed ?? []),
+            ["--user-data-dir=/Users/O'Brien/My\\ Profile", "--profile-directory=Profile 2"]
+        )
+        XCTAssertNil(ProcessArgv.parseProcArgs2([]))
+        XCTAssertNil(ProcessArgv.parseProcArgs2(Array("junk".utf8)))
+    }
+
+    /// When the kernel sysctl is available, reading the test process's own
+    /// argv returns its real executable path.
+    func testProcessArgvReadOfOwnProcessWhenAvailable() {
+        guard let argv = ProcessArgv.read(pid: ProcessInfo.processInfo.processIdentifier) else { return }
+        XCTAssertTrue(argv.first?.hasPrefix("/") == true)
     }
 
     func testPrefixLookalikesDoNotCount() {
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [
+            chrome, "--disable-backgrounding-occluded-windows-x", "--disable-renderer-backgrounding",
+        ]))
         XCTAssertFalse(ChromiumFlags.hasBothFlags(args: "\(chrome) --disable-backgrounding-occluded-windows-x --disable-renderer-backgrounding"))
     }
 
+    /// `ps` joins raw argv with spaces and emits no shell quotes, so the
+    /// string helper splits on whitespace only.
     func testTokenizer() {
-        XCTAssertEqual(ChromiumFlags.tokenize("a  b\t'c d' \"e f\" g\\ h"), ["a", "b", "c d", "e f", "g h"])
+        XCTAssertEqual(ChromiumFlags.tokenize("a  b\t'c d' \"e f\" g\\ h"), ["a", "b", "'c", "d'", "\"e", "f\"", "g\\", "h"])
         XCTAssertEqual(ChromiumFlags.tokenize(""), [])
     }
 
     func testPreservedArgs() {
         let args = "\(chrome) --user-data-dir=/tmp/p --profile-directory=\"Profile 2\" --no-first-run"
-        XCTAssertEqual(ChromiumFlags.preservedArgs(args: args), ["--user-data-dir=/tmp/p", "--profile-directory=Profile 2"])
+        XCTAssertEqual(ChromiumFlags.preservedArgs(args: args), ["--user-data-dir=/tmp/p", "--profile-directory=\"Profile"])
+        XCTAssertEqual(
+            ChromiumFlags.preservedArgs(argv: [chrome, "--user-data-dir=/tmp/p", "--profile-directory=Profile 2", "--no-first-run"]),
+            ["--user-data-dir=/tmp/p", "--profile-directory=Profile 2"]
+        )
     }
 
     func testChromiumBundleIdsFromAgentList() {
@@ -83,6 +166,103 @@ final class BrowserThrottleTests: XCTestCase {
             processes.launches.first?.arguments,
             ChromiumFlags.required + ["--user-data-dir=/tmp/p", "--profile-directory=Work"]
         )
+    }
+
+    /// M12: with the real argv array, a profile path containing `'`, `\`
+    /// and spaces is carried over verbatim without tokenizing it.
+    @MainActor
+    func testRelaunchPreservesRealArgvWithQuotesBackslashesAndSpaces() async {
+        let processes = FakeBrowserProcesses(pids: [42])
+        let profile = "--user-data-dir=/Users/O'Brien/My\\ Profile"
+        let throttle = BrowserThrottle(argvReader: { [chrome] _ in
+            [chrome, profile, "--profile-directory=Profile 2", "--no-first-run"]
+        }, processes: processes)
+
+        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+
+        XCTAssertEqual(outcome, .relaunched)
+        XCTAssertEqual(
+            processes.launches.first?.arguments,
+            ChromiumFlags.required + [profile, "--profile-directory=Profile 2"]
+        )
+    }
+
+    /// M13: cancelling while the quit wait is held ends the relaunch with
+    /// `.cancelled` and never launches the browser.
+    @MainActor
+    func testCancellationDuringQuitWaitDoesNotLaunch() async {
+        let processes = FakeBrowserProcesses(pids: [42])
+        processes.holdsNextQuit = true
+        let throttle = throttle(args: chrome, processes: processes)
+
+        let relaunch = Task { await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome") }
+        await fulfillment(of: [processes.insideQuitWait], timeout: 60)
+        let started = Date()
+        relaunch.cancel()
+        let outcome = await relaunch.value
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the cancelled quit wait did not end promptly")
+        XCTAssertEqual(processes.terminated, [[42]])
+        XCTAssertEqual(processes.launches.count, 0)
+        XCTAssertEqual(processes.startWaits, [])
+    }
+
+    /// M13: the AppKit waiter's continuation is cancelled right away rather
+    /// than waiting for the full (60 s) timeout, and releases its observer
+    /// and timer.
+    @MainActor
+    func testTerminateAndWaitEndsPromptlyOnCancellation() async throws {
+        guard let app = NSWorkspace.shared.runningApplications.first(where: { !$0.isTerminated }) else {
+            throw XCTSkip("no running application to stand in for a terminating browser")
+        }
+        let center = NotificationCenter()
+        let waiting = expectation(description: "the waiter asked the app to terminate")
+        let terminateCalls = Locked(0)
+        let waiter = ApplicationTerminationWaiter(applications: [app], center: center, terminate: { _ in
+            terminateCalls.value += 1
+            waiting.fulfill()
+        })
+        let wait = Task { @MainActor in await waiter.terminateAndWait(timeout: 60) }
+        await fulfillment(of: [waiting], timeout: 5)
+        XCTAssertTrue(waiter.isWaiting)
+
+        let started = Date()
+        wait.cancel()
+        let finished = await wait.value
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertFalse(finished)
+        XCTAssertLessThan(elapsed, 5, "the waiter waited for the timeout instead of cancelling")
+        XCTAssertFalse(waiter.isWaiting)
+        XCTAssertEqual(terminateCalls.value, 1)
+        // A notification arriving after cancellation is harmless.
+        center.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil,
+                    userInfo: [NSWorkspace.applicationUserInfoKey: app])
+    }
+
+    /// The waiter still finishes on a termination notification and on a
+    /// timeout, cleaning up in both cases.
+    @MainActor
+    func testTerminateAndWaitFinishesOnNotificationAndTimeout() async throws {
+        guard let app = NSWorkspace.shared.runningApplications.first(where: { !$0.isTerminated }) else {
+            throw XCTSkip("no running application to stand in for a terminating browser")
+        }
+        let center = NotificationCenter()
+        let terminateCalled = expectation(description: "terminate called")
+        let waiter = ApplicationTerminationWaiter(applications: [app], center: center, terminate: { _ in terminateCalled.fulfill() })
+        let wait = Task { @MainActor in await waiter.terminateAndWait(timeout: 60) }
+        await fulfillment(of: [terminateCalled], timeout: 5)
+        center.post(name: NSWorkspace.didTerminateApplicationNotification, object: nil,
+                    userInfo: [NSWorkspace.applicationUserInfoKey: app])
+        let notified = await wait.value
+        XCTAssertTrue(notified)
+        XCTAssertFalse(waiter.isWaiting)
+
+        let timedOut = ApplicationTerminationWaiter(applications: [app], center: center, terminate: { _ in })
+        let timedOutResult = await timedOut.terminateAndWait(timeout: 0.05)
+        XCTAssertFalse(timedOutResult)
+        XCTAssertFalse(timedOut.isWaiting)
     }
 
     /// The finding: a browser still running when the wait ends must not be
@@ -474,14 +654,19 @@ final class FakeBrowserProcesses: BrowserProcessControlling {
         duringQuit?()
         if holdsNextQuit {
             holdsNextQuit = false
-            await withCheckedContinuation { heldQuit = $0; insideQuitWait.fulfill() }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { heldQuit = $0; insideQuitWait.fulfill() }
+            } onCancel: { [weak self] in
+                Task { @MainActor [weak self] in self?.releaseQuit() }
+            }
         }
         return quit
     }
 
     func releaseQuit() {
-        heldQuit?.resume()
-        heldQuit = nil
+        guard let heldQuit else { return }
+        heldQuit.resume()
+        self.heldQuit = nil
     }
 
     func launch(bundleId: String, arguments: [String]) async throws {

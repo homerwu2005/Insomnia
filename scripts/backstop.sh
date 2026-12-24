@@ -150,6 +150,13 @@
 #     bytes stay as evidence and no later run, of this script or the app,
 #     can read it back as a session that was already treated as ended. A
 #     state.json that is not a regular file is malformed.
+#   - Both files are bounded while this run holds the lock, before any
+#     per-entry plutil fork: session.json may be at most MAX_SESSION_BYTES
+#     bytes with at most MAX_SESSION_ENTRIES extensions, and state.json at
+#     most MAX_STATE_BYTES bytes with at most MAX_JOURNAL_ENTRIES entries in
+#     each array. An oversized or too-long session.json is malformed (moved
+#     aside once the journal is clean); an oversized or too-long journal is
+#     malformed, so nothing is undone and the evidence stays.
 #
 # For an entry without startedAtMicros the shell never signals: a start
 # second is not enough to rule out a reused pid, and the app does not signal
@@ -202,11 +209,13 @@ GREP=/usr/bin/grep
 HEAD=/usr/bin/head
 TR=/usr/bin/tr
 SLEEP=/bin/sleep
-# A journal is small by design. Refuse an oversized file or an array with too
-# many entries before any per-entry fork, so a local file cannot keep the
-# recovery lock for an unbounded amount of work.
+# A journal and a session are small by design. Refuse an oversized file or an
+# array with too many entries before any per-entry fork, so a local file
+# cannot keep the recovery lock for an unbounded amount of work.
 MAX_STATE_BYTES=1048576
+MAX_SESSION_BYTES=1048576
 MAX_JOURNAL_ENTRIES=256
+MAX_SESSION_ENTRIES=256
 # BSD stat: GNU coreutils stat, first on PATH in many Homebrew setups, reads
 # -f as --file-system, so `-f %i` and `-f %z` print no inode or size.
 STAT=/usr/bin/stat
@@ -787,7 +796,10 @@ is_json_object_file() { # file
 
 # Prints one line per way the journal does not have the shape the app writes
 # (RuntimeState.swift). Present keys must have the right type; a JSON null is
-# the same as an absent optional (Swift decodeIfPresent).
+# the same as an absent optional (Swift decodeIfPresent). Detailed loops check
+# at most MAX_JOURNAL_ENTRIES entries each: the array-length check above
+# already called out longer arrays, so this never becomes an unbounded series
+# of plutil forks.
 journal_shape_problems() { # file
   local f="$1" key t i n
   if ! is_json_object_file "$f"; then
@@ -842,6 +854,7 @@ journal_shape_problems() { # file
           [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "frozenProcesses[$i].bootSession is a $t, not a string"
         fi
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -854,6 +867,7 @@ journal_shape_problems() { # file
       while [[ -n "$(type_of "$f" "frozenPids.$i")" ]]; do
         [[ "$(type_of "$f" "frozenPids.$i")" == integer ]] || echo "frozenPids[$i] is not an integer"
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -879,6 +893,7 @@ journal_shape_problems() { # file
           [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "savedAudioOutputs[$i].saveID is a $t, not a string"
         fi
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -897,6 +912,7 @@ journal_shape_problems() { # file
           [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "appNapOverrides[$i].previous is a $t, not a bool"
         fi
         i=$((i + 1))
+        (( i <= MAX_JOURNAL_ENTRIES )) || break
       done
     fi
   fi
@@ -941,9 +957,10 @@ epoch_at() { # file keypath
 # Prints one line per way session.json does not have the shape the app's
 # Session decoder needs (Session.swift): a JSON object whose startedAt and
 # endsAt are dates as Store.swift writes them and whose extensions is an
-# array of numbers. All three are required; extra keys are ignored, as in
-# Swift. The app refuses a file with any of these problems, so the shell
-# does not act on its endsAt either.
+# array of at most MAX_SESSION_ENTRIES numbers. All three are required; extra
+# keys are ignored, as in Swift. The app refuses a file with any of these
+# problems, so the shell does not act on its endsAt either. The extensions
+# loop stops at the limit so a long array cannot fork plutil without bound.
 session_shape_problems() { # file
   local f="$1" key t i
   # plutil also reads XML and binary property lists, which the app's
@@ -974,6 +991,10 @@ session_shape_problems() { # file
       t="$(type_of "$f" "extensions.$i")"
       [[ "$t" == integer || "$t" == float ]] || echo "extensions[$i] is a JSON $t, not a number"
       i=$((i + 1))
+      if (( i > MAX_SESSION_ENTRIES )); then
+        echo "extensions has more than $MAX_SESSION_ENTRIES entries"
+        break
+      fi
     done
   fi
 }
@@ -992,6 +1013,9 @@ if [[ -e "$SESSION" ]]; then
   elif ! "$CAT" "$SESSION" >/dev/null 2>&1; then
     session_state=unreadable
     unreadable_why="permissions or I/O"
+  elif (( $("$WC" -c < "$SESSION") > MAX_SESSION_BYTES )); then
+    session_state=malformed
+    session_problems="session.json exceeds $MAX_SESSION_BYTES bytes"
   else
     session_problems="$(session_shape_problems "$SESSION")"
     if [[ -n "$session_problems" ]]; then

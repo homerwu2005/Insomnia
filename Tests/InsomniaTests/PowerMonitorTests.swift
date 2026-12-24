@@ -232,4 +232,42 @@ final class PowerMonitorTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(reads.count, again)
     }
+
+    /// The menu's change-aware read reports a battery or charger move once,
+    /// synchronously, without counting a miss. The later IOKit event that
+    /// sees the same state has nothing left to report.
+    func testRefreshBatteryNotifyingIfChangedReportsTheMoveOnce() {
+        let reads = Reads()
+        reads.next = (.percent(80), false)
+        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .seconds(3600))
+        var changes = 0
+        monitor.onChange = { changes += 1 }
+
+        monitor.start()
+        defer { monitor.stop() }
+        XCTAssertEqual(changes, 0)
+        XCTAssertFalse(monitor.refreshBatteryNotifyingIfChanged())
+        XCTAssertEqual(changes, 0)
+
+        reads.next = (.percent(35), false)
+        XCTAssertTrue(monitor.refreshBatteryNotifyingIfChanged())
+        XCTAssertEqual(monitor.battery, .percent(35))
+        XCTAssertEqual(changes, 1)
+        monitor.handleBattery()
+        XCTAssertEqual(changes, 1, "the IOKit event repeated the menu change")
+
+        reads.next = (.percent(35), true)
+        XCTAssertTrue(monitor.refreshBatteryNotifyingIfChanged())
+        XCTAssertTrue(monitor.isCharging)
+        XCTAssertEqual(changes, 2, "a charger change was not reported")
+        monitor.handleBattery()
+        XCTAssertEqual(changes, 2)
+
+        reads.next = (.unreadable(misses: 1), false)
+        XCTAssertTrue(monitor.refreshBatteryNotifyingIfChanged())
+        XCTAssertEqual(monitor.battery, .unreadable(misses: 1), "the menu counted a miss")
+        XCTAssertEqual(changes, 3)
+        XCTAssertFalse(monitor.refreshBatteryNotifyingIfChanged())
+        XCTAssertEqual(changes, 3)
+    }
 }
