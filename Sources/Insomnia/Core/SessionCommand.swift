@@ -112,6 +112,8 @@ extension SessionManager {
                 return "session.json could not be removed; Insomnia retries the end"
             case .journalUnreadable:
                 return "state.json cannot be read, so nothing was undone; see the log"
+            case .lockUnavailable:
+                return "the recovery lock file cannot be used, so nothing was undone; see the log"
             case let .privilegedCommandRunning(pid):
                 return "a sudo pmset (pid \(pid)) is still running; the end finishes when it exits"
             }

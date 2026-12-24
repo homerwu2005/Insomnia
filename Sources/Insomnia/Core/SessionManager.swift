@@ -52,6 +52,10 @@ enum EndOutcome: Sendable, Equatable {
     /// know what to undo and will not guess. The session stays active until
     /// a person fixes or moves the file.
     case journalUnreadable
+    /// The recovery lock file itself could not be opened or locked. Nothing
+    /// was changed, no in-process retry can help, and quit is allowed once
+    /// the user has been told.
+    case lockUnavailable
     /// A `sudo pmset` did not stop on SIGTERM and is still running (pid).
     /// It is never SIGKILLed: that could leave a root pmset changing power
     /// state after the journal moved on. Nothing after it was undone, the
@@ -67,7 +71,7 @@ enum EndOutcome: Sendable, Equatable {
     /// left that this process alone can finish.
     var letsQuitGo: Bool {
         switch self {
-        case .restored, .incomplete(agentArmed: true): true
+        case .restored, .incomplete(agentArmed: true), .lockUnavailable: true
         case .locked, .incomplete(agentArmed: false), .sessionRetained, .journalUnreadable, .privilegedCommandRunning: false
         }
     }
@@ -1896,7 +1900,7 @@ final class SessionManager {
         case let .success(o): outcome = o
         case .failure(.lockBusy): outcome = .locked
         case let .failure(.lockUnavailable(line)):
-            outcome = .journalUnreadable
+            outcome = .lockUnavailable
             // The lock file itself is broken: report it clearly, but do not
             // schedule a retry that can only repeat the same failure.
             postEndRetryNotice(reason, title: Self.notEndedTitle, body: line)
@@ -1920,6 +1924,10 @@ final class SessionManager {
             scheduleEndRetry(reason)
         case .incomplete(agentArmed: false), .sessionRetained:
             scheduleEndRetry(reason)
+        case .lockUnavailable:
+            // No retry can fix a broken lock file. Quit is allowed; the user
+            // has already seen the specific lock error notification.
+            break
         case .journalUnreadable:
             // No timer: a broken file does not heal by itself. The end stays
             // pending, so new starts are refused and quit is deferred, until
@@ -1938,7 +1946,7 @@ final class SessionManager {
         switch outcome {
         case .restored, .incomplete, .sessionRetained: sleepClosedLidIfOwed()
         // Nothing was undone yet. The end that runs later asks.
-        case .locked, .journalUnreadable, .privilegedCommandRunning: break
+        case .locked, .journalUnreadable, .lockUnavailable, .privilegedCommandRunning: break
         }
         // A timer end leaves Workday on; arm the next 07:00 once this end
         // has settled. A user or quit end already cleared the mode above.

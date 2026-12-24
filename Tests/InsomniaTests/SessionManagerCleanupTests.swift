@@ -86,7 +86,7 @@ final class SessionManagerCleanupTests: XCTestCase {
 
         let before = h.notifier.posts.count
         let outcome = await m.end(reason: .user)
-        XCTAssertEqual(outcome, .journalUnreadable)
+        XCTAssertEqual(outcome, .lockUnavailable)
         XCTAssertTrue(try XCTUnwrap(m.lastError).contains("could not open recovery lock"), m.lastError ?? "")
         XCTAssertFalse(h.guardFake.calls.contains("disablesleep 0"))
         XCTAssertEqual(h.notifier.posts.dropFirst(before).map(\.title), [SessionManager.notEndedTitle])
@@ -94,7 +94,7 @@ final class SessionManagerCleanupTests: XCTestCase {
 
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(h.notifier.posts.dropFirst(before).count, 1, "no end-retry notification")
-        XCTAssertEqual(m.pendingEnd, .user)
+        XCTAssertNil(m.pendingEnd)
     }
 
     /// A failed start must not clear the sleep owed by an earlier closed-lid
