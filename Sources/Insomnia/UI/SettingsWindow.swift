@@ -36,7 +36,7 @@ final class SettingsWindow {
 
     func make() -> NSWindow {
         let ref = WindowRef()
-        let host = NSHostingController(rootView: SettingsHeightObserver(content: content()) {
+        let host = NSHostingController(rootView: SettingsHeightObserver(content: content()) { [ref] in
             // A language, Workday picker or notice change alters the form's
             // rows while the window is open. Refit on the next runloop turn,
             // outside SwiftUI's layout pass.
