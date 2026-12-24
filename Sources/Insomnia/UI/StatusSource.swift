@@ -65,8 +65,13 @@ final class PlaceholderStatus: StatusSource {
     var throttledBrowsers: [ThrottledBrowser] = []
     var relaunchProblems: [String] = []
     var hotspotPasswordReport: HotspotPasswordReport? = nil
+    /// The Location authorization Settings uses, shared so a grant in the
+    /// hotspot sheet is seen by the menu too.
+    let locationPermission: LocationPermission?
 
-    init() {}
+    init(locationPermission: LocationPermission? = nil) {
+        self.locationPermission = locationPermission
+    }
 
     func refreshOnDemand() {}
     func refreshInstant() {}
@@ -123,12 +128,11 @@ enum StatusLines {
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 
-    /// Lid, power, thermal state, hotspot failover and Wi-Fi rows, in that
-    /// order. The lid is always known; the power row is left out when
-    /// neither the draw nor the charge is known, the thermal row at
-    /// nominal, as on the menu line, the failover row when the caller has
-    /// none (`HotspotFailoverRow`), and the Wi-Fi row when there is no
-    /// network to name.
+    /// Lid, power, thermal state, an optional failover row and Wi-Fi rows,
+    /// in that order. The lid is always known; the power row is left out when
+    /// neither the draw nor the charge is known, the thermal row at nominal,
+    /// as on the menu line, and the Wi-Fi row when there is no network to
+    /// name.
     static func machine(lidClosed: Bool, watts: Double?, wifi: WiFiStatusName.Display?, batteryPercent: Int?, isCharging: Bool, timeRemaining: BatteryTimeRemaining? = nil, thermal: ProcessInfo.ThermalState = .nominal, failover: StatusMenu.Item? = nil) -> [StatusMenu.Item] {
         var rows = [StatusMenu.Item(title: L10n.tr(lidClosed ? "Lid closed" : "Lid open"), kind: .info, symbol: "laptopcomputer")]
         // Plugged in at the charge limit the battery reports charging but
@@ -192,28 +196,6 @@ enum StatusLines {
     /// time: "2:32", "0:45".
     static func clock(minutes: Int) -> String {
         "\(minutes / 60):" + String(format: "%02d", minutes % 60)
-    }
-
-    /// Low Power Mode that Insomnia switched on, frozen apps, paused Docker
-    /// and the last network gap, each only when it applies; empty when
-    /// nothing is held. The popover's rows for what `actions` puts on one
-    /// menu line. `lowPower` is the journal's `lowPowerSetByUs`, as there.
-    static func actionRows(frozenCount: Int, dockerPaused: Bool, lastGap: TimeInterval?, lowPower: Bool = false) -> [StatusMenu.Item] {
-        var rows: [StatusMenu.Item] = []
-        if lowPower {
-            rows.append(StatusMenu.Item(title: L10n.tr("Low Power Mode set by Insomnia"), kind: .info, symbol: "gauge.with.dots.needle.33percent"))
-        }
-        if frozenCount > 0 {
-            let title = frozenCount == 1 ? L10n.tr("1 app frozen") : L10n.tr("%d apps frozen", frozenCount)
-            rows.append(StatusMenu.Item(title: title, kind: .info, symbol: "snowflake"))
-        }
-        if dockerPaused {
-            rows.append(StatusMenu.Item(title: L10n.tr("Docker paused"), kind: .info, symbol: "shippingbox"))
-        }
-        if let gap = lastGap, gap > 0 {
-            rows.append(StatusMenu.Item(title: L10n.tr("Last network gap %ds", Int(gap.rounded())), kind: .info, symbol: "wifi.exclamationmark"))
-        }
-        return rows
     }
 
     /// "Chrome is throttled" / "Chrome and Arc are throttled". No warning
@@ -295,10 +277,4 @@ enum WiFiStatusName {
         if let ssid, !ssid.isEmpty { return Display(text: ssid, help: nil) }
         return locationAuthorized ? nil : Display(text: L10n.tr("On"), help: hiddenHelp)
     }
-}
-
-/// Short label for a duration: "30m", "2h", "3d". Used by the popover's
-/// time buttons.
-func chipLabel(for seconds: TimeInterval) -> String {
-    SessionMath.formatRemaining(seconds).replacingOccurrences(of: " ", with: "")
 }

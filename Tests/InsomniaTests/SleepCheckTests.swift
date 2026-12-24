@@ -410,6 +410,35 @@ final class SleepCheckTests: XCTestCase {
         XCTAssertFalse(callsAfter(before).contains("disablesleep 1"))
         XCTAssertTrue(m.sleepNotHeld)
     }
+
+    // MARK: In-flight coalescing
+
+    /// Requests that arrive while a check is suspended on the recovery lock
+    /// coalesce into one extra pass, rather than starting a check each (the
+    /// AppServices tick can fire many times while a lock is held). Callers
+    /// return at once, so the menu is never blocked.
+    func testChecksDuringAnInFlightCheckAreCoalesced() async throws {
+        let m = await started()
+        h.guardFake.sleepDisabled = false
+        let gate = AsyncGate()
+        h.guardFake.lockedReadGate = gate
+        let before = h.guardFake.calls.count
+        let first = await runUntilSuspended { await m.checkSleepHeld() }
+        await gate.waitUntilStarted()
+
+        for _ in 0..<5 { await m.checkSleepHeld() }
+        await gate.open()
+        await first.value
+
+        let deadline = Date().addingTimeInterval(5)
+        while h.guardFake.calls.count < before + 4, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        h.guardFake.lockedReadGate = nil
+        XCTAssertEqual(callsAfter(before), ["pmset -g", "pmset -g", "disablesleep 1", "pmset -g"],
+                       "two checks total, not one per request")
+        XCTAssertTrue(h.guardFake.sleepDisabled)
+    }
 }
 
 /// `PmsetSleepGuard` and its `CancellableCommand` over two `/bin/sh`

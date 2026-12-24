@@ -12,11 +12,22 @@ struct AppsSheet: View {
     /// Names of the apps the automatic lid-close scope would freeze right
     /// now (the freeze list excluded).
     @State private var wouldFreeze: [String] = []
+    /// Cached LaunchServices lookups for the listed apps: one isInstalled,
+    /// displayName and icon per app, and the name computed once for sorting.
+    @State private var appRows: [AppRow] = []
+    /// Cached running apps for the Add App menu.
+    @State private var addCandidates: [RunningApps.Entry] = []
+
+    private struct AppRow {
+        let id: String
+        let name: String
+        let icon: NSImage
+    }
 
     var body: some View {
         Form {
             Section {
-                ForEach(installedApps, id: \.self) { row(for: $0) }
+                ForEach(appRows, id: \.id) { row(for: $0) }
                 HStack {
                     Spacer()
                     addMenu
@@ -61,25 +72,39 @@ struct AppsSheet: View {
             if let id = RunningApps.bundleID(ofAppAt: url) { add(id) }
         }
         // The preview depends on the toggle, both lists and what is running.
-        .onAppear(perform: refreshWouldFreeze)
+        .onAppear {
+            refreshRows()
+            refreshWouldFreeze()
+        }
+        .onChange(of: manager.config.listedApps) { refreshRows() }
         .onChange(of: manager.config) { refreshWouldFreeze() }
         .onReceive(workspace.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            refreshRows()
             refreshWouldFreeze()
         }
         .onReceive(workspace.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            refreshRows()
             refreshWouldFreeze()
         }
     }
 
     private var workspace: NotificationCenter { NSWorkspace.shared.notificationCenter }
 
-    /// Listed apps this Mac has, by name.
-    private var installedApps: [String] {
-        manager.config.listedApps.filter(RunningApps.isInstalled).sorted(by: RunningApps.byName)
+    /// Listed apps this Mac has, with their names and icons resolved once.
+    private func refreshRows() {
+        let listed = manager.config.listedApps
+        var entries: [(id: String, name: String)] = []
+        for id in listed where RunningApps.isInstalled(id) {
+            entries.append((id, RunningApps.displayName(for: id)))
+        }
+        entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        appRows = entries.map { AppRow(id: $0.id, name: $0.name, icon: RunningApps.icon(for: $0.id)) }
+        addCandidates = RunningApps.candidates(excluding: listed)
     }
 
-    private func row(for id: String) -> some View {
-        LabeledContent {
+    private func row(for app: AppRow) -> some View {
+        let id = app.id
+        return LabeledContent {
             HStack {
                 Picker(L10n.tr("When the lid closes").l10n, selection: rule(for: id)) {
                     Text(L10n.tr("Keep running")).tag(AppRule.keepRunning)
@@ -100,9 +125,9 @@ struct AppsSheet: View {
             }
         } label: {
             Label {
-                Text(RunningApps.displayName(for: id))
+                Text(app.name)
             } icon: {
-                Image(nsImage: RunningApps.icon(for: id))
+                Image(nsImage: app.icon)
                     .resizable()
                     .scaledToFit()
             }
@@ -119,7 +144,7 @@ struct AppsSheet: View {
 
     private var addMenu: some View {
         Menu(L10n.tr("Add App")) {
-            let apps = RunningApps.candidates(excluding: manager.config.listedApps)
+            let apps = addCandidates
             ForEach(apps, id: \.bundleID) { app in
                 Button(app.name) { add(app.bundleID) }
             }
@@ -149,7 +174,13 @@ struct AppsSheet: View {
     }
 
     /// Same planner as the lid-close action, over the apps running now.
+    /// Only the "All other apps" note needs it, so no recompute while that
+    /// switch is off.
     private func refreshWouldFreeze() {
+        guard manager.config.freezeAllApps else {
+            wouldFreeze = []
+            return
+        }
         let selfID = Bundle.main.bundleIdentifier ?? Paths.bundleIdentifier
         wouldFreeze = FreezePlanner.automaticCandidates(
             config: manager.config, apps: Freezer.runningApps(), selfBundleId: selfID

@@ -7,7 +7,9 @@ import Foundation
 /// flushed too, so a power loss cannot leave a truncated or missing file.
 /// The temp file is created mode 0600, so the published file is owner-only
 /// from its first byte; a file written by an older build is tightened when
-/// it is read.
+/// it is read. A symlink at any of these paths is never followed or replaced:
+/// reads, writes and removals refuse it and leave the link and its target
+/// untouched.
 struct Store: Sendable {
     let paths: Paths
 
@@ -87,20 +89,23 @@ struct Store: Sendable {
         return utc.addingTimeInterval(TimeInterval(-offset))
     }
 
-    /// Returns nil when the file does not exist. Throws on unreadable or
-    /// undecodable content.
+    /// Returns nil when the file does not exist. Throws on a symlink, an
+    /// unreadable or an undecodable content.
     func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        // lstat(2) does not follow a symlink, so the target is never opened.
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw StoreError.notRegularFile(file: url.path)
+        }
+        let kind = info.st_mode & S_IFMT
+        if kind == S_IFLNK { throw StoreError.symlink(file: url.path) }
         // Only a regular file is opened. open(2) on a FIFO with no writer
         // blocks, and these reads run on the main actor under the recovery
         // lock. Data(contentsOf:) on macOS 26 refuses a FIFO with EACCES,
         // which reads as a permissions problem; this check names the real
-        // cause and does not rely on that. stat(2) follows a symlink, as
-        // Data(contentsOf:) does.
-        var info = stat()
-        if stat(url.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG {
-            throw StoreError.notRegularFile(file: url.path)
-        }
+        // cause and does not rely on that.
+        guard kind == S_IFREG else { throw StoreError.notRegularFile(file: url.path) }
         if let problem = OwnerOnly.tighten(path: url.path) { OwnerOnly.reportOnce(problem) }
         let data = try Data(contentsOf: url)
         return try Store.makeDecoder().decode(T.self, from: data)
@@ -109,9 +114,14 @@ struct Store: Sendable {
     /// Atomic, durable write: temp file + fsync(2) + rename(2) + fsync(2) of
     /// the parent directory. The rename is only guaranteed to survive a power
     /// loss once the directory entry is flushed; a failure there is thrown.
+    /// A symlink at the destination or in its directory is never followed or
+    /// replaced: publishing over it would move the link, not write its target.
     func write<T: Encodable>(_ value: T, to url: URL) throws {
-        let data = try Store.makeEncoder().encode(value)
         let dir = url.deletingLastPathComponent()
+        if let link = OwnerOnly.symlinkInPath(url.path, dir.path) {
+            throw StoreError.symlink(file: link)
+        }
+        let data = try Store.makeEncoder().encode(value)
         if let problem = try OwnerOnly.createDirectory(dir) { OwnerOnly.reportOnce(problem) }
         let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
@@ -119,6 +129,12 @@ struct Store: Sendable {
         } catch {
             try? FileManager.default.removeItem(at: tmp)
             throw error
+        }
+        // Check again right before publishing: rename would replace the link
+        // itself, so a symlink that appeared meanwhile must stop the write.
+        if let link = OwnerOnly.symlinkInPath(url.path, dir.path) {
+            try? FileManager.default.removeItem(at: tmp)
+            throw StoreError.symlink(file: link)
         }
         if rename(tmp.path, url.path) != 0 {
             let err = errno
@@ -134,9 +150,12 @@ struct Store: Sendable {
         }
     }
 
-    /// Removes the file; a missing file is not an error.
+    /// Removes the file; a missing file is not an error. A symlink is refused
+    /// so neither the link nor its target is touched.
     func remove(at url: URL) throws {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return }
+        if (info.st_mode & S_IFMT) == S_IFLNK { throw StoreError.symlink(file: url.path) }
         try FileManager.default.removeItem(at: url)
     }
 
@@ -249,6 +268,7 @@ enum StoreError: Error, LocalizedError {
     case corruptConfig(file: String, detail: String)
     case unreadable(file: String, detail: String)
     case notRegularFile(file: String)
+    case symlink(file: String)
 
     var errorDescription: String? {
         switch self {
@@ -264,6 +284,8 @@ enum StoreError: Error, LocalizedError {
             return "\(file) could not be decoded (\(detail))"
         case let .notRegularFile(file):
             return "\(file) is not a regular file; it was not opened"
+        case let .symlink(file):
+            return "\(file) is a symlink; it was neither followed nor replaced"
         }
     }
 }

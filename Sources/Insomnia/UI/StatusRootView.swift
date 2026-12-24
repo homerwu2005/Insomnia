@@ -74,7 +74,7 @@ struct StatusRootView: View {
         .accessibilityLabel("Insomnia")
         .accessibilityAddTraits(.isButton)
         .accessibilityValue(eyeAccessibilityValue)
-        .help("Open Insomnia")
+        .help(L10n.tr("Open Insomnia"))
     }
 
     private var eyeAccessibilityValue: String {
@@ -90,8 +90,8 @@ struct StatusRootView: View {
     /// A stable VoiceOver value: an end time does not tick, and a time left
     /// would go stale without a redraw, so the time left is left to the menu.
     static func eyeAccessibilityValue(running: Bool, style: CountdownStyle, endTime: String) -> String {
-        guard running else { return "Inactive" }
-        if style == .endTime, !endTime.isEmpty { return "Ends at \(endTime)" }
-        return "Keeping awake"
+        guard running else { return L10n.tr("Inactive") }
+        if style == .endTime, !endTime.isEmpty { return L10n.tr("Ends at %@", endTime) }
+        return L10n.tr("Keeping awake")
     }
 }

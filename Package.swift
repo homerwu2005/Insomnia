@@ -1,6 +1,12 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+// Default bundle version for local builds. scripts/build-app.sh writes these
+// into the built Info.plist, overridden by a `v<version>` git tag or the
+// INSOMNIA_VERSION / INSOMNIA_BUILD_NUMBER environment variables.
+let insomniaMarketingVersion = "0.2.0"
+let insomniaBuildNumber = 2
+
 let package = Package(
     name: "Insomnia",
     platforms: [

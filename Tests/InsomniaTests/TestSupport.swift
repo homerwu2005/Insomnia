@@ -133,22 +133,75 @@ func withLanguage<Value>(_ language: Config.Language, _ body: () -> Value) -> Va
     return body()
 }
 
+/// A `UserDefaults` that never touches cfprefsd or `~/Library/Preferences`.
+/// Only `object(forKey:)` and `set(_:forKey:)` are used by StatusItemController,
+/// but the common typed accessors are overridden too so no call can fall
+/// through to the real user's defaults.
+private final class MemoryUserDefaults: UserDefaults {
+    private let lock = NSLock()
+    private var storage: [String: Any] = [:]
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }
+        return storage[defaultName]
+    }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }
+        if let value {
+            storage[defaultName] = value
+        } else {
+            storage.removeValue(forKey: defaultName)
+        }
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        set(nil, forKey: defaultName)
+    }
+
+    override func string(forKey defaultName: String) -> String? {
+        object(forKey: defaultName) as? String
+    }
+
+    override func bool(forKey defaultName: String) -> Bool {
+        (object(forKey: defaultName) as? Bool) ?? false
+    }
+
+    override func integer(forKey defaultName: String) -> Int {
+        (object(forKey: defaultName) as? Int) ?? 0
+    }
+
+    override func double(forKey defaultName: String) -> Double {
+        (object(forKey: defaultName) as? Double) ?? 0
+    }
+
+    override func array(forKey defaultName: String) -> [Any]? {
+        object(forKey: defaultName) as? [Any]
+    }
+
+    override func dictionary(forKey defaultName: String) -> [String: Any]? {
+        object(forKey: defaultName) as? [String: Any]
+    }
+
+    override func data(forKey defaultName: String) -> Data? {
+        object(forKey: defaultName) as? Data
+    }
+
+    override func url(forKey defaultName: String) -> URL? {
+        object(forKey: defaultName) as? URL
+    }
+
+    override func synchronize() -> Bool { true }
+}
+
 /// Keeps UI tests off the user's real menu bar and defaults. The item is
 /// still a real `NSStatusItem`, so its button and window exist for geometry
-/// and popover tests, but it is hidden and has no autosave name.
+/// and popover tests, but it is hidden and has no autosave name. The defaults
+/// are in-memory: a `UserDefaults(suiteName:)` would write a real plist under
+/// `~/Library/Preferences` even when the domain is removed at exit.
 @MainActor
 enum TestStatusItem {
-    private static let suiteName = "insomnia.tests.status-item"
-
-    static let defaults: UserDefaults = {
-        let store = UserDefaults(suiteName: suiteName)!
-        store.removePersistentDomain(forName: suiteName)
-        atexit {
-            UserDefaults(suiteName: "insomnia.tests.status-item")?
-                .removePersistentDomain(forName: "insomnia.tests.status-item")
-        }
-        return store
-    }()
+    static let defaults: UserDefaults = MemoryUserDefaults()
 
     static let make: StatusItemController.StatusItemFactory = {
         NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -178,6 +231,7 @@ enum TestUIPresentation {
 final class TempHome {
     let root: URL
     let paths: Paths
+    private var destroyed = false
 
     init() {
         root = FileManager.default.temporaryDirectory
@@ -187,7 +241,11 @@ final class TempHome {
         paths = Paths.fromEnvironment()
     }
 
+    deinit { destroy() }
+
     func destroy() {
+        guard !destroyed else { return }
+        destroyed = true
         setenv(Paths.environmentKey, ProcessTestHome.root.path, 1)
         try? FileManager.default.removeItem(at: root)
     }
@@ -1300,9 +1358,25 @@ enum TestACL {
     /// Gives `url` one entry letting its owner, the user running the tests,
     /// read it. On a 0200 file that entry is the only way to read it.
     static func grantOwnerRead(_ url: URL) throws {
+        guard let passwd = getpwuid(getuid()), let cName = passwd.pointee.pw_name else {
+            throw POSIXError(.ENOENT)
+        }
+        let username = String(cString: cName)
+        // chmod's ACL parser treats spaces, colons, commas and backslashes as
+        // syntax. Only allow plain short user names and still escape the two
+        // ACL separators, so a hostile directory-service record cannot inject
+        // an extra ACL entry.
+        let safe = username.utf8.allSatisfy { byte in
+            (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+            (byte >= 48 && byte <= 57) || byte == 95 || byte == 45 || byte == 46
+        }
+        guard !username.isEmpty, safe else { throw POSIXError(.EINVAL) }
+        let escaped = username
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: ":", with: "\\:")
         let chmod = Process()
         chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
-        chmod.arguments = ["+a", "user:\(String(cString: getpwuid(getuid()).pointee.pw_name)) allow read", url.path]
+        chmod.arguments = ["+a", "user:\(escaped) allow read", url.path]
         let exit = ProcessExit(chmod)
         try chmod.run()
         exit.wait()

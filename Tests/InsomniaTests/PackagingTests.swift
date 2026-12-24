@@ -505,6 +505,24 @@ final class PackagingTests: XCTestCase {
         XCTAssertNotEqual(edited.status, 0, "an edited backstop.sh breaks the seal: \(edited.output)")
     }
 
+    /// build-app.sh writes the version and build number into the built
+    /// bundle's Info.plist. Environment overrides win over the checked-in
+    /// defaults (0.2.0 / 2), and the bundle's signature covers the result.
+    func testBuildAppWritesVersionAndBuildNumberIntoTheBundle() throws {
+        let (script, _) = try patchedBuildApp(recordingCodesign: false)
+        let out = scratch.appendingPathComponent("out", isDirectory: true)
+        let info = out.appendingPathComponent("Insomnia.app/Contents/Info.plist")
+
+        let r = try run("/bin/bash", [script.path, "--output", out.path],
+                        environment: ["PATH": "/usr/bin:/bin", "HOME": scratch.path,
+                                      "INSOMNIA_VERSION": "1.9.0", "INSOMNIA_BUILD_NUMBER": "99"])
+        XCTAssertEqual(r.status, 0, r.output)
+        let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any])
+        XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.9.0")
+        XCTAssertEqual(plist["CFBundleVersion"] as? String, "99")
+        XCTAssertEqual(try run("/usr/bin/codesign", ["--verify", "--strict", out.appendingPathComponent("Insomnia.app").path]).status, 0)
+    }
+
     func testBuildAppReplacesABundleAlreadyInTheOutputDirectory() throws {
         let (script, _) = try patchedBuildApp(recordingCodesign: false)
         let out = scratch.appendingPathComponent("out", isDirectory: true)

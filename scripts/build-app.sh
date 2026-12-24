@@ -2,9 +2,10 @@
 # Build Insomnia and assemble an ad-hoc signed Insomnia.app. install.sh runs
 # this for a source install.
 #
-# Usage: scripts/build-app.sh --output DIR
+# Usage: scripts/build-app.sh [--force] --output DIR
 #   Writes DIR/Insomnia.app, replacing a bundle already at that path. DIR is
-#   created if needed. Prints the bundle path last.
+#   created if needed. Prints the bundle path last. Refuses to replace a
+#   bundle whose app is running unless --force is passed.
 #
 # The signature is always ad-hoc (`codesign --sign -`): local builds are
 # ad-hoc signed and not notarized. It identifies only this build (its
@@ -26,6 +27,8 @@ DIRNAME=/usr/bin/dirname
 CAT=/bin/cat
 GREP=/usr/bin/grep
 SED=/usr/bin/sed
+PGREP=/usr/bin/pgrep
+GIT=/usr/bin/git
 
 ROOT="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -51,11 +54,13 @@ if [[ ! -f "$active_developer/$MACOS_SWIFTUI_MACROS" ]]; then
   export DEVELOPER_DIR="$XCODE_APP_DEVELOPER"
 fi
 
-usage() { echo "usage: $0 --output DIR" >&2; }
+usage() { echo "usage: $0 [--force] --output DIR" >&2; }
 OUTPUT=""
+FORCE=0
 while (( $# )); do
   case "$1" in
     --output) [[ $# -ge 2 ]] || { usage; exit 2; }; OUTPUT="$2"; shift 2 ;;
+    --force) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -65,8 +70,50 @@ done
 # --output means relative to the caller's directory, not to the checkout.
 "$MKDIR" -p "$OUTPUT"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
+APP="$OUTPUT/Insomnia.app"
 
 step() { printf '\n==> %s\n' "$*"; }
+
+# The version and build number are written into the bundle's Info.plist below.
+# Defaults come from Package.swift (0.2.0 / 2), overridden by a `v<version>`
+# git tag reachable from HEAD and by INSOMNIA_VERSION / INSOMNIA_BUILD_NUMBER.
+manifest_version() {
+  "$GREP" -m 1 '^let insomniaMarketingVersion = "' "$ROOT/Package.swift" 2>/dev/null | "$SED" -n 's/^.*= "\([^"]*\)".*$/\1/p' || true
+}
+manifest_build() {
+  "$GREP" -m 1 '^let insomniaBuildNumber = ' "$ROOT/Package.swift" 2>/dev/null | "$SED" -n 's/^.*= \([0-9][0-9]*\).*$/\1/p' || true
+}
+VERSION="${INSOMNIA_VERSION:-$(manifest_version)}"
+VERSION="${VERSION:-0.2.0}"
+BUILD_NUMBER="${INSOMNIA_BUILD_NUMBER:-$(manifest_build)}"
+BUILD_NUMBER="${BUILD_NUMBER:-2}"
+desc=""
+if desc="$("$GIT" -C "$ROOT" describe --tags --match 'v[0-9]*' --long 2>/dev/null)"; then
+  if [[ -z "${INSOMNIA_VERSION:-}" ]]; then
+    tag="${desc%-*}"; tag="${tag#v}"
+    if [[ "$tag" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then VERSION="$tag"; fi
+  fi
+  if [[ -z "${INSOMNIA_BUILD_NUMBER:-}" && "$desc" =~ -([0-9]+)-g[0-9a-f]+$ ]]; then
+    BUILD_NUMBER="${BASH_REMATCH[1]}"
+  fi
+fi
+if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}([-.][A-Za-z0-9]+)*$ ]]; then
+  echo "invalid version '$VERSION' (set INSOMNIA_VERSION to a version like 0.2.0)" >&2
+  exit 2
+fi
+if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+  echo "invalid build number '$BUILD_NUMBER' (set INSOMNIA_BUILD_NUMBER to a number)" >&2
+  exit 2
+fi
+
+# Never rm -rf a bundle that is currently launched from this output path:
+# replacing the executable under a running app breaks its signature/resume
+# check and can leave the app's backstop pinning a different build.
+if (( ! FORCE )) && [[ -x "$APP/Contents/MacOS/Insomnia" ]] && \
+   "$PGREP" -f "$APP/Contents/MacOS/Insomnia" >/dev/null 2>&1; then
+  echo "Refusing to replace $APP: an Insomnia process is running from this bundle. Quit it first, or pass --force to build-app.sh." >&2
+  exit 1
+fi
 
 # The Swift that wrote a .swiftinterface, from its first header line.
 interface_compiler() {
@@ -140,12 +187,13 @@ BIN="$("$SWIFT" build -c release ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} --show-bi
 [[ -x "$BIN" ]] || { echo "binary not found at $BIN" >&2; exit 1; }
 
 # 2. Bundle ------------------------------------------------------------------
-APP="$OUTPUT/Insomnia.app"
-step "Assembling $APP"
+step "Assembling $APP (version $VERSION, build $BUILD_NUMBER)"
 "$RM" -rf "$APP"
 "$MKDIR" -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 "$CP" "$BIN" "$APP/Contents/MacOS/Insomnia"
 "$CP" "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+"$PLUTIL" -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+"$PLUTIL" -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Contents/Info.plist"
 "$CP" "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # backstop.sh goes into the bundle before it is signed, so the signature's
 # resource seal covers it. The LaunchAgent install.sh writes verifies the

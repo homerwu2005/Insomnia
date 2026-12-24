@@ -549,6 +549,89 @@ final class BrowserThrottleTests: XCTestCase {
             "Chromium quit and was asked to open again, but it was not running after 5 s. Open it yourself."
         )
     }
+
+    /// L20: a transient `ps` failure must not make a running browser
+    /// disappear from the list or lose the status already known about it.
+    @MainActor
+    func testScanKeepsTheLastKnownStatusWhenArgsCannotBeRead() async {
+        let chromePath = chrome
+        let apps = [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42)]
+        let readable = Locked(true)
+        let throttle = BrowserThrottle(
+            argvReader: { [chromePath] _ in
+                guard readable.value else { throw BrowserProcessError(detail: "ps timed out") }
+                return [chromePath, ChromiumFlags.occluded, ChromiumFlags.renderer]
+            },
+            runningApps: { apps }
+        )
+
+        let first = await throttle.scan(config: Config())
+        let expected = BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: true)
+        XCTAssertEqual(first, [expected])
+
+        readable.value = false
+        let second = await throttle.scan(config: Config())
+        XCTAssertEqual(second, [expected])
+        XCTAssertEqual(throttle.statuses, [expected])
+        XCTAssertEqual(throttle.throttledBrowsers, [])
+    }
+
+    /// With no earlier status to carry over, an unreadable browser is kept
+    /// as unknown rather than removed, and is not offered for relaunch.
+    @MainActor
+    func testAScanThatCannotReadArgsKeepsTheBrowserAsUnknown() async {
+        let apps = [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42)]
+        let throttle = BrowserThrottle(
+            argvReader: { _ in throw BrowserProcessError(detail: "ps timed out") },
+            runningApps: { apps }
+        )
+
+        let got = await throttle.scan(config: Config())
+
+        XCTAssertEqual(
+            got,
+            [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false, unknown: true)]
+        )
+        XCTAssertEqual(throttle.throttledBrowsers, [])
+    }
+
+    /// L20: overlapping scans finish in arbitrary order. Only the scan
+    /// started last may publish `statuses`, and a stale scan must not hand
+    /// its old result back to its caller either.
+    @MainActor
+    func testAnOlderScanCannotOverwriteANewerOne() async {
+        let chromePath = chrome
+        let apps = [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42)]
+        let enteredOldScan = expectation(description: "the older scan reached its argv read")
+        let releaseOldScan = Locked<CheckedContinuation<Void, Never>?>(nil)
+        let scanOrder = Locked(0)
+        let throttle = BrowserThrottle(
+            argvReader: { [chromePath] _ in
+                let order = scanOrder.value
+                scanOrder.value += 1
+                if order == 0 {
+                    enteredOldScan.fulfill()
+                    await withCheckedContinuation { releaseOldScan.value = $0 }
+                    return [chromePath]
+                }
+                return [chromePath, ChromiumFlags.occluded, ChromiumFlags.renderer]
+            },
+            runningApps: { apps }
+        )
+
+        let older = Task { await throttle.scan(config: Config()) }
+        await fulfillment(of: [enteredOldScan], timeout: 5)
+        let newer = await throttle.scan(config: Config())
+        XCTAssertEqual(
+            newer,
+            [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: true)]
+        )
+
+        releaseOldScan.value?.resume()
+        let stale = await older.value
+        XCTAssertEqual(stale, newer, "a stale scan returned its old result to its caller")
+        XCTAssertEqual(throttle.statuses, newer, "the older scan overwrote the newer result")
+    }
 }
 
 /// A running list of fake processes; records what the relaunch asked for.

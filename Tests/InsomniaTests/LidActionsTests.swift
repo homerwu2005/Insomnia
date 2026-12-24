@@ -654,6 +654,27 @@ final class LidActionsTests: XCTestCase {
         XCTAssertFalse(log.contains("display restore re-asserted"), log)
     }
 
+    /// A close refused because the recovery lock is held must not cancel
+    /// the re-assert the preceding open scheduled: nothing was darkened, so
+    /// the panel still needs its second write.
+    func testRefusedCloseKeepsThePendingReassert() async throws {
+        let (m, actions) = await make(reassertDelay: .milliseconds(500), lockTimeout: 0.05)
+        await m.start(duration: 3600)
+        await actions.onClose()
+        await actions.onOpen()
+
+        let held = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        defer { held.release() }
+        await actions.onClose()
+
+        for _ in 0..<300 where h.display.sets.count < 3 || h.keyboard.sets.count < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(h.display.sets, [0, 0.7, 0.7])
+        XCTAssertEqual(h.keyboard.sets, [0, 0.5, 0.5])
+        XCTAssertFalse(logText().contains("pending brightness re-assert canceled"), logText())
+    }
+
     /// A restore that failed is not re-asserted: there is nothing known to
     /// have been written, and the entry stays for the next undo.
     func testFailedRestoreIsNotReasserted() async throws {

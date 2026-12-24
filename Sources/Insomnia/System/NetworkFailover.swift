@@ -853,6 +853,15 @@ final class NetworkFailover {
     private let notifier: any Notifying
     private let configProvider: @MainActor () -> Config
     private let clock: @Sendable () -> Date
+    private let listHardwarePorts: @Sendable () async throws -> String
+
+    /// A resolution in flight, shared by callers that need the interface at
+    /// the same time so `networksetup` is not launched twice.
+    private var interfaceResolution: (id: UUID, task: Task<Void, Never>)?
+    /// Outage/path state in which the last lookup was attempted. A failed
+    /// lookup is retried on the next outage or path event, not on every
+    /// backoff tick of the same outage.
+    private var interfaceAttemptKey: String?
 
     private var monitor: NWPathMonitor?
     private(set) var retryTimer: Timer?
@@ -878,6 +887,7 @@ final class NetworkFailover {
         hotspotJoiner: any HotspotJoining = CoreWLANHotspotJoiner(),
         notifier: any Notifying,
         wifiInterface: String? = nil,
+        listHardwarePorts: (@Sendable () async throws -> String)? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
         config: @escaping @MainActor () -> Config
     ) {
@@ -888,6 +898,9 @@ final class NetworkFailover {
         self.hotspotJoiner = hotspotJoiner
         self.notifier = notifier
         self.wifiInterface = wifiInterface
+        self.listHardwarePorts = listHardwarePorts ?? {
+            try await Shell.run(Self.networksetup, ["-listallhardwareports"], timeout: 5).stdout
+        }
         self.clock = clock
         self.configProvider = config
     }
@@ -895,7 +908,7 @@ final class NetworkFailover {
     func start() async {
         guard monitor == nil else { return }
         let epoch = self.epoch
-        await resolveInterface()
+        await resolveInterfaceIfNeeded()
         // stop() may have run while networksetup was being awaited.
         guard !Task.isCancelled, self.epoch == epoch else { return }
         let m = NWPathMonitor(requiredInterfaceType: .wifi)
@@ -917,6 +930,8 @@ final class NetworkFailover {
         monitor?.cancel()
         monitor = nil
         cancelTimer()
+        interfaceResolution?.task.cancel()
+        interfaceResolution = nil
         for task in inflight.values { task.cancel() }
         inflight.removeAll()
         epoch += 1
@@ -940,7 +955,7 @@ final class NetworkFailover {
 
     /// Current SSID via `networksetup -getairportnetwork`; nil when unknown.
     func currentSSID() async -> String? {
-        if wifiInterface == nil { await resolveInterface() }
+        await resolveInterfaceIfNeeded()
         guard let iface = wifiInterface else { return nil }
         do {
             let r = try await Shell.run(Self.networksetup, ["-getairportnetwork", iface], timeout: 5)
@@ -953,19 +968,36 @@ final class NetworkFailover {
 
     // MARK: Private
 
-    private func resolveInterface() async {
+    /// Resolves the Wi-Fi interface on demand. Once resolved it is cached;
+    /// a failed lookup is retried on the next outage or path event rather
+    /// than on every join retry within the same outage.
+    private func resolveInterfaceIfNeeded() async {
         guard wifiInterface == nil else { return }
-        do {
-            let r = try await Shell.run(Self.networksetup, ["-listallhardwareports"], timeout: 5)
-            wifiInterface = HardwarePortsParser.wifiInterface(from: r.stdout)
-            if wifiInterface == nil {
-                Log.error("could not find a Wi-Fi port in networksetup -listallhardwareports")
-            } else {
-                Log.info("wifi interface \(wifiInterface!)")
-            }
-        } catch {
-            Log.error("listallhardwareports failed: \(error.localizedDescription)")
+        if let interfaceResolution {
+            await interfaceResolution.task.value
+            return
         }
+        let key = "\(outage)/\(machine.inOutage)"
+        guard interfaceAttemptKey != key else { return }
+        interfaceAttemptKey = key
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let stdout = try await self.listHardwarePorts()
+                self.wifiInterface = HardwarePortsParser.wifiInterface(from: stdout)
+                if let wifiInterface = self.wifiInterface {
+                    Log.info("wifi interface \(wifiInterface)")
+                } else {
+                    Log.error("could not find a Wi-Fi port in networksetup -listallhardwareports")
+                }
+            } catch {
+                Log.error("listallhardwareports failed: \(error.localizedDescription)")
+            }
+        }
+        interfaceResolution = (id, task)
+        await task.value
+        if interfaceResolution?.id == id { interfaceResolution = nil }
     }
 
     /// What the NWPathMonitor calls. Internal so tests can exercise the
@@ -997,7 +1029,12 @@ final class NetworkFailover {
         let now = clock()
         let outputs = satisfied ? machine.pathSatisfied(at: now) : machine.pathUnsatisfied(at: now)
         if outputs.isEmpty { return }
-        if !satisfied { Log.info("wifi path unsatisfied") }
+        if !satisfied {
+            Log.info("wifi path unsatisfied")
+            // A failed lookup at start (or in a previous outage) gets a
+            // fresh attempt now that an outage has begun.
+            await resolveInterfaceIfNeeded()
+        }
         await apply(outputs)
     }
 
@@ -1069,6 +1106,7 @@ final class NetworkFailover {
             Log.info("hotspot join skipped: no hotspotSSID configured")
             return
         }
+        await resolveInterfaceIfNeeded()
         guard let iface = wifiInterface else {
             Log.error("hotspot join skipped: no Wi-Fi interface")
             return

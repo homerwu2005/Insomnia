@@ -313,7 +313,7 @@ final class SettingsTests: XCTestCase {
             XCTAssertEqual(StatusMenu.endSessionTitle, "结束防休眠")
             XCTAssertEqual(StatusMenu.settingsTitle, "设置…")
             XCTAssertEqual(StatusMenu.quitTitle, "退出 Insomnia")
-            XCTAssertEqual(StatusMenu.remainingLine("2h 14m"), "剩余时间：2h 14m")
+            XCTAssertEqual(StatusMenu.countdownLine("2h 14m"), "倒计时：2h 14m")
             XCTAssertEqual(L10n.tr("Run Mode"), "运行模式")
             XCTAssertEqual(L10n.tr("Time"), "时间")
             XCTAssertEqual("Done".l10n, "完成")
@@ -382,5 +382,81 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(SettingsView.lengthLabel(3600, locale: english), "1 hour")
         XCTAssertEqual(SettingsView.lengthLabel(4 * 3600, locale: english), "4 hours")
         XCTAssertEqual(SettingsView.lengthLabel(3 * 86_400, locale: english), "3 days")
+    }
+
+    /// Placeholders are substituted in one pass over the template: an
+    /// argument containing `%@` or `%d` is never interpreted as a template.
+    func testFormatArgumentsAreNotRescanned() {
+        withLanguage(.chinese) {
+            XCTAssertEqual(L10n.tr("%@ and %@", "%@ injected", "%d"), "%@ injected 和 %d")
+            XCTAssertEqual(L10n.tr("Battery at %d%, below the %d% floor.", 20, 40), "电量 20%，低于 40% 阈值。")
+            XCTAssertEqual(L10n.tr("5 minutes left"), "剩余 5 分钟")
+            XCTAssertEqual(
+                L10n.tr("Sleep is restored at %@. Extend from the menu bar.", "2027-01-15 18:30"),
+                "睡眠将在 2027-01-15 18:30 恢复。可从菜单栏延长。")
+        }
+    }
+
+    /// The eye's tooltip and VoiceOver value follow the UI language.
+    func testStatusRootCopyIsLocalized() {
+        withLanguage(.chinese) {
+            XCTAssertEqual(
+                StatusRootView.eyeAccessibilityValue(running: false, style: .remaining, endTime: ""),
+                "未运行")
+            XCTAssertEqual(
+                StatusRootView.eyeAccessibilityValue(running: true, style: .endTime, endTime: "18:30"),
+                "结束于 18:30")
+            XCTAssertEqual(
+                StatusRootView.eyeAccessibilityValue(running: true, style: .remaining, endTime: ""),
+                "保持唤醒")
+        }
+    }
+
+    /// A visible Settings window refits when a row appears (language,
+    /// Workday picker, notice), instead of keeping the initial height.
+    func testTheVisibleWindowRefitsWhenRowsChange() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        let loginItem = LoginItem(
+            service: FakeLoginItemService(status: .notRegistered), install: "test",
+            activity: NotificationCenter())
+        let window = SettingsWindow {
+            SettingsView(
+                manager: manager, secrets: InMemoryHotspotSecretStore(),
+                locationPermission: LocationPermission(authorizationStatus: .notDetermined),
+                loginItem: loginItem)
+        }.make()
+        window.setContentSize(NSSize(width: 490, height: 200))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(window.isVisible)
+
+        manager.updateConfig {
+            $0.lidCloseDefaultsNotice = LidCloseDefaultsChange(
+                turnedOffFreezeAll: true, turnedOnMute: true)
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, window.contentLayoutRect.height <= 200 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(window.contentLayoutRect.height, 200)
+    }
+
+    /// Hotspot and tmux input follows the same bounds as Config decoding, so
+    /// a value accepted in Settings is never truncated on the next launch.
+    func testHotspotSheetInputsMatchConfigBounds() {
+        let rawSSID = "a\u{1B}[31m\u{202E}\u{200E}" + String(repeating: "x", count: Config.maxTextLength + 10)
+        let ssid = HotspotSheet.boundedSSID(rawSSID)
+        XCTAssertEqual(ssid.unicodeScalars.count, Config.maxTextLength)
+        XCTAssertEqual(ssid.prefix(4), "a[31")
+        XCTAssertFalse(ssid.unicodeScalars.contains { [0x1B, 0x202E, 0x200E].contains($0.value) })
+        XCTAssertEqual(Config.boundedText(ssid, fallback: "", limit: Config.maxTextLength), ssid)
+
+        let rawTarget = " \u{061C}\u{202E}" + String(repeating: "p", count: Config.maxIdentifierLength + 10)
+        let target = HotspotSheet.boundedTmuxTarget(rawTarget)
+        XCTAssertEqual(target.unicodeScalars.count, Config.maxIdentifierLength)
+        XCTAssertFalse(target.unicodeScalars.contains { [0x061C, 0x202E].contains($0.value) })
+        XCTAssertEqual(Config.boundedIdentifiers([target], fallback: []), [target])
     }
 }

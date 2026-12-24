@@ -1364,7 +1364,9 @@ final class RecoveryScriptTests: XCTestCase {
     /// shape Insomnia produces. Anything else under the prefix stays.
     func testUninstallPurgeRemovesOnlyMovedAsideSessionFilesOfInsomniasShape() throws {
         try fx.installMachinery()
-        let ours = ["session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-3"]
+        let ours = ["session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-3",
+                    "session.json.unreadable-20260101T000000Z", "session.json.unreadable-20260101T000000Z-2",
+                    "config.json.unreadable-20260101T000000Z"]
         let notOurs = "session.json.unreadable-notes.txt"
         for name in ours + [notOurs] {
             try "x".write(to: fx.home.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -2180,7 +2182,9 @@ final class RecoveryScriptTests: XCTestCase {
     /// Removing the sudoers rule uses fixed absolute /usr/bin/test and
     /// /bin/rm paths and runs the removal through bounded(). When sudo
     /// ignores SIGTERM, bounded() returns 125 and uninstall stops before
-    /// removing the app bundle.
+    /// purging: the app bundle was already removed under the lock, so an
+    /// interrupted uninstall cannot leave the app behind without its
+    /// recovery agent and sudoers rule.
     func testUninstallStopsWhenBoundedSudoersRemovalTimesOut() throws {
         try fx.installMachinery()
         try fx.writeState(Self.compactCleanJournal)
@@ -2199,7 +2203,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
         XCTAssertTrue(calls.contains("sudo SIGTERM"), "\(calls)")
         XCTAssertFalse(calls.contains("sudo REFUSED"), "fixed absolute paths must work: \(calls)")
-        XCTAssertTrue(fx.exists(fx.app), "the app bundle must survive a sudoers removal timeout")
+        XCTAssertFalse(fx.exists(fx.app), "the app bundle is removed before the sudoers rule")
         XCTAssertTrue(fx.exists(fx.sudoers), "the rule was not removed")
         XCTAssertTrue(fx.hungProcessGone("sudo"), "the hung fake sudo should be released")
     }
@@ -5717,6 +5721,29 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stderr.contains("is writable and rerun"), r.stderr)
     }
 
+    /// A directory at $PLIST must not be treated as a valid publish target:
+    /// `mv -f candidate directory` would succeed by moving the candidate
+    /// inside it and leave the install claiming success with no plist in place.
+    func testInstallRefusesToPublishOverADirectoryAtThePlistPath() throws {
+        try fx.prepareInstall()
+        try fx.writePreviousApp()
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        fx.setMode("launchctl", "loaded")
+        try fx.writeAgentPlist()
+        try FileManager.default.removeItem(at: fx.plist)
+        try FileManager.default.createDirectory(at: fx.plist, withIntermediateDirectories: true)
+        try "keep".write(to: fx.plist.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertTrue(r.stderr.contains("directory or symlink"), r.stderr)
+        XCTAssertTrue(fx.exists(fx.plist.appendingPathComponent("keep.txt")), "the directory and its contents stay untouched")
+        XCTAssertEqual(try fx.contents(of: fx.plist), ["keep.txt"], "the candidate was not moved into the directory")
+        XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous", "the previous bundle was put back")
+        XCTAssertEqual(try fx.contents(of: fx.appsDir), ["Insomnia.app"], "no staged or set-aside bundle is left")
+    }
+
     /// As above, but the new job cannot be unloaded again: launchctl print
     /// still lists it after the bootout. That job pins the new build, so
     /// putting the previous bundle back would leave it refusing every run.
@@ -6647,6 +6674,27 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(r.stderr.contains("still running"), r.stderr)
     }
 
+    /// A `pgrep` that never answers before the lock must not block the install
+    /// forever: bounded() stops it, the run reports the unknown answer and
+    /// leaves the app and LaunchAgent untouched.
+    func testInstallAbortsWhenTheQuitStepPgrepDoesNotAnswer() throws {
+        try fx.prepareInstall()
+        try fx.installMachinery()
+        fx.setMode("pgrep", "hang\n")
+
+        let started = Date()
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+
+        XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
+        XCTAssertTrue(r.stderr.contains("Could not determine whether Insomnia is running"), r.stderr)
+        XCTAssertTrue(fx.hungProcessGone("pgrep", within: 0))
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("osascript") }, "no quit was sent: \(fx.calls())")
+        XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl") }, "\(fx.calls())")
+        XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "plist")
+        XCTAssertTrue(fx.exists(fx.sudoers), "the rule was installed before the quit step")
+    }
+
     // MARK: - Kong's Insomnia API client
 
     /// Kong's Insomnia API client runs an executable named Insomnia too, so
@@ -7176,6 +7224,7 @@ private final class ScriptFixture {
         let uninstallText = try String(contentsOf: src.appendingPathComponent("uninstall.sh"), encoding: .utf8)
         try Self.patch(uninstallText, [
             "PGREP": bin.appendingPathComponent("pgrep").path,
+            "PS": bin.appendingPathComponent("ps").path,
             "OSASCRIPT": bin.appendingPathComponent("osascript").path,
             "LAUNCHCTL": bin.appendingPathComponent("launchctl").path,
             "SUDO": bin.appendingPathComponent("sudo").path,
@@ -7224,6 +7273,7 @@ private final class ScriptFixture {
             "LAUNCH_AGENTS": home.appendingPathComponent("LaunchAgents").path,
             "SUDOERS": sudoers.path,
             "PGREP": bin.appendingPathComponent("pgrep").path,
+            "PS": bin.appendingPathComponent("ps").path,
             "KILL": bin.appendingPathComponent("kill").path,
             "OSASCRIPT": bin.appendingPathComponent("osascript").path,
             "LAUNCHCTL": bin.appendingPathComponent("launchctl").path,
@@ -7576,10 +7626,24 @@ private final class ScriptFixture {
         mode="$(cat "\(r)/ps.mode" 2>/dev/null || echo ok)"
         if [[ "$mode" == fail ]]; then echo "ps: cannot read process table" >&2; exit 2; fi
         if [[ "$mode" == garbage ]]; then echo "not a process line"; exit 0; fi
-        pid=""; for a in "$@"; do pid="$a"; done
+        pid=""; command_requested=0
+        for a in "$@"; do
+          if [[ "$a" == -* ]]; then
+            [[ "$a" == *command=* ]] && command_requested=1
+          else
+            pid="$a"
+          fi
+        done
         [[ -f "\(r)/ps.table" ]] || exit 1
-        while IFS='|' read -r p lstart stat uid; do
-          if [[ "$p" == "$pid" ]]; then printf '%s %s %s\\n' "$lstart" "$stat" "$uid"; exit 0; fi
+        while IFS='|' read -r p lstart stat uid cmd; do
+          if [[ "$p" == "$pid" ]]; then
+            if (( command_requested )); then
+              printf '%s %s\\n' "$lstart" "${cmd:-install.sh}"
+            else
+              printf '%s %s %s\\n' "$lstart" "$stat" "$uid"
+            fi
+            exit 0
+          fi
         done < "\(r)/ps.table"
         exit 1
         """)

@@ -60,6 +60,7 @@ done
 # Fixed tool paths: never taken from PATH or the environment. Tests patch
 # these lines in a private copy of the script.
 PGREP=/usr/bin/pgrep
+PS=/bin/ps
 OSASCRIPT=/usr/bin/osascript
 LAUNCHCTL=/bin/launchctl
 SUDO=/usr/bin/sudo
@@ -806,7 +807,8 @@ MSG
 # Copies of session.json that the app or backstop.sh moved aside, taken
 # straight from the glob into MOVED_ASIDE, so a path holding a newline stays
 # one path. A copy is a regular file whose name has exactly the shape the
-# move writes (prefix, local time stamp, optional -n). Anything else with such a
+# move writes (prefix, local `YYYYMMDD-HHMMSS` or older UTC
+# `YYYYMMDDTHHMMSSZ` time stamp, optional -n). Anything else with such a
 # name (a directory, a FIFO, a symlink) goes to NOT_MOVED_ASIDE and is never
 # removed, even when the app or backstop.sh renamed it there: a file that
 # cannot be read is moved without being opened, whatever it is, and Insomnia
@@ -819,7 +821,7 @@ collect_moved_aside() {
   for prefix in session.json.unreadable config.json.unreadable; do
     for f in "$APP_SUPPORT"/"$prefix"-*; do
       [[ -e "$f" || -L "$f" ]] || continue
-      [[ "${f##*/}" =~ ^${prefix//./\\.}-[0-9]{8}-[0-9]{6}(-[0-9]+)?$ ]] || continue
+      [[ "${f##*/}" =~ ^${prefix//./\\.}-([0-9]{8}-[0-9]{6}|[0-9]{8}T[0-9]{6}Z)(-[0-9]+)?$ ]] || continue
       if [[ -f "$f" && ! -L "$f" ]]; then
         MOVED_ASIDE+=("$f")
       else
@@ -1120,6 +1122,49 @@ if (( print_rc != 113 )); then
   echo "Nothing was removed. Run 'launchctl bootout gui/$UID_NUM/$LABEL' yourself, then rerun." >&2
   exit 1
 fi
+# Remove the app bundle before the recovery agent and sudoers rule. If this
+# run is interrupted or sudoers removal fails, the app cannot be left behind
+# with no agent to undo a session and no rule to let the agent undo it; the
+# sudoers rule (and, until the next step, the plist) is still there instead.
+step "Removing app bundle"
+"$RM" -rf "$APP"
+# install.sh's leftovers beside the bundle, by the exact names it gives them.
+# An upgrade sets the previous bundle aside at .Insomnia.app.previous during
+# its swap and assembles the new one in .Insomnia.app.staging.<pid>.<six
+# letters and digits> (mktemp). The swap runs under the recovery lock, which
+# this script holds, so a set-aside bundle belongs to a run that was stopped.
+# kill -0 only asks whether the pid exists (it sends no signal); a reused pid
+# is corroborated with ps, and a directory whose owner cannot be confirmed is
+# kept rather than deleting a live install's staging area. Symlinks and any
+# other name are left.
+APP_DIR="$("$DIRNAME" "$APP")"
+PREVIOUS_APP="$APP_DIR/.Insomnia.app.previous"
+if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" ]]; then
+  "$RM" -rf "$PREVIOUS_APP"
+  echo "removed $PREVIOUS_APP, the previous bundle an interrupted install set aside"
+fi
+staging_owner_alive() { # pid
+  local info
+  "$KILL" -0 "$1" 2>/dev/null || return 1
+  info="$("$PS" -o lstart=,command= -p "$1" 2>/dev/null)" || return 0
+  [[ -n "$info" ]] || return 0
+  if [[ "$info" == *install.sh* || "$info" == *Insomnia* ]]; then return 0; fi
+  return 1
+}
+staging_re='^\.Insomnia\.app\.staging\.([0-9]+)\.[A-Za-z0-9]{6}$'
+for dir in "$APP_DIR"/.Insomnia.app.staging.*; do
+  [[ -d "$dir" && ! -L "$dir" ]] || continue
+  [[ "${dir##*/}" =~ $staging_re ]] || continue
+  owner="${BASH_REMATCH[1]}"
+  if staging_owner_alive "$owner"; then
+    echo "kept $dir: the install.sh run that made it (pid $owner) is still running or unconfirmed"
+    continue
+  fi
+  "$RM" -rf "$dir"
+  echo "removed $dir, left by an install.sh run that is gone"
+done
+
+step "Removing LaunchAgent plist"
 "$RM" -f "$PLIST"
 # Candidate plists install.sh and the app write before a load and rename
 # into place after it: in the staging directory beside the plist, and in
@@ -1135,8 +1180,8 @@ if [[ -d "$CANDIDATE_DIR" && ! -L "$CANDIDATE_DIR" ]]; then "$RMDIR" "$CANDIDATE
 step "Removing $SUDOERS (requires your password)"
 # -n keeps a missing rule from prompting for a password just to answer no.
 # Fixed absolute paths for both commands: neither may come from PATH. Bound
-# the removal too, so a sudo that hangs cannot let this run go on to remove
-# the app while the rule is still there.
+# the removal too, so a sudo that hangs cannot let this run go on to purge
+# while the rule is still there.
 if [[ -e "$SUDOERS" ]] || bounded "$SUDO" -n /usr/bin/test -e "$SUDOERS"; then
   sudoers_rc=0
   bounded "$SUDO" /bin/rm -f "$SUDOERS" || sudoers_rc=$?
@@ -1149,35 +1194,6 @@ if [[ -e "$SUDOERS" ]] || bounded "$SUDO" -n /usr/bin/test -e "$SUDOERS"; then
     exit 1
   fi
 fi
-
-step "Removing app bundle"
-"$RM" -rf "$APP"
-# install.sh's leftovers beside the bundle, by the exact names it gives them.
-# An upgrade sets the previous bundle aside at .Insomnia.app.previous during
-# its swap and assembles the new one in .Insomnia.app.staging.<pid>.<six
-# letters and digits> (mktemp). The swap runs under the recovery lock, which
-# this script holds, so a set-aside bundle belongs to a run that was stopped.
-# A staging directory whose run is still alive belongs to an install that
-# has not reached the lock yet, and stays. kill -0 only asks whether the
-# process exists; it sends no signal. Symlinks and any other name are left.
-APP_DIR="$("$DIRNAME" "$APP")"
-PREVIOUS_APP="$APP_DIR/.Insomnia.app.previous"
-if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" ]]; then
-  "$RM" -rf "$PREVIOUS_APP"
-  echo "removed $PREVIOUS_APP, the previous bundle an interrupted install set aside"
-fi
-staging_re='^\.Insomnia\.app\.staging\.([0-9]+)\.[A-Za-z0-9]{6}$'
-for dir in "$APP_DIR"/.Insomnia.app.staging.*; do
-  [[ -d "$dir" && ! -L "$dir" ]] || continue
-  [[ "${dir##*/}" =~ $staging_re ]] || continue
-  owner="${BASH_REMATCH[1]}"
-  if "$KILL" -0 "$owner" 2>/dev/null; then
-    echo "kept $dir: the install.sh run that made it (pid $owner) is still running"
-    continue
-  fi
-  "$RM" -rf "$dir"
-  echo "removed $dir, left by an install.sh run that is gone"
-done
 
 # $APP_SUPPORT/backstop.sh below is the writable copy of older installs; the
 # current one went with the bundle.

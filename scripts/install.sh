@@ -30,6 +30,7 @@ QUIT_WAIT_SECONDS=15
 # Fixed tool paths: never taken from PATH. Tests patch these lines in a
 # private copy of the script so no real tool ever runs.
 PGREP=/usr/bin/pgrep
+PS=/bin/ps
 KILL=/bin/kill
 OSASCRIPT=/usr/bin/osascript
 LAUNCHCTL=/bin/launchctl
@@ -330,11 +331,19 @@ API_CLIENT_SEEN=" "
 # 0 when the process with this pid is the API client (said once per pid),
 # 1 when it counts as this app. codesign is called the way pgrep is at that
 # point: through bounded() under the recovery lock ($2 = bounded), directly
-# before it ($2 = direct).
+# before it ($2 = direct). A bounded timeout sets API_CLIENT_TIMEOUT so a
+# caller that needs a definite answer can abort; callers that treat "cannot
+# prove it is the client" as "this app" (the lock check) still see 1.
 api_client() { # pid bounded|direct
   [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  local rc=0
   if [[ "$2" == bounded ]]; then
-    bounded "$CODESIGN" --verify "-R=$API_CLIENT_REQUIREMENT" "$1" || return 1
+    bounded "$CODESIGN" --verify "-R=$API_CLIENT_REQUIREMENT" "$1" || rc=$?
+    if (( rc == 124 )); then
+      API_CLIENT_TIMEOUT=1
+      return 1
+    fi
+    (( rc == 0 )) || return 1
   else
     "$CODESIGN" --verify "-R=$API_CLIENT_REQUIREMENT" "$1" </dev/null >/dev/null 2>&1 || return 1
   fi
@@ -354,13 +363,25 @@ only_api_client() { # pgrep-output bounded|direct
   done <<< "$1"
   (( checked == 1 ))
 }
-# Whether this app is running, as step 3 asks before the lock: pgrep and
-# codesign are direct calls, and a pgrep that fails counts as none, since
-# step 5 asks again under the lock.
-app_running() {
-  local pids
-  pids="$("$PGREP" -x Insomnia 2>/dev/null)" || return 1
-  if only_api_client "$pids" direct; then return 1; fi
+# Whether this app is running, as step 3 asks before the lock. Both pgrep
+# and the codesign check are bounded: 124 means the answer is unknown, and
+# step 3 aborts instead of blocking forever or guessing "not running".
+# A pgrep that fails counts as none, since step 5 asks again under the lock.
+app_running() { # bounded
+  local pids prc=0
+  API_CLIENT_TIMEOUT=0
+  bounded "$PGREP" -x Insomnia || prc=$?
+  if (( prc == 124 )); then
+    echo "'pgrep -x Insomnia' $(call_result "$prc"), so whether Insomnia is running is unknown." >&2
+    return 124
+  fi
+  if (( prc != 0 )); then return 1; fi
+  pids="$BOUNDED_OUTPUT"
+  if only_api_client "$pids" bounded; then return 1; fi
+  if (( API_CLIENT_TIMEOUT == 1 )); then
+    echo "'codesign --verify' for a pid pgrep found $(call_result 124), so whether Insomnia is running is unknown." >&2
+    return 124
+  fi
   return 0
 }
 
@@ -460,14 +481,37 @@ step "Staging Insomnia.app"
 # Ask the app to quit and wait until it has actually exited. It refuses to
 # quit while it has unresolved recovery work; that refusal stands (no pkill),
 # and nothing of the old install is overwritten while it is still running.
-if app_running; then
+running_rc=0
+app_running bounded || running_rc=$?
+if (( running_rc == 124 )); then
+  echo "Could not determine whether Insomnia is running; aborting before touching the app or the LaunchAgent. $SUDOERS is installed; rerun once pgrep and codesign answer." >&2
+  exit 1
+fi
+if (( running_rc == 0 )); then
   echo "Insomnia is running; quitting it first (this ends any session)."
-  "$OSASCRIPT" -e 'tell application id "com.kgarg.insomnia" to quit' >/dev/null 2>&1 || true
+  quit_rc=0
+  bounded "$OSASCRIPT" -e 'tell application id "com.kgarg.insomnia" to quit' || quit_rc=$?
+  if (( quit_rc == 124 )); then
+    echo "'osascript' quit $(call_result "$quit_rc"), so whether Insomnia exited is unknown; aborting before touching the app or the LaunchAgent. $SUDOERS is installed; quit it from its menu and rerun." >&2
+    exit 1
+  fi
   for (( i = 0; i < QUIT_WAIT_SECONDS; i++ )); do
-    app_running || break
+    running_rc=0
+    app_running bounded || running_rc=$?
+    if (( running_rc == 124 )); then
+      echo "Could not determine whether Insomnia exited; aborting before touching the app or the LaunchAgent. $SUDOERS is installed; rerun once pgrep and codesign answer." >&2
+      exit 1
+    fi
+    (( running_rc == 0 )) || break
     "$SLEEP" 1
   done
-  if app_running; then
+  running_rc=0
+  app_running bounded || running_rc=$?
+  if (( running_rc == 124 )); then
+    echo "Could not determine whether Insomnia exited; aborting before touching the app or the LaunchAgent. $SUDOERS is installed; rerun once pgrep and codesign answer." >&2
+    exit 1
+  fi
+  if (( running_rc == 0 )); then
     echo "Insomnia is still running after ${QUIT_WAIT_SECONDS}s (it may be refusing to quit until its own recovery finishes)." >&2
     echo "Let it finish or quit it from its menu, then rerun. $SUDOERS is installed; the app (with backstop.sh) and the LaunchAgent were not touched." >&2
     exit 1
@@ -642,15 +686,23 @@ FAIL
   echo "restored $APP, which an interrupted run had set aside"
 fi
 # Staging directories of runs that are gone, matched by the exact name step 3
-# gives them (mktemp's suffix is six letters and digits). One whose PID is
-# alive belongs to an install that is still assembling its bundle and has
-# not reached this lock yet, so it stays. kill -0 only asks whether the
-# process exists; it sends no signal.
+# gives them (mktemp's suffix is six letters and digits). kill -0 only asks
+# whether the pid exists (it sends no signal), and a reused pid can make a
+# dead run look alive; corroborate with ps for a live pid, and keep the
+# directory when ps cannot confirm which process owns it.
+staging_owner_alive() { # pid
+  local info
+  "$KILL" -0 "$1" 2>/dev/null || return 1
+  info="$("$PS" -o lstart=,command= -p "$1" 2>/dev/null)" || return 0
+  [[ -n "$info" ]] || return 0
+  if [[ "$info" == *install.sh* || "$info" == *Insomnia* ]]; then return 0; fi
+  return 1
+}
 staging_re='^\.Insomnia\.app\.staging\.([0-9]+)\.[A-Za-z0-9]{6}$'
 for dir in "$APP_DIR"/.Insomnia.app.staging.*; do
   [[ -d "$dir" && ! -L "$dir" && "$dir" != "$STAGE" ]] || continue
   [[ "${dir##*/}" =~ $staging_re ]] || continue
-  if "$KILL" -0 "${BASH_REMATCH[1]}" 2>/dev/null; then
+  if staging_owner_alive "${BASH_REMATCH[1]}"; then
     continue
   fi
   "$RM" -rf "$dir"
@@ -1042,7 +1094,18 @@ if (( swapped )); then
   bounded "$LAUNCHCTL" bootstrap "gui/$UID_NUM" "$CANDIDATE" || bootstrap_rc=$?
   if [[ -n "$BOUNDED_OUTPUT" ]]; then printf '%s\n' "$BOUNDED_OUTPUT" >&2; fi
   after="$(loaded_state)"
-  if (( bootstrap_rc == 0 )) && [[ "$after" == yes ]] && "$MV" -f "$CANDIDATE" "$PLIST"; then
+  # Only publish over a missing path or an existing regular file: `mv -f
+  # <file> <directory>` would move the candidate *into* the directory and
+  # return 0, making the install look published while $PLIST stayed wrong.
+  # A symlink at $PLIST is likewise not a plist we own, so refuse it too.
+  plist_ok=0
+  if [[ ( ! -e "$PLIST" && ! -L "$PLIST" ) || ( -f "$PLIST" && ! -L "$PLIST" ) ]]; then
+    plist_ok=1
+  else
+    echo "Not publishing $PLIST: it is a directory or symlink, not a regular file (or a missing path). Fix it and rerun." >&2
+  fi
+  if (( bootstrap_rc == 0 )) && [[ "$after" == yes ]] && (( plist_ok )) && \
+     [[ -f "$CANDIDATE" && ! -L "$CANDIDATE" ]] && "$MV" -f "$CANDIDATE" "$PLIST"; then
     published=1
   fi
 fi

@@ -692,4 +692,122 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: first), bytes, "the first original was not overwritten")
         XCTAssertEqual(try Data(contentsOf: second), bytes)
     }
+
+    // MARK: Symlinks are never followed or replaced
+
+    private func fileType(_ url: URL) -> mode_t {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? info.st_mode & S_IFMT : 0
+    }
+
+    private func posixMode(_ url: URL) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
+    }
+
+    /// A symlink at any of the three files is refused before anything is
+    /// opened, so its target is neither read nor tightened. Even a dangling
+    /// symlink is refused, not treated as a missing file.
+    func testSymlinkedStoreFilesAreNotReadOrTightened() throws {
+        try FileManager.default.createDirectory(at: home.paths.appSupport, withIntermediateDirectories: true)
+        let cases: [(URL, String)] = [
+            (home.paths.configFile, #"{"lowPowerFloor": 25}"#),
+            (home.paths.sessionFile, #"{"startedAt":"2027-01-15T08:00:00Z","endsAt":"2027-01-15T09:00:00Z","extensions":[]}"#),
+            (home.paths.stateFile, #"{"sleepDisabledByUs": true}"#),
+        ]
+        for (file, json) in cases {
+            let target = home.root.appendingPathComponent("target-\(file.lastPathComponent)")
+            let bytes = Data(json.utf8)
+            try bytes.write(to: target)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+            try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+
+            func expectRefusal(_ body: () throws -> Void) {
+                XCTAssertThrowsError(try body()) { error in
+                    guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+                    XCTAssertEqual(path, file.path)
+                    XCTAssertTrue(error.localizedDescription.contains("symlink"), error.localizedDescription)
+                }
+            }
+            switch file {
+            case home.paths.configFile: try expectRefusal { _ = try store.loadConfig() }
+            case home.paths.sessionFile: try expectRefusal { _ = try store.loadSession() }
+            default: try expectRefusal { _ = try store.loadState() }
+            }
+
+            XCTAssertEqual(fileType(file), S_IFLNK, "the link was replaced")
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), target.path)
+            XCTAssertEqual(try Data(contentsOf: target), bytes, "the target was rewritten")
+            XCTAssertEqual(try posixMode(target), 0o644, "the target's mode was tightened")
+            try FileManager.default.removeItem(at: file)
+        }
+
+        let missing = home.root.appendingPathComponent("missing.json")
+        try FileManager.default.createSymbolicLink(atPath: home.paths.configFile.path, withDestinationPath: missing.path)
+        XCTAssertThrowsError(try store.loadConfig()) { error in
+            guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, home.paths.configFile.path)
+        }
+        XCTAssertEqual(fileType(home.paths.configFile), S_IFLNK)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path), "the dangling target was created")
+    }
+
+    /// Publishing must not rename over a symlink: that would replace the link
+    /// itself. The link and its target stay unchanged, and no temp file is
+    /// left behind.
+    func testSymlinkedStoreFilesAreNotWrittenOrReplaced() throws {
+        try FileManager.default.createDirectory(at: home.paths.appSupport, withIntermediateDirectories: true)
+        let cases: [(URL, String, () throws -> Void)] = [
+            (home.paths.configFile, "shared config", { try self.store.saveConfig(Config()) }),
+            (home.paths.sessionFile, "shared session", {
+                let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+                try self.store.saveSession(Session(startedAt: t0, endsAt: t0))
+            }),
+            (home.paths.stateFile, "shared state", { try self.store.saveState(RuntimeState()) }),
+        ]
+        for (file, text, save) in cases {
+            let target = home.root.appendingPathComponent("target-\(file.lastPathComponent)")
+            let bytes = Data(text.utf8)
+            try bytes.write(to: target)
+            try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+
+            XCTAssertThrowsError(try save()) { error in
+                guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(path, file.path)
+            }
+            XCTAssertEqual(fileType(file), S_IFLNK, "the link was replaced")
+            XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), target.path)
+            XCTAssertEqual(try Data(contentsOf: target), bytes)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.paths.appSupport.path).filter { $0.contains(".tmp-") }, [])
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.removeItem(at: target)
+        }
+    }
+
+    /// A symlinked appSupport directory is likewise not written through, and
+    /// a symlink is never removed by `remove`.
+    func testSymlinkedDirectoryAndRemoveRefuseSymlinks() throws {
+        let elsewhere = home.root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let linkedSupport = home.root.appendingPathComponent("linked-support", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkedSupport, withDestinationURL: elsewhere)
+        let linkedStore = Store(paths: Paths(root: linkedSupport))
+
+        XCTAssertThrowsError(try linkedStore.saveConfig(Config())) { error in
+            guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, linkedSupport.path)
+        }
+        XCTAssertEqual(fileType(linkedSupport), S_IFLNK)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), [])
+
+        let target = home.root.appendingPathComponent("shared-session.json")
+        try Data("keep".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: home.paths.sessionFile, withDestinationURL: target)
+
+        XCTAssertThrowsError(try store.deleteSession()) { error in
+            guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, home.paths.sessionFile.path)
+        }
+        XCTAssertEqual(fileType(home.paths.sessionFile), S_IFLNK)
+        XCTAssertEqual(try Data(contentsOf: target), Data("keep".utf8))
+    }
 }

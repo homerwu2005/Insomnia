@@ -247,9 +247,9 @@ final class OwnerOnlyTests: XCTestCase {
         XCTAssertEqual(try mode(home.paths.logs), 0o755)
     }
 
-    /// A symlinked config.json is read, but the target's mode is not
-    /// touched: it may be shared with other users or programs. Same for a
-    /// Logs directory that is a symlink elsewhere.
+    /// A symlinked config.json, Logs directory or log file is never followed
+    /// or replaced: the link and its target stay untouched. The log reports
+    /// `.symlinkNotRotated` once per symlink path and writes nothing.
     func testSymlinkedFileAndDirectoryAreLeftAlone() throws {
         let shared = home.root.appendingPathComponent("shared-config.json")
         try writeLoose(#"{"lowPowerFloor": 25}"#, to: shared)
@@ -257,40 +257,75 @@ final class OwnerOnlyTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: home.paths.configFile, withDestinationURL: shared)
         let store = Store(paths: home.paths)
 
-        XCTAssertEqual(try store.loadConfig()?.lowPowerFloor, 25)
-
+        XCTAssertThrowsError(try store.loadConfig()) { error in
+            guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, home.paths.configFile.path)
+        }
+        XCTAssertThrowsError(try store.saveConfig(Config())) { error in
+            guard case StoreError.symlink(let path) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, home.paths.configFile.path)
+        }
         XCTAssertEqual(try mode(shared), 0o644)
+        XCTAssertEqual(try String(contentsOf: shared, encoding: .utf8), #"{"lowPowerFloor": 25}"#)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: home.paths.configFile.path), shared.path)
+
         let elsewhere = home.root.appendingPathComponent("elsewhere")
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
         try? FileManager.default.removeItem(at: home.paths.logs)
         try FileManager.default.createSymbolicLink(at: home.paths.logs, withDestinationURL: elsewhere)
 
+        XCTAssertThrowsError(try OwnerOnly.appendToLog("via symlink\n", at: home.paths.logFile)) { error in
+            guard case .symlinkNotRotated(let path) = error as? OwnerOnlyError else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, home.paths.logs.path)
+        }
+        XCTAssertNoThrow(try OwnerOnly.appendToLog("again\n", at: home.paths.logFile), "reported once per path")
         Log.append(level: "info", "via symlink", paths: home.paths)
 
         XCTAssertEqual(try mode(elsewhere), 0o755)
-        XCTAssertTrue(try String(contentsOf: home.paths.logFile, encoding: .utf8).hasSuffix("insomnia: via symlink\n"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("insomnia.log").path))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: home.paths.logs.path), elsewhere.path)
 
         let sharedLog = home.root.appendingPathComponent("shared.log")
         try writeLoose("", to: sharedLog)
-        try FileManager.default.removeItem(at: home.paths.logFile)
+        try? FileManager.default.removeItem(at: home.paths.logFile)
         try FileManager.default.createSymbolicLink(at: home.paths.logFile, withDestinationURL: sharedLog)
 
-        Log.append(level: "info", "via symlinked file", paths: home.paths)
-
-        XCTAssertEqual(try mode(sharedLog), 0o644)
-        XCTAssertTrue(try String(contentsOf: sharedLog, encoding: .utf8).hasSuffix("insomnia: via symlinked file\n"))
-
-        // Past the cap, the symlinked log is not rotated: a rename would move
-        // the link to `.1` and the next line would start a plain file.
         XCTAssertThrowsError(try OwnerOnly.appendToLog("past the cap\n", at: home.paths.logFile, maxBytes: 10)) { error in
-            guard case .symlinkNotRotated = error as? OwnerOnlyError else { return XCTFail("\(error)") }
+            guard case .symlinkNotRotated(let path) = error as? OwnerOnlyError else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, home.paths.logFile.path)
         }
         XCTAssertNoThrow(try OwnerOnly.appendToLog("again\n", at: home.paths.logFile, maxBytes: 10), "reported once per path")
+        Log.append(level: "info", "via symlinked file", paths: home.paths)
 
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: home.paths.logFile.path), sharedLog.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: OwnerOnly.rotated(home.paths.logFile).path))
-        XCTAssertTrue(try String(contentsOf: sharedLog, encoding: .utf8).hasSuffix("past the cap\nagain\n"))
+        XCTAssertEqual(try String(contentsOf: sharedLog, encoding: .utf8), "")
         XCTAssertEqual(try mode(sharedLog), 0o644)
+    }
+
+    /// A symlink at `<name>.1` is not replaced by rotation, and its target
+    /// stays as it was. The line still reaches the log; the one-time error is
+    /// thrown after the line is written, like other rotation failures.
+    func testSymlinkedRotatedLogIsNotReplaced() throws {
+        let log = home.paths.logs.appendingPathComponent("held.log")
+        let copy = OwnerOnly.rotated(log)
+        let retainedTarget = home.root.appendingPathComponent("retained.log")
+        try writeLoose("retained\n", to: retainedTarget)
+        try FileManager.default.createDirectory(at: home.paths.logs, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: copy, withDestinationURL: retainedTarget)
+
+        try OwnerOnly.appendToLog("0123456789A", at: log, maxBytes: 10)
+
+        XCTAssertThrowsError(try OwnerOnly.appendToLog("B", at: log, maxBytes: 10)) { error in
+            guard case .symlinkNotRotated(let path) = error as? OwnerOnlyError else { return XCTFail("\(error)") }
+            XCTAssertEqual(path, copy.path)
+        }
+        XCTAssertNoThrow(try OwnerOnly.appendToLog("C", at: log, maxBytes: 10), "reported once per path")
+
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: copy.path), retainedTarget.path)
+        XCTAssertEqual(try String(contentsOf: retainedTarget, encoding: .utf8), "retained\n")
+        XCTAssertEqual(try mode(retainedTarget), 0o644)
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).hasSuffix("BC"))
     }
 
     // MARK: Journal, session, config

@@ -18,6 +18,9 @@
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- Defaults; scripts/build-app.sh replaces these in the built bundle from
+	     Package.swift, a `v<version>` git tag, or INSOMNIA_VERSION /
+	     INSOMNIA_BUILD_NUMBER. -->
 	<key>CFBundleShortVersionString</key>
 	<string>0.2.0</string>
 	<key>CFBundleVersion</key>

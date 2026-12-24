@@ -50,6 +50,13 @@ struct SettingsView: View {
     /// from a network answer: the app makes no requests of its own.
     static let gitHubPage = URL(string: "https://github.com/homerwu2005/Insomnia")!
 
+    /// A signature of everything that can add or remove a row in the form.
+    private var contentSignature: String {
+        "\(manager.config)|\(manager.darkenRefusals)|"
+            + "\(String(describing: manager.services?.status.hotspotPasswordReport))|"
+            + "\(loginItem.error ?? "")|\(loginItem.needsApproval)|\(loginItem.isRegistered)"
+    }
+
     @State private var editingApps = false
     @State private var editingHotspot = false
 
@@ -70,6 +77,9 @@ struct SettingsView: View {
         // No height: on a screen shorter than the form, SettingsWindow's
         // window fits the screen and the form scrolls.
         .frame(width: 490)
+        // Lets SettingsWindow refit a visible window when a row appears or
+        // disappears (language, Workday time picker, notices).
+        .preference(key: SettingsContentSignatureKey.self, value: contentSignature)
         // The user may have approved or removed the login item in System
         // Settings since launch (LoginItem also re-reads whenever the app
         // becomes active, for a window left open).

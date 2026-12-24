@@ -9,13 +9,15 @@ import Foundation
 /// copied tree, a wide umask) is tightened when it is next opened.
 /// Tightening only clears bits: it never adds one, so a file its owner made
 /// unreadable stays that way. A symlink is left alone, together with
-/// whatever it points at. So is an access control list: removing entries
-/// changes what recovery can read. An allow entry can be what lets the
-/// owner read a 0200 journal, and a journal recovery cannot read leaves
-/// sleep disabled; a deny entry can be what keeps a session unreadable,
-/// which recovery treats as ended. A chmod that fails is reported, not
-/// dropped: once per path through `reportOnce` for the journal, config and
-/// lock, and as an error thrown after the line is written for the two logs.
+/// whatever it points at: nothing is written through it or replaced by a
+/// rename, and its directory is not created through either. So is an access
+/// control list: removing entries changes what recovery can read. An allow
+/// entry can be what lets the owner read a 0200 journal, and a journal
+/// recovery cannot read leaves sleep disabled; a deny entry can be what
+/// keeps a session unreadable, which recovery treats as ended. A chmod that
+/// fails is reported, not dropped: once per path through `reportOnce` for
+/// the journal, config and lock, and as an error thrown after the line is
+/// written for the two logs.
 /// Files are flushed with fsync(2) before a caller can publish them by
 /// rename(2), so a power loss cannot leave a truncated or empty file.
 /// backstop.sh does the same for what it creates with `umask 077`, and
@@ -27,10 +29,11 @@ import Foundation
 /// under flock(2) on the file, with a check that the file held is still the
 /// one at the path, so two processes that both find
 /// the log oversized cannot rotate it twice and rename the fresh log over
-/// the retained copy. A log that is a symlink is never rotated, since the
-/// rename would move the link itself; that is reported once, and the cap
-/// does not hold for it. The user set up the link, so the file it points to
-/// is theirs to trim. The backstop appends with `>>` and never rotates, so
+/// the retained copy. A log whose path or directory is a symlink is never
+/// opened or rotated, since that would write through or move the link;
+/// `.symlinkNotRotated` is thrown once per symlink path, and the cap does
+/// not hold for it. The user set up the link, so the file it points to is
+/// theirs to trim. The backstop appends with `>>` and never rotates, so
 /// it simply creates the fresh file.
 enum OwnerOnly {
     static let fileMode: mode_t = 0o600
@@ -40,12 +43,27 @@ enum OwnerOnly {
     /// see above.
     static let maxLogBytes: UInt64 = 1 << 20
 
+    /// True when `path` itself is a symlink. Uses lstat(2), so neither the
+    /// link nor its target is opened.
+    static func isSymlink(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    /// The first symlink among `paths`, or nil when none is one. lstat(2)
+    /// only: callers use this to refuse before reading, writing or renaming.
+    static func symlinkInPath(_ paths: String...) -> String? {
+        paths.first { isSymlink($0) }
+    }
+
     /// Creates `dir` and any missing parents, then makes `dir` itself 0700.
     /// Parents are left alone: only Insomnia's own directory is tightened.
-    /// Throws when the directory cannot be created; returns the chmod
-    /// failure, if any, for the caller to report.
+    /// A symlink at `dir` is skipped: creating through it would write into
+    /// its target. Throws when the directory cannot be created; returns the
+    /// chmod failure, if any, for the caller to report.
     @discardableResult
     static func createDirectory(_ dir: URL) throws -> OwnerOnlyError? {
+        guard !isSymlink(dir.path) else { return nil }
         try FileManager.default.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
@@ -69,10 +87,10 @@ enum OwnerOnly {
 
     /// Same, on an open descriptor, so the file checked is the file held.
     /// `path` names it in the error, and a `path` that is a symlink is
-    /// skipped as above, since open(2) followed it to the file held.
+    /// skipped as above, since the link may have replaced the file held.
     static func tighten(fd: Int32, path: String, to mode: mode_t = fileMode) -> OwnerOnlyError? {
         var st = stat()
-        guard lstat(path, &st) != 0 || (st.st_mode & S_IFMT) != S_IFLNK else { return nil }
+        guard !isSymlink(path) else { return nil }
         guard fstat(fd, &st) == 0 else { return nil }
         guard (st.st_mode & 0o777) & ~mode != 0 else { return nil }
         return fchmod(fd, st.st_mode & 0o777 & mode) == 0 ? nil : .chmod(path: path, errno: errno)
@@ -88,6 +106,7 @@ enum OwnerOnly {
     }
 
     private static let reported = PathSet()
+    /// Symlink paths reported once per process by `appendToLog`.
     private static let symlinkedLogs = PathSet()
 
     private final class PathSet: @unchecked Sendable {
@@ -102,10 +121,26 @@ enum OwnerOnly {
         }
     }
 
+    /// The symlink entry that blocks appending to `url`, if any: the log
+    /// itself or its directory. lstat(2) only, never following the link.
+    private static func symlinkBlockingAppend(at url: URL) -> String? {
+        symlinkInPath(url.path, url.deletingLastPathComponent().path)
+    }
+
+    /// Reports a symlink once per path and refuses the append without
+    /// opening, writing through or replacing the link.
+    private static func refuseSymlink(_ path: String) throws {
+        guard symlinkedLogs.insert(path) else { return }
+        throw OwnerOnlyError.symlinkNotRotated(path: path)
+    }
+
     /// Appends `text` to the log at `url`: the directory is created 0700,
     /// the file 0600 (an existing file is tightened), and so is `<name>.1`
     /// even when no rotation happens. A file already past `maxBytes` is
     /// rotated first so the line lands in a new file.
+    /// A symlink at the log or its directory is never followed or replaced:
+    /// the first append throws `.symlinkNotRotated`, later ones do nothing,
+    /// and the link and its target stay untouched.
     /// The line is written even when a chmod, the rotation or the flush
     /// fails; the first such failure is then thrown so the caller can
     /// report it.
@@ -118,9 +153,17 @@ enum OwnerOnly {
         maxBytes: UInt64 = maxLogBytes,
         beforeRotating: () throws -> Void = {}
     ) throws {
+        if let link = symlinkBlockingAppend(at: url) { try refuseSymlink(link); return }
         var problems: [OwnerOnlyError] = []
         if let problem = try createDirectory(url.deletingLastPathComponent()) { problems.append(problem) }
-        var fd = try openForAppend(url)
+        var fd: Int32
+        do {
+            fd = try openForAppend(url)
+        } catch OwnerOnlyError.open(let path, let code) where code == ELOOP {
+            // A symlink appeared between the lstat above and open(2).
+            try refuseSymlink(path)
+            return
+        }
         defer { if fd >= 0 { close(fd) } }
         // Before any rotation, so a legacy 0644 log is 0600 by the time it
         // becomes `.1`. A preexisting `.1` left loose by an older build is
@@ -137,8 +180,17 @@ enum OwnerOnly {
                 // Rotated, by this process or another: the path is a fresh file.
                 close(fd)
                 fd = -1
-                fd = try openForAppend(url)
+                do {
+                    fd = try openForAppend(url)
+                } catch OwnerOnlyError.open(let path, let code) where code == ELOOP {
+                    try refuseSymlink(path)
+                    return
+                }
                 if let problem = tighten(fd: fd, path: url.path) { problems.append(problem) }
+            case let .symlink(problem):
+                // The path became a symlink while the old file was held.
+                if let problem { throw problem }
+                return
             }
         }
         try writeAll(Data(text.utf8), to: fd, path: url.path)
@@ -147,7 +199,10 @@ enum OwnerOnly {
     }
 
     private static func openForAppend(_ url: URL) throws -> Int32 {
-        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, fileMode)
+        // O_NOFOLLOW closes the gap between the lstat in appendToLog and
+        // open(2): on a symlink, open fails with ELOOP without touching the
+        // target.
+        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, fileMode)
         guard fd >= 0 else { throw OwnerOnlyError.open(path: url.path, errno: errno) }
         return fd
     }
@@ -168,16 +223,19 @@ enum OwnerOnly {
         /// The held file is still the log: write to it, and report the
         /// problem, if any.
         case keep(OwnerOnlyError?)
+        /// The path itself became a symlink while the old file was held:
+        /// do not write at all. The error is thrown once per path.
+        case symlink(OwnerOnlyError?)
     }
 
     /// rename(2) the held file over the previous `.1`, under flock(2) on it.
     /// Two processes can both find the log oversized; the one that locks
     /// first renames, and the other then sees that the path no longer names
-    /// the file it holds and leaves the fresh log alone. The path is read
-    /// with lstat(2): a symlinked log is not renamed, because rename moves
-    /// the link, not its target, and the next open would start a plain file
-    /// in its place. A rename keeps the inode and its mode; the backstop may
-    /// still have a line in flight to it, which then lands in `.1`.
+    /// the file it holds and leaves the fresh log alone. Both the log and
+    /// `.1` are read with lstat(2): a symlink at either is left alone, since
+    /// rename would move the link rather than write its target. A rename
+    /// keeps the inode and its mode; the backstop may still have a line in
+    /// flight to it, which then lands in `.1`.
     private static func rotateHeld(_ fd: Int32, at url: URL, maxBytes: UInt64) -> Rotation {
         guard flock(fd, LOCK_EX) == 0 else { return .keep(.rotate(path: url.path, errno: errno)) }
         defer { flock(fd, LOCK_UN) }
@@ -190,11 +248,15 @@ enum OwnerOnly {
             return errno == ENOENT ? .reopen : .keep(.rotate(path: url.path, errno: errno))
         }
         if (named.st_mode & S_IFMT) == S_IFLNK {
-            return .keep(symlinkedLogs.insert(url.path) ? .symlinkNotRotated(path: url.path) : nil)
+            return .symlink(symlinkedLogs.insert(url.path) ? .symlinkNotRotated(path: url.path) : nil)
+        }
+        let copy = rotated(url)
+        if isSymlink(copy.path) {
+            return .keep(symlinkedLogs.insert(copy.path) ? .symlinkNotRotated(path: copy.path) : nil)
         }
         guard held.st_ino == named.st_ino, held.st_dev == named.st_dev else { return .reopen }
         guard UInt64(max(0, held.st_size)) > maxBytes else { return .keep(nil) }
-        guard rename(url.path, rotated(url).path) == 0 else { return .keep(.rotate(path: url.path, errno: errno)) }
+        guard rename(url.path, copy.path) == 0 else { return .keep(.rotate(path: url.path, errno: errno)) }
         return .reopen
     }
 
@@ -259,7 +321,7 @@ enum OwnerOnlyError: Error, LocalizedError {
         case let .sync(path, errno): return "could not flush \(path) to disk: \(String(cString: strerror(errno)))"
         case let .chmod(path, errno): return "could not make \(path) owner-only: \(String(cString: strerror(errno)))"
         case let .rotate(path, errno): return "could not rotate \(path) to \(path).1: \(String(cString: strerror(errno)))"
-        case let .symlinkNotRotated(path): return "not rotating \(path): it is a symlink, so its target can grow past the cap"
+        case let .symlinkNotRotated(path): return "not writing through or replacing \(path): it is a symlink, so its target is left untouched"
         }
     }
 }

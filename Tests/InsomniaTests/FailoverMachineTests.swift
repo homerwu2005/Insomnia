@@ -141,6 +141,104 @@ final class FailoverMachineTests: XCTestCase {
         XCTAssertEqual(FailoverMachine.humanGap(120), "2m")
         XCTAssertEqual(FailoverMachine.humanGap(0), "0s")
     }
+
+    /// M4: a failed `networksetup -listallhardwareports` at start used to
+    /// leave `wifiInterface` nil forever, so no join ever used the interface.
+    /// The next outage/path event retries, and the resolved interface is
+    /// cached for the retry ticks of that outage.
+    @MainActor
+    func testJoinResolvesTheInterfaceAfterAFailedLookup() async throws {
+        let home = TempHome()
+        defer { home.destroy() }
+        let keychain = FakeKeychainStore()
+        try keychain.set(service: KeychainStore.service, account: "Phone", value: "top secret")
+        let joiner = RecordingHotspotJoiner()
+        let reads = Locked(0)
+        let fail = Locked(true)
+        let clock = FakeClock(Date(timeIntervalSince1970: 1_800_000_000))
+        var config = Config()
+        config.hotspotSSID = "Phone"
+        let n = NetworkFailover(
+            paths: home.paths,
+            keychain: keychain,
+            hotspotJoiner: joiner,
+            notifier: RecordingNotifier(),
+            listHardwarePorts: {
+                reads.value += 1
+                if fail.value {
+                    fail.value = false
+                    throw ShellError.launchFailed(exe: "networksetup", underlying: "busy")
+                }
+                return "Hardware Port: Wi-Fi\nDevice: en0\n"
+            },
+            clock: { clock.now }
+        ) { config }
+
+        // The first lookup fails, as if start() ran while networksetup failed.
+        await n.joinHotspot()
+        XCTAssertNil(n.wifiInterface)
+        XCTAssertEqual(joiner.calls, [])
+        XCTAssertEqual(reads.value, 1)
+
+        // An outage/path event gets a fresh attempt and resolves en0.
+        await n.simulate(satisfied: false)
+        XCTAssertEqual(n.wifiInterface, "en0")
+        clock.advance(5)
+        await n.fireTimer().value
+        XCTAssertEqual(
+            joiner.calls,
+            [.init(ssid: "Phone", password: "top secret", interfaceName: "en0")]
+        )
+        XCTAssertEqual(reads.value, 2)
+
+        // Backoff retries in the same outage reuse the cached interface.
+        clock.advance(5)
+        await n.fireTimer().value
+        XCTAssertEqual(reads.value, 2)
+        XCTAssertEqual(joiner.calls.count, 2)
+    }
+
+    /// Concurrent callers share one in-flight lookup instead of each
+    /// launching `networksetup`.
+    @MainActor
+    func testConcurrentInterfaceLookupsShareOneCall() async throws {
+        let home = TempHome()
+        defer { home.destroy() }
+        let keychain = FakeKeychainStore()
+        try keychain.set(service: KeychainStore.service, account: "Phone", value: "top secret")
+        let joiner = RecordingHotspotJoiner()
+        let reads = Locked(0)
+        let entered = expectation(description: "the hardware ports lookup started")
+        let release = Locked<CheckedContinuation<Void, Never>?>(nil)
+        var config = Config()
+        config.hotspotSSID = "Phone"
+        let n = NetworkFailover(
+            paths: home.paths,
+            keychain: keychain,
+            hotspotJoiner: joiner,
+            notifier: RecordingNotifier(),
+            listHardwarePorts: {
+                reads.value += 1
+                entered.fulfill()
+                await withCheckedContinuation { release.value = $0 }
+                return "Hardware Port: Wi-Fi\nDevice: en0\n"
+            }
+        ) { config }
+
+        async let path = n.simulate(satisfied: false)
+        await fulfillment(of: [entered], timeout: 5)
+        async let join = n.joinHotspot()
+        release.value?.resume()
+        await path
+        await join
+
+        XCTAssertEqual(reads.value, 1)
+        XCTAssertEqual(n.wifiInterface, "en0")
+        XCTAssertEqual(
+            joiner.calls,
+            [.init(ssid: "Phone", password: "top secret", interfaceName: "en0")]
+        )
+    }
 }
 
 @MainActor

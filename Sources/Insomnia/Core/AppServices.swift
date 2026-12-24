@@ -82,9 +82,17 @@ final class AppServices {
     private var floors: FloorRuleDriver?
     private var network: NetworkFailover?
     private var networkTask: Task<Void, Never>?
-    private var lidTasks: [Task<Void, Never>] = []
-    private var floorTasks: [Task<Void, Never>] = []
-    private var browserTasks: [Task<Void, Never>] = []
+    /// Queues of in-flight tasks only. Each task removes itself when it
+    /// finishes, so a long session does not accumulate completed tasks;
+    /// `stop()` can still cancel every task running or waiting its turn.
+    private struct TrackedTask {
+        let id: UInt64
+        let task: Task<Void, Never>
+    }
+    private var nextTaskID: UInt64 = 0
+    private var lidTasks: [TrackedTask] = []
+    private var floorTasks: [TrackedTask] = []
+    private var browserTasks: [TrackedTask] = []
     /// Relaunches started so far, and the newest one of each browser, by
     /// bundle id. Only the newest relaunch of a browser reports its outcome.
     private var relaunchCount = 0
@@ -198,7 +206,9 @@ final class AppServices {
             }
         }
 
-        browserTasks.append(Task { await self.refreshBrowsers() })
+        enqueueTask(in: \.browserTasks, waitForPrevious: false, requiresRunning: false) {
+            await self.refreshBrowsers()
+        }
         syncState()
     }
 
@@ -217,10 +227,8 @@ final class AppServices {
         postOpenSampleTask = nil
         networkTask?.cancel()
         networkTask = nil
-        for task in lidTasks { task.cancel() }
-        lidTasks.removeAll()
-        for task in floorTasks { task.cancel() }
-        floorTasks.removeAll()
+        cancelTrackedTasks(in: \.lidTasks)
+        cancelTrackedTasks(in: \.floorTasks)
         cancelBrowserTasks()
         network?.stop()
         network = nil
@@ -302,8 +310,7 @@ final class AppServices {
     /// when the session ends; a relaunch waiting for the browser to start
     /// then returns at once and posts nothing.
     func cancelBrowserTasks() {
-        for task in browserTasks { task.cancel() }
-        browserTasks.removeAll()
+        cancelTrackedTasks(in: \.browserTasks)
     }
 
     /// Quit and relaunch a Chromium browser with both anti-throttle flags.
@@ -322,7 +329,7 @@ final class AppServices {
     /// started; otherwise it is dropped, with no line and no notification,
     /// so an old outcome never stands in for a newer one.
     func relaunchUnthrottled(_ target: ThrottledBrowser) async {
-        let task = Task { @MainActor [weak self] in
+        let task = enqueueTask(in: \.browserTasks, waitForPrevious: false, requiresRunning: false) { [weak self] in
             guard let self else { return }
             self.relaunchCount += 1
             let relaunch = self.relaunchCount
@@ -342,7 +349,6 @@ final class AppServices {
             guard !Task.isCancelled else { return }
             await self.refreshBrowsers()
         }
-        browserTasks.append(task)
         await task.value
     }
 
@@ -391,6 +397,40 @@ final class AppServices {
 
     // MARK: Private
 
+    /// Runs `body` as a tracked task on `queue`. By default it waits for the
+    /// queue's tail first, preserving the lid and floor chains' serialization.
+    /// The task removes itself from the array on completion (including
+    /// cancellation), so only in-flight work stays in memory.
+    @discardableResult
+    private func enqueueTask(
+        in queue: ReferenceWritableKeyPath<AppServices, [TrackedTask]>,
+        waitForPrevious: Bool = true,
+        requiresRunning: Bool = true,
+        _ body: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        let previous = waitForPrevious ? self[keyPath: queue].last?.task : nil
+        nextTaskID += 1
+        let id = nextTaskID
+        let task = Task { @MainActor [weak self] in
+            defer { self?.removeTrackedTask(id, in: queue) }
+            if let previous { await previous.value }
+            guard !Task.isCancelled else { return }
+            if requiresRunning, self?.running != true { return }
+            await body()
+        }
+        self[keyPath: queue].append(TrackedTask(id: id, task: task))
+        return task
+    }
+
+    private func removeTrackedTask(_ id: UInt64, in queue: ReferenceWritableKeyPath<AppServices, [TrackedTask]>) {
+        self[keyPath: queue].removeAll { $0.id == id }
+    }
+
+    private func cancelTrackedTasks(in queue: ReferenceWritableKeyPath<AppServices, [TrackedTask]>) {
+        for entry in self[keyPath: queue] { entry.task.cancel() }
+        self[keyPath: queue].removeAll()
+    }
+
     /// An unfinished power command has exited and the manager has checked
     /// Low Power Mode against the journal. A lid event refused while it ran
     /// is replayed for the state of the latest lid event, which runs the
@@ -420,10 +460,7 @@ final class AppServices {
         // Numbered now, not when its turn comes: an open makes a close that
         // is still queued or waiting on a Docker probe stale at once.
         let event = actions.lidEventArrived()
-        let previous = lidTasks.last
-        let task = Task { @MainActor in
-            await previous?.value
-            guard !Task.isCancelled, self.running else { return }
+        enqueueTask(in: \.lidTasks) {
             if closed { await actions.onClose(event: event) } else { await actions.onOpen() }
             guard !Task.isCancelled, self.running else { return }
             self.syncState()
@@ -433,7 +470,6 @@ final class AppServices {
             self.powerChanged()
             if !closed { self.scheduleSampleAfterOpen() }
         }
-        lidTasks.append(task)
     }
 
     /// A reading taken while the lid is closed is the darkened value, never
@@ -464,15 +500,11 @@ final class AppServices {
         let charging = power.isCharging
         let thermal = power.thermalState
         let lidClosed = status.lidClosed
-        let previous = floorTasks.last
-        let task = Task { @MainActor in
-            await previous?.value
-            guard !Task.isCancelled, self.running else { return }
+        enqueueTask(in: \.floorTasks) {
             await floors.run(battery: battery, isCharging: charging, thermal: thermal, lidClosed: lidClosed)
             guard !Task.isCancelled, self.running else { return }
             self.syncState()
         }
-        floorTasks.append(task)
     }
 
     private func syncPower() {

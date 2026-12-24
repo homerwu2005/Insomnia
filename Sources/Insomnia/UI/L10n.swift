@@ -18,15 +18,11 @@ enum L10n {
         return zh[english] ?? english
     }
 
-    /// Translate a format string with positional `%@` placeholders.
+    /// Translate a format string with positional `%@` or `%d` placeholders.
+    /// Scans the template once so inserted arguments are never treated as
+    /// templates themselves.
     static func tr(_ english: String, _ arguments: String...) -> String {
-        let template = tr(english)
-        var result = template
-        for argument in arguments {
-            guard let range = result.range(of: "%@") else { break }
-            result.replaceSubrange(range, with: argument)
-        }
-        return result
+        substitute(tr(english), arguments)
     }
 
     private static let zh: [String: String] = [
@@ -212,6 +208,7 @@ enum L10n {
         "%@ may still hold it, but Insomnia cannot confirm that pid %@ is still that command, so it names no process to stop": "%@ 可能仍持有它，但 Insomnia 无法确认 pid %@ 是否仍是该命令，因此不会指定要停止的进程",
         "%@ refused, nothing changed: %@": "%@ 已拒绝，未改变任何内容：%@",
         "%@ skipped, nothing changed: %@ is still running and holds the recovery lock until it exits (sudo kill %@ to stop it by hand)": "%@ 已跳过，未改变任何内容：%@ 仍在运行并持有恢复锁，直到退出（可手动执行 sudo kill %@）",
+        "%@ skipped, nothing changed: %@": "%@ 已跳过，未改变任何内容：%@",
         "%@ skipped, nothing changed: %@%@": "%@ 已跳过，未改变任何内容：%@%@",
         "%@ still runs as pid %@ and holds it; stop it by hand with sudo kill %@": "%@ 仍以 pid %@ 运行并持有它；请手动执行 sudo kill %@",
         "%@ was not connected, so it is still muted. Insomnia restores its volume when it reconnects while Insomnia is running, or at the next launch.": "%@ 未连接，因此仍处于静音。Insomnia 运行时它重新连接，或下次启动时，会恢复音量。",
@@ -238,10 +235,16 @@ enum L10n {
         "Days, hours and minutes, such as 1d 2h 30m. Press Return to save.": "天、小时和分钟，例如 1天 2小时 30分钟。按回车保存。",
         "Denied": "已拒绝",
         "Ends at": "结束于",
+        "Ends at %@": "结束于 %@",
+        "Inactive": "未运行",
+        "Keeping awake": "保持唤醒",
+        "Open Insomnia": "打开 Insomnia",
         "Enter a duration greater than zero, such as 30m or 1h30m.": "请输入大于零的时长，例如 30分钟 或 1小时30分钟。",
         "Hotspot password unreadable: %@": "热点密码不可读：%@",
         "Insomnia retries in %d s; do not quit until it is restored.": "Insomnia 将在 %d 秒后重试；恢复前不要退出。",
         "Insomnia retries in %d s; do not quit until state.json can be written.": "Insomnia 将在 %d 秒后重试；写入 state.json 前不要退出。",
+        "5 minutes left": "剩余 5 分钟",
+        "Sleep is restored at %@. Extend from the menu bar.": "睡眠将在 %@ 恢复。可从菜单栏延长。",
         "Last network gap %ds": "上次断网 %d 秒",
         "Lid-close settings changed": "合盖设置已更改",
         "Login item: %@": "登录项：%@",
@@ -396,11 +399,42 @@ enum L10n {
     /// Translate a format string with integer placeholders. The dictionary
     /// keeps the same `%d` positions as the English source.
     static func tr(_ english: String, _ arguments: Int...) -> String {
-        let template = tr(english)
-        var result = template
-        for argument in arguments {
-            guard let range = result.range(of: "%d") else { break }
-            result.replaceSubrange(range, with: String(argument))
+        substitute(tr(english), arguments.map(String.init))
+    }
+
+    /// One pass over `template`: each `%@` or `%d` consumes the next
+    /// argument, `%%` stays literal, and inserted text is appended verbatim
+    /// without being scanned again.
+    private static func substitute(_ template: String, _ arguments: [String]) -> String {
+        var result = ""
+        var nextArgument = 0
+        var index = template.startIndex
+        while index < template.endIndex {
+            let char = template[index]
+            if char == "%" {
+                let afterPercent = template.index(after: index)
+                if afterPercent < template.endIndex {
+                    let placeholder = template[afterPercent]
+                    if placeholder == "%" {
+                        result.append("%%")
+                        index = template.index(after: afterPercent)
+                        continue
+                    }
+                    if placeholder == "@" || placeholder == "d" {
+                        if nextArgument < arguments.count {
+                            result.append(arguments[nextArgument])
+                            nextArgument += 1
+                        } else {
+                            result.append("%")
+                            result.append(placeholder)
+                        }
+                        index = template.index(after: afterPercent)
+                        continue
+                    }
+                }
+            }
+            result.append(char)
+            index = template.index(after: index)
         }
         return result
     }

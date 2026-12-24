@@ -17,6 +17,8 @@ struct HotspotSheet: View {
     /// Networks this Mac has joined, offered as hotspot names.
     @State private var knownNetworks: [String] = []
     @State private var newTmuxTarget = ""
+    /// The notice recheck in flight; cancelled when the sheet disappears.
+    @State private var recheckTask: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -49,12 +51,13 @@ struct HotspotSheet: View {
         // hotspot's item: the notice follows both.
         .onChange(of: manager.services?.status.hotspotPasswordReport) { recheckPassword() }
         .onChange(of: HotspotSSID.normalized(manager.config.hotspotSSID)) { recheckPassword() }
+        .onDisappear { recheckTask?.cancel() }
     }
 
     private var hotspotSection: some View {
         Section {
             TextField(
-                "Hotspot name".l10n, text: manager.binding(\.hotspotSSID),
+                "Hotspot name".l10n, text: ssidBinding,
                 prompt: Text(L10n.tr("Choose or type a name"))
             )
             .textInputSuggestions {
@@ -102,6 +105,30 @@ struct HotspotSheet: View {
         HotspotSSID.suggestions(for: manager.config.hotspotSSID, among: knownNetworks)
     }
 
+    /// The SSID field applies the same bounds as `Config` decoding, so a
+    /// value typed here is never silently shortened on the next launch.
+    static func boundedSSID(_ value: String) -> String {
+        bound(value, limit: Config.maxTextLength)
+    }
+
+    /// One tmux target, bounded like `Config.boundedIdentifiers` on decode.
+    static func boundedTmuxTarget(_ value: String) -> String {
+        bound(value, limit: Config.maxIdentifierLength)
+    }
+
+    /// Also drops the Arabic Letter Mark (U+061C) that `StatusMenu.displayText`
+    /// removes, while staying no stricter than the bounds Config decodes with.
+    private static func bound(_ value: String, limit: Int) -> String {
+        Config.boundedText(value.filter { $0 != "\u{061C}" }, fallback: "", limit: limit) ?? ""
+    }
+
+    private var ssidBinding: Binding<String> {
+        Binding(
+            get: { manager.config.hotspotSSID },
+            set: { value in manager.updateConfig { $0.hotspotSSID = Self.boundedSSID(value) } }
+        )
+    }
+
     /// The Location status, or the one button that changes it.
     @ViewBuilder
     private var locationAccess: some View {
@@ -143,11 +170,11 @@ struct HotspotSheet: View {
                         .foregroundStyle(.secondary)
                         .help(L10n.tr("Remove"))
                     } label: {
-                        Text(target).font(.system(.body, design: .monospaced))
+                        Text(StatusMenu.displayText(target)).font(.system(.body, design: .monospaced))
                     }
                 }
                 HStack {
-                    TextField(L10n.tr("Pane").l10n, text: $newTmuxTarget, prompt: Text(L10n.tr("session:window.pane")))
+                    TextField(L10n.tr("Pane").l10n, text: tmuxTargetBinding, prompt: Text(L10n.tr("session:window.pane")))
                         .labelsHidden()
                         .onSubmit(addTmuxTarget)
                     Button(L10n.tr("Add"), action: addTmuxTarget)
@@ -163,10 +190,20 @@ struct HotspotSheet: View {
             set: { seconds in manager.updateConfig { $0.nudgeThreshold = TimeInterval(seconds) } })
     }
 
+    /// Same bounds as `Config.boundedIdentifiers` on decode: one identifier
+    /// at most `maxIdentifierLength` and at most `maxListCount` targets.
+    private var tmuxTargetBinding: Binding<String> {
+        Binding(
+            get: { newTmuxTarget },
+            set: { newTmuxTarget = Self.boundedTmuxTarget($0) }
+        )
+    }
+
     private func addTmuxTarget() {
-        let target = newTmuxTarget.trimmingCharacters(in: .whitespaces)
+        let target = Self.boundedTmuxTarget(newTmuxTarget.trimmingCharacters(in: .whitespaces))
         guard !target.isEmpty else { return }
         manager.updateConfig { config in
+            guard config.tmuxTargets.count < Config.maxListCount else { return }
             if !config.tmuxTargets.contains(target) { config.tmuxTargets.append(target) }
         }
         newTmuxTarget = ""
@@ -190,21 +227,24 @@ struct HotspotSheet: View {
     }
 
     private func recheckPassword(_ request: HotspotPasswordField.Read) {
-        Task {
+        recheckTask?.cancel()
+        recheckTask = Task { @MainActor in
             await HotspotPasswordField.readForField(
                 request,
                 first: { await recheckedNotice() },
                 again: { await recheckedNotice() },
-                finish: {
-                    hotspot.finishRead(
-                        $0, ssid: manager.config.hotspotSSID, password: $1.password,
-                        notice: $1.notice)
+                finish: { read, answer in
+                    guard !Task.isCancelled else { return .dropped }
+                    return hotspot.finishRead(
+                        read, ssid: manager.config.hotspotSSID, password: answer.password,
+                        notice: answer.notice)
                 }
             )
         }
     }
 
     private func recheckedNotice() async -> (password: String, notice: String?) {
+        guard !Task.isCancelled else { return ("", nil) }
         let notice = await HotspotPasswordField.hotspotNotice(
             reported: manager.services?.status.hotspotPasswordReport,
             ssid: manager.config.hotspotSSID,
@@ -217,12 +257,16 @@ struct HotspotSheet: View {
     /// until the keychain answers; one save at a time.
     private func savePassword() {
         guard hotspot.startSave() else { return }
-        if !HotspotSSID.normalized(manager.config.hotspotSSID).isEmpty {
-            locationPermission.requestWhenInUse()
-        }
         let password = hotspot.password
-        Task {
+        Task { @MainActor in
             let outcome = await HotspotPasswordField.storePassword(password, in: secrets)
+            // Only saving a real password needs Location to show Wi-Fi names;
+            // clearing the field must not trigger a permission prompt.
+            if !password.isEmpty, !HotspotSSID.normalized(manager.config.hotspotSSID).isEmpty,
+               case .stored = outcome {
+                locationPermission.requestWhenInUse()
+            }
+            guard !Task.isCancelled else { return }
             let recheck = hotspot.finishSave(outcome, ssid: manager.config.hotspotSSID)
             // The failover's report first, so the recheck reads it as the
             // save left it.

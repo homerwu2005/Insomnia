@@ -114,6 +114,17 @@ struct BrowserStatus: Sendable, Equatable {
     let name: String
     let pid: Int32
     let unthrottled: Bool
+    /// True when the process's argv could not be read and there is no
+    /// earlier status to carry over. It is kept in the list, but not
+    /// offered for relaunch, since its flags are unknown.
+    var unknown: Bool = false
+}
+
+/// The parts of `NSRunningApplication` a scan needs. Injected for tests.
+struct BrowserApp: Sendable {
+    let bundleId: String?
+    let name: String?
+    let pid: Int32
 }
 
 /// A browser the menu offers to relaunch: the bundle id the relaunch acts
@@ -386,21 +397,33 @@ final class BrowserThrottle {
     private(set) var statuses: [BrowserStatus] = []
     /// Running Chromium browsers missing either flag.
     var throttledBrowsers: [ThrottledBrowser] {
-        statuses.filter { !$0.unthrottled }.map { ThrottledBrowser(bundleId: $0.bundleId, name: $0.name) }
+        statuses.filter { !$0.unthrottled && !$0.unknown }.map { ThrottledBrowser(bundleId: $0.bundleId, name: $0.name) }
     }
+
+    /// Bumped at the start of every scan. Only the newest scan may publish
+    /// `statuses`, so an older scan whose argv reads finished later cannot
+    /// overwrite a newer result.
+    private var scanGeneration = 0
 
     private let readArgs: ArgsReader?
     private let argvReader: ArgvReader?
     private let processes: any BrowserProcessControlling
+    private let runningApps: @Sendable () -> [BrowserApp]
 
     init(
         readArgs: ArgsReader? = nil,
         argvReader: ArgvReader? = nil,
-        processes: (any BrowserProcessControlling)? = nil
+        processes: (any BrowserProcessControlling)? = nil,
+        runningApps: (@Sendable () -> [BrowserApp])? = nil
     ) {
         self.readArgs = readArgs
         self.argvReader = argvReader
         self.processes = processes ?? WorkspaceBrowserProcesses()
+        self.runningApps = runningApps ?? {
+            NSWorkspace.shared.runningApplications.map {
+                BrowserApp(bundleId: $0.bundleIdentifier, name: $0.localizedName, pid: $0.processIdentifier)
+            }
+        }
     }
 
     /// The real argv of `pid`. Production reads the kernel's argv array;
@@ -425,22 +448,35 @@ final class BrowserThrottle {
         return ChromiumFlags.tokenize(line)
     }
 
-    /// Inspect every running Chromium browser's main process.
+    /// Inspect every running Chromium browser's main process. Overlapping
+    /// scans are serialised by generation: only the one started last
+    /// publishes its result. An unreadable argv keeps the browser's last
+    /// known status (or marks it unknown), so a transient `ps` failure does
+    /// not make it vanish from the list.
     @discardableResult
     func scan(config: Config) async -> [BrowserStatus] {
+        scanGeneration += 1
+        let generation = scanGeneration
         let ids = ChromiumFlags.chromiumBundleIds(config: config)
+        let previous = Dictionary(uniqueKeysWithValues: statuses.map { ($0.pid, $0) })
         var out: [BrowserStatus] = []
-        for app in NSWorkspace.shared.runningApplications {
-            guard let id = app.bundleIdentifier, ids.contains(id) else { continue }
-            let pid = app.processIdentifier
-            let name = app.localizedName ?? id
+        for app in runningApps() {
+            guard let id = app.bundleId, ids.contains(id) else { continue }
+            let pid = app.pid
+            let name = app.name ?? id
             do {
                 let argv = try await readArgv(pid: pid)
                 out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(argv: argv)))
             } catch {
                 Log.error("browser throttle: could not read args of \(name): \(error.localizedDescription)")
+                if let last = previous[pid], last.bundleId == id {
+                    out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: last.unthrottled, unknown: last.unknown))
+                } else {
+                    out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: false, unknown: true))
+                }
             }
         }
+        guard generation == scanGeneration, !Task.isCancelled else { return statuses }
         statuses = out
         if !throttledBrowsers.isEmpty {
             Log.info("throttled browsers: \(throttledBrowsers.map(\.name).joined(separator: ", "))")

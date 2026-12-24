@@ -73,7 +73,6 @@ final class LidActions {
             Log.info("lid closed: no session, nothing to do")
             return
         }
-        if lidEvents == event { manager.cancelBrightnessReassert() }
         // One lifecycle transaction: journal writes and SIGSTOPs happen
         // under the recovery lock, after any end already in flight.
         let ran = await manager.runExclusive("lid close") { [self, manager] in
@@ -82,6 +81,10 @@ final class LidActions {
                 Log.info("lid close actions skipped: the lid opened again before they ran")
                 return
             }
+            // Only a close that actually runs cancels the pending restore
+            // re-assert; a refused transaction leaves the panel's second
+            // write alone, since nothing was darkened.
+            if lidEvents == event { manager.cancelBrightnessReassert() }
             let ticket = manager.endTicket
             let config = manager.config
             // False once an end was requested or the lid opened again during
@@ -155,7 +158,7 @@ final class LidActions {
             guard stillCurrent() else { return }
             manager.pauseCountdown()
         }
-        if !ran { Log.error("lid close actions skipped: recovery lock busy") }
+        if !ran { Log.error("lid close actions skipped: recovery lock unavailable or journal unreadable") }
     }
 
     func onOpen() async {

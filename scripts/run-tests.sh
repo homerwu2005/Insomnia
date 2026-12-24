@@ -18,6 +18,8 @@ SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SWIFT=/usr/bin/swift
 SLEEP=/bin/sleep
+LS=/bin/ls
+SORT=/usr/bin/sort
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
@@ -78,6 +80,15 @@ snapshot_has_active_sleep_prevention() {
   [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true ]]
 }
 
+# Sorted names of the real app-support directory's top-level entries, so an
+# active session can still be checked for files a test left behind.
+dir_entries() {
+  local dir="$1"
+  if [[ -d "$dir" ]]; then
+    LC_ALL=C "$LS" -A "$dir" 2>/dev/null | LC_ALL=C "$SORT"
+  fi
+}
+
 # Check session.json and state.json in one app-support directory.
 hygiene() {
   local dir="${1:-$(app_support_dir)}"
@@ -121,8 +132,9 @@ hygiene_pmset() {
 
 run_full() {
   local real_support="$HOME/Library/Application Support/Insomnia"
-  local before after
+  local before after entries_before entries_after
   before="$(hygiene_snapshot "$real_support")"
+  entries_before="$(dir_entries "$real_support")"
 
   "$SWIFT" test --disable-sandbox
 
@@ -144,13 +156,23 @@ run_full() {
       hygiene_pmset
     fi
   elif snapshot_has_active_sleep_prevention "$before"; then
-    if [[ "$before" == "$after" ]]; then
-      echo "test hygiene: skipped real-state check; pre-existing active sleep prevention unchanged ($before)"
+    # An active session's session.json and state.json are expected, but the
+    # run must not leave any new files in the real support directory either.
+    entries_after="$(dir_entries "$real_support")"
+    if [[ "$before" == "$after" && "$entries_before" == "$entries_after" ]]; then
+      echo "test hygiene: skipped real-state check; pre-existing active sleep prevention and real directory entries unchanged ($before)"
       return 0
     fi
-    echo "test hygiene: real user sleep-prevention state changed during the test run" >&2
-    echo "  before: $before" >&2
-    echo "  after:  $after" >&2
+    if [[ "$before" != "$after" ]]; then
+      echo "test hygiene: real user sleep-prevention state changed during the test run" >&2
+      echo "  before: $before" >&2
+      echo "  after:  $after" >&2
+    fi
+    if [[ "$entries_before" != "$entries_after" ]]; then
+      echo "test hygiene: real user support directory entries changed during the test run" >&2
+      echo "  before: ${entries_before//$'\n'/ }" >&2
+      echo "  after:  ${entries_after//$'\n'/ }" >&2
+    fi
     return 1
   else
     hygiene "$real_support"

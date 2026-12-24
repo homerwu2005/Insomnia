@@ -35,8 +35,19 @@ final class SettingsWindow {
     }
 
     func make() -> NSWindow {
-        let host = NSHostingController(rootView: content())
+        let ref = WindowRef()
+        let host = NSHostingController(rootView: SettingsHeightObserver(content: content()) {
+            // A language, Workday picker or notice change alters the form's
+            // rows while the window is open. Refit on the next runloop turn,
+            // outside SwiftUI's layout pass.
+            DispatchQueue.main.async { [weak ref] in
+                guard let window = ref?.window, window.isVisible,
+                      let form = window.contentView else { return }
+                window.setContentSize(form.fittingSize)
+            }
+        })
         let window = NSWindow(contentViewController: host)
+        ref.window = window
         window.title = "Insomnia Settings"
         // Resizable only so it can fit the screen (the form fixes the
         // width). HIG Settings: minimize and zoom dimmed; the menu bar icon
@@ -48,5 +59,29 @@ final class SettingsWindow {
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         return window
+    }
+}
+
+private final class WindowRef {
+    weak var window: NSWindow?
+}
+
+/// Changes to the form's visible rows, carried up as a SwiftUI preference so
+/// `SettingsWindow` can refit a visible window.
+struct SettingsContentSignatureKey: PreferenceKey {
+    static var defaultValue: String { "" }
+    static func reduce(value: inout String, nextValue: () -> String) {
+        value = nextValue()
+    }
+}
+
+private struct SettingsHeightObserver<Content: View>: View {
+    let content: Content
+    let onContentChange: @MainActor () -> Void
+
+    var body: some View {
+        content.onPreferenceChange(SettingsContentSignatureKey.self) { _ in
+            onContentChange()
+        }
     }
 }

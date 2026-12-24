@@ -20,13 +20,16 @@ enum StatusMenu {
     static let maxLabelWidth: CGFloat = 420
     static func displayText(_ text: String) -> String {
         var result = ""
+        var count = 0
         for scalar in text.unicodeScalars {
             let value = scalar.value
             if value < 0x20 || (0x7F...0x9F).contains(value)
                 || (0x202A...0x202E).contains(value)
-                || (0x2066...0x2069).contains(value) { continue }
+                || (0x2066...0x2069).contains(value)
+                || value == 0x200E || value == 0x200F || value == 0x061C { continue }
             result.unicodeScalars.append(scalar)
-            if result.count == maxTitleLength { break }
+            count += 1
+            if count == maxTitleLength { break }
         }
         return result
     }
@@ -55,13 +58,6 @@ enum StatusMenu {
             /// save the item was built for, its save ID included, so a
             /// later one is not dropped.
             case stopWaitingForOutput(SavedAudioOutput)
-
-            var isAction: Bool {
-                switch self {
-                case .info, .warning, .separator: false
-                case .endSession, .startSession, .settings, .quit, .relaunchBrowser, .stopWaitingForOutput: true
-                }
-            }
         }
 
         let title: String
@@ -83,13 +79,6 @@ enum StatusMenu {
     static var startSessionTitle: String { L10n.tr("Start session") }
     static var settingsTitle: String { L10n.tr("Settings…") }
     static var quitTitle: String { L10n.tr("Quit Insomnia") }
-    static let warningSymbol = "exclamationmark.triangle.fill"
-
-    /// The time-left line, from the session's minute-granularity text
-    /// ("2h 14m"). Used by VoiceOver, where the text is always time left.
-    static func remainingLine(_ remaining: String) -> String {
-        L10n.tr("Time left: %@", remaining)
-    }
 
     /// The right-click menu's countdown line. Its text is the manager's
     /// `countdownText`, so the configured countdown style is what the menu

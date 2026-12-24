@@ -38,6 +38,20 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(StatusMenu.Item(title: raw, kind: .warning).title, cleaned)
     }
 
+    /// Bidi isolation and marks cannot sneak into a menu row, and combining
+    /// marks cannot stretch a 512-scalar cap into an arbitrarily long line.
+    func testStatusTextDropsBidiMarksAndCapsScalarsNotGraphemes() {
+        let raw = "a\u{200E}b\u{200F}c\u{061C}d\u{202A}"
+            + String(repeating: "e\u{0301}", count: StatusMenu.maxTitleLength + 20)
+        let cleaned = StatusMenu.displayText(raw)
+
+        XCTAssertEqual(cleaned.unicodeScalars.count, StatusMenu.maxTitleLength)
+        XCTAssertTrue(cleaned.hasPrefix("abcd"), cleaned)
+        for scalar in cleaned.unicodeScalars {
+            XCTAssertFalse([0x200E, 0x200F, 0x061C, 0x202A].contains(scalar.value))
+        }
+    }
+
     func testForeignSleepLineAloneIsAWarning() {
         let items = StatusMenu.items(
             sessionActive: false,

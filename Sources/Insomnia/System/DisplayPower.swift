@@ -84,6 +84,28 @@ enum DisplayPower {
         ids.filter(isBuiltIn)
     }
 
+    /// Two-stage `CGGetOnlineDisplayList`: ask for the count first, then
+    /// allocate an array that size. A fixed 16-entry buffer silently drops
+    /// displays past the sixteenth, including the built-in panel when many
+    /// external monitors are connected. nil means the list could not be read.
+    static func onlineDisplayIDs(
+        getList: (UInt32, UnsafeMutablePointer<CGDirectDisplayID>?, UnsafeMutablePointer<UInt32>) -> CGError = CGGetOnlineDisplayList
+    ) -> [CGDirectDisplayID]? {
+        var count: UInt32 = 0
+        guard getList(0, nil, &count) == .success else { return nil }
+        if count == 0 { return [] }
+        var capacity = Int(count)
+        for _ in 0..<4 {
+            var ids = [CGDirectDisplayID](repeating: 0, count: capacity)
+            var returned: UInt32 = 0
+            guard getList(UInt32(capacity), &ids, &returned) == .success else { return nil }
+            if Int(returned) <= capacity { return Array(ids.prefix(Int(returned))) }
+            // Displays appeared between the two calls; try with the larger count.
+            capacity = Int(returned)
+        }
+        return nil
+    }
+
     // MARK: Guards on the private calls
 
     /// macOS major versions on which the DisplayServices brightness calls
@@ -188,10 +210,34 @@ final class DisplayServicesDimmer: DisplayDimming, @unchecked Sendable {
     private let osMajorVersion: Int
     private var resolved: Result<Symbols, DisplayPowerError>?
 
+    private let assertionLock = NSLock()
+    private var wakeAssertion: IOPMAssertionID = 0
+    private let declareWakeAssertion: @Sendable (String) -> IOPMAssertionID?
+    private let releaseWakeAssertion: @Sendable (IOPMAssertionID) -> Void
+
     /// `osMajorVersion` is injected for tests; the live value is the
-    /// running macOS.
-    init(osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) {
+    /// running macOS. The assertion calls are injectable so repeated wakes
+    /// and deinit can be tested without touching powerd.
+    init(
+        osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+        declareWakeAssertion: (@Sendable (String) -> IOPMAssertionID?)? = nil,
+        releaseWakeAssertion: (@Sendable (IOPMAssertionID) -> Void)? = nil
+    ) {
         self.osMajorVersion = osMajorVersion
+        self.declareWakeAssertion = declareWakeAssertion ?? { name in
+            var id: IOPMAssertionID = 0
+            let kr = IOPMAssertionDeclareUserActivity(name as CFString, kIOPMUserActiveLocal, &id)
+            guard kr == kIOReturnSuccess else {
+                Log.error("display wake failed: IOPMAssertionDeclareUserActivity returned \(kr)")
+                return nil
+            }
+            return id
+        }
+        self.releaseWakeAssertion = releaseWakeAssertion ?? { id in _ = IOPMAssertionRelease(id) }
+    }
+
+    deinit {
+        if wakeAssertion != 0 { releaseWakeAssertion(wakeAssertion) }
     }
 
     func readBrightness() throws -> Float {
@@ -222,11 +268,15 @@ final class DisplayServicesDimmer: DisplayDimming, @unchecked Sendable {
     }
 
     func wake() {
-        var id: IOPMAssertionID = 0
-        let kr = IOPMAssertionDeclareUserActivity("Insomnia lid open" as CFString, kIOPMUserActiveLocal, &id)
-        if kr != kIOReturnSuccess {
-            Log.error("display wake failed: IOPMAssertionDeclareUserActivity returned \(kr)")
+        assertionLock.lock()
+        defer { assertionLock.unlock() }
+        // One assertion at a time: the previous one is released before a
+        // new wake declares its own, and deinit releases the last one.
+        if wakeAssertion != 0 {
+            releaseWakeAssertion(wakeAssertion)
+            wakeAssertion = 0
         }
+        wakeAssertion = declareWakeAssertion("Insomnia lid open") ?? 0
     }
 
     /// Public CoreGraphics; needs no private symbol. A missing display
@@ -292,19 +342,15 @@ final class DisplayServicesDimmer: DisplayDimming, @unchecked Sendable {
     /// A list that cannot be read counts as online, so a close still
     /// darkens.
     var builtInIsOnline: Bool {
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return true }
-        return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 }
+        guard let ids = DisplayPower.onlineDisplayIDs() else { return true }
+        return ids.contains { CGDisplayIsBuiltin($0) != 0 }
     }
 
     private static func builtInDisplayID() -> CGDirectDisplayID {
         let main = CGMainDisplayID()
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return main }
+        guard let ids = DisplayPower.onlineDisplayIDs() else { return main }
         return DisplayPower.builtInDisplay(
-            among: Array(ids.prefix(Int(count))),
+            among: ids,
             isBuiltIn: { CGDisplayIsBuiltin($0) != 0 },
             fallback: main
         )

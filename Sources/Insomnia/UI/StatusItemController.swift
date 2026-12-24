@@ -44,6 +44,9 @@ final class StatusItemController: NSObject {
     /// menu opens.
     private let clock: @Sendable () -> Date
     private let presentation: Presentation
+    /// Clock, time zone, day and locale changes can move the reminder's
+    /// wall-clock fire time; re-sync on each and release the observers on deinit.
+    private var timeChange: TimeChangeObserver?
     /// The modifier keys held now, read beside a click's own flags
     /// (`eyeTapped`). Tests pass their own, so a run never reads the Mac's
     /// keyboard.
@@ -101,6 +104,10 @@ final class StatusItemController: NSObject {
         statusItem = makeStatusItem()
         configureStatusItem(statusItem)
         super.init()
+        timeChange = TimeChangeObserver { [weak self] in
+            guard let self else { return }
+            self.reminder.sync(endsAt: self.manager.session?.endsAt)
+        }
         installHostingView()
         observeManager()
         recheckHotspotPassword()
@@ -347,6 +354,15 @@ final class StatusItemController: NSObject {
         return L10n.tr("Workday on · next %@", SessionMath.formatLocalDateTime(next, timeZone: zone))
     }
 
+    /// Whether Location is authorized, from whichever status source is live.
+    private static func locationAuthorized(_ status: any StatusSource) -> Bool {
+        if let live = status as? LiveStatusSource { return live.locationPermission.isAuthorized }
+        if let placeholder = status as? PlaceholderStatus {
+            return placeholder.locationPermission?.isAuthorized ?? true
+        }
+        return true
+    }
+
     /// The menu's lines from what the session and the status source report
     /// now. Static, so a test can check them without a status item. The
     /// countdown lives only here: while a session runs the manager's
@@ -371,7 +387,7 @@ final class StatusItemController: NSObject {
             network: StatusLines.network(
                 wifiSSID: WiFiStatusName.display(
                     ssid: status.wifiSSID,
-                    locationAuthorized: (status as? LiveStatusSource)?.locationPermission.isAuthorized ?? true
+                    locationAuthorized: Self.locationAuthorized(status)
                 )
             ),
             actions: StatusLines.actions(
@@ -479,6 +495,39 @@ private struct EventBox: @unchecked Sendable {
     init(_ event: NSEvent?) { self.event = event }
 }
 
+/// Holds the 60 Hz release timer so its own closure can invalidate it once
+/// the view is gone, and `deinit` can invalidate it too.
+private final class ReleaseWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Timer?
+
+    var timer: Timer? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+
+    func invalidate() {
+        let current = lock.withLock { () -> Timer? in
+            let current = stored
+            stored = nil
+            return current
+        }
+        current?.invalidate()
+    }
+}
+
+/// Holds the local event monitor so its closure can remove it once the view
+/// is gone, even though it only captures `self` weakly.
+private final class PointerMonitorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Any?
+
+    var monitor: Any? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 final class StatusHostingView: NSHostingView<StatusRootView> {
     var onRightMouseDown: ((NSEvent) -> Void)?
     /// Where the pointer really is, in the window's coordinates. A test
@@ -493,8 +542,16 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
     /// How long after a press the keys held still count as its keys.
     /// A person rarely lets go of Option within 50 ms of the press.
     static let pressKeysWindow: TimeInterval = 0.05
-    private var pointerMonitor: Any?
-    private var releaseWatch: Timer?
+    /// `nonisolated(unsafe)` so `deinit` can release both without running
+    /// an isolated deinit (which aborts on macOS 26.2).
+    nonisolated(unsafe) private var pointerMonitor: Any?
+    nonisolated(unsafe) private var releaseWatch: ReleaseWatch?
+
+    deinit {
+        releaseWatch?.invalidate()
+        if let monitor = pointerMonitor { NSEvent.removeMonitor(monitor) }
+        pointerMonitor = nil
+    }
     /// The drags and release a menu gesture still takes: those of the
     /// button of a right click's or a Control-click's press on this view,
     /// until that button's release or the next press. Empty with none
@@ -531,10 +588,17 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
         let events: NSEvent.EventTypeMask = [
             .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseDragged, .rightMouseUp,
         ]
-        pointerMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+        let box = PointerMonitorBox()
+        box.monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
             let incoming = EventBox(event)
             return MainActor.assumeIsolated {
-                guard let self else { return incoming }
+                guard let self else {
+                    if let monitor = box.monitor {
+                        NSEvent.removeMonitor(monitor)
+                        box.monitor = nil
+                    }
+                    return incoming
+                }
                 let event = incoming.event!
                 self.notePress(event)
                 if self.takesMenuGesture(event) { return EventBox(nil) }
@@ -543,6 +607,7 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
                 return EventBox(handed)
             }.event
         }
+        pointerMonitor = box.monitor
     }
 
     /// A right click or a Control-click opens the menu, and none of it may
@@ -681,9 +746,13 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
         stopWatchingRelease()
         var last = pointerInWindow(window)
         let template = EventBox(event)
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        let watch = ReleaseWatch()
+        watch.timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let window = self.window else { return }
+                guard let self, let window = self.window else {
+                    watch.invalidate()
+                    return
+                }
                 let now = self.pointerInWindow(window)
                 if !self.buttonIsDown() {
                     self.stopWatchingRelease()
@@ -694,8 +763,8 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
                 }
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        releaseWatch = timer
+        RunLoop.main.add(watch.timer!, forMode: .common)
+        releaseWatch = watch
     }
 
     private func stopWatchingRelease() {

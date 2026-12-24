@@ -78,6 +78,10 @@ enum EndOutcome: Sendable, Equatable {
 /// (`lastError`).
 enum TransactionRefusal: Error, Sendable {
     case lockBusy(String)
+    /// The recovery lock file itself could not be opened or locked. Unlike
+    /// `.lockBusy`, another holder going away will not fix this, so callers
+    /// do not schedule an in-process retry.
+    case lockUnavailable(String)
     case journalUnreadable(String)
     /// A `sudo pmset` from an earlier transaction is still running and holds
     /// the recovery lock (see `EndOutcome`).
@@ -648,6 +652,16 @@ final class SessionManager {
     /// Detail of the last unreadable-journal notification, so a journal
     /// that stays broken is announced once, not on every transaction.
     @ObservationIgnored private var announcedCorruption: String?
+    /// The end reason whose retry notification was last posted in this run
+    /// of retries, so consecutive retries for the same reason announce once
+    /// instead of every 30 s. Reset by a successful restore, a fresh end
+    /// request (including Quit), or a start.
+    @ObservationIgnored private var announcedEndRetryReason: EndReason?
+    /// Coalescing state for `checkSleepHeld()`: the 30 s tick can arrive
+    /// while a check waits on the recovery lock, so requests that arrive
+    /// while one is in flight run as one extra pass, not one per tick.
+    @ObservationIgnored private var sleepCheckInFlight = false
+    @ObservationIgnored private var sleepCheckPending = false
     /// A `sudo pmset` that did not stop on SIGTERM and is still running.
     /// Set by the transaction that ran it, which hands its recovery lock to
     /// a task that releases it when the command exits (`holdLock`); cleared
@@ -1012,18 +1026,30 @@ final class SessionManager {
             let handle: RecoveryLockHandle
             do {
                 handle = try await self.acquireRecoveryLock(self.recoveryLock, self.recoveryLockTimeout)
-            } catch {
-                let line = L10n.tr("%@ skipped, nothing changed: %@%@", what, error.localizedDescription, self.recordedLockHolder(error))
+            } catch let lockError as RecoveryLockError {
+                let line = L10n.tr("%@ skipped, nothing changed: %@%@", what, lockError.localizedDescription, self.recordedLockHolder(lockError))
                 self.fail(line)
-                // Another process holds the lock. The next settle pass can
-                // replay a lid event for the lid's latest state; without
-                // this flag the event would be dropped instead. An end is
-                // already retried by end() when it sees .locked.
-                if case .lidEvent? = deferred {
-                    self.lidEventDeferred = true
-                    self.scheduleSettleRetry()
+                switch lockError {
+                case .busy:
+                    // Another process holds the lock. The next settle pass
+                    // can replay a lid event for the lid's latest state;
+                    // without this flag the event would be dropped instead.
+                    // An end is already retried by end() when it sees .locked.
+                    if case .lidEvent? = deferred {
+                        self.lidEventDeferred = true
+                        self.scheduleSettleRetry()
+                    }
+                    return .failure(.lockBusy(line))
+                case .open, .lock:
+                    // The lock file itself is unusable; no retry can help.
+                    Log.error("recovery lock unusable: \(lockError.localizedDescription)")
+                    return .failure(.lockUnavailable(line))
                 }
-                return .failure(.lockBusy(line))
+            } catch {
+                let line = L10n.tr("%@ skipped, nothing changed: %@", what, error.localizedDescription)
+                self.fail(line)
+                Log.error("recovery lock unusable: \(error.localizedDescription)")
+                return .failure(.lockUnavailable(line))
             }
             var lockHandedOver = false
             defer { if !lockHandedOver { handle.release() } }
@@ -1352,6 +1378,9 @@ final class SessionManager {
         case .failure(.lockBusy), .failure(.journalUnreadable):
             scheduleSettleRetry()
             return
+        case .failure(.lockUnavailable):
+            // The lock file itself cannot be used; retrying cannot fix it.
+            return
         case .failure(.commandRunning):
             // A newer command holds the lock; its holder settles when it
             // exits, and the lid event stays recorded until then.
@@ -1672,8 +1701,6 @@ final class SessionManager {
             Log.info("workday start abandoned: workday mode closed meanwhile")
             return false
         }
-        // The person wants the Mac awake now.
-        dropClosedLidSleep()
         let now = clock()
         let new = SessionMath.newSession(now: now, duration: duration, maxDuration: config.maxDuration)
         // What was on disk before this attempt, read under the lock. A
@@ -1764,6 +1791,11 @@ final class SessionManager {
         applyAppNapInJournal()
         endRequestedSinceStart = false
         syncScreenAwake()
+        // The Mac is awake now: only a start that reached this point drops
+        // the sleep owed for the closed lid by an earlier end. A failed
+        // start leaves that request in place.
+        dropClosedLidSleep()
+        announcedEndRetryReason = nil
         // Every observer lives in AppServices.
         services?.start(for: self)
         // PR3: schedule "5 minutes left" notification.
@@ -1838,9 +1870,12 @@ final class SessionManager {
     /// end changes nothing and is retried in process. If the journal cannot
     /// be read the end changes nothing and waits for a person.
     @discardableResult
-    func end(reason: EndReason) async -> EndOutcome {
+    func end(reason: EndReason, isRetry: Bool = false) async -> EndOutcome {
         endsRunning += 1
         defer { endsRunning -= 1 }
+        // A fresh End/Quit starts a new announcement cycle; a retry of the
+        // same end keeps the one already posted for this reason.
+        if !isRetry { announcedEndRetryReason = nil }
         endTicket += 1
         // Before the lock or the journal can refuse the end: a refused end
         // leaves the session active, and the display must not stay held
@@ -1860,18 +1895,25 @@ final class SessionManager {
         switch await exclusive("end", owes: .end(reason), { await self.performEnd(reason: reason) }) {
         case let .success(o): outcome = o
         case .failure(.lockBusy): outcome = .locked
+        case let .failure(.lockUnavailable(line)):
+            outcome = .journalUnreadable
+            // The lock file itself is broken: report it clearly, but do not
+            // schedule a retry that can only repeat the same failure.
+            postEndRetryNotice(reason, title: Self.notEndedTitle, body: line)
         case .failure(.journalUnreadable): outcome = .journalUnreadable
         case let .failure(.commandRunning(pid)): outcome = .privilegedCommandRunning(pid: pid)
         }
         switch outcome {
         case .restored, .incomplete(agentArmed: true):
             pendingEnd = nil
+            announcedEndRetryReason = nil
             // A start or extend refused for this end said it is retried,
             // and it no longer is. A newer line, this end's own failure
             // included, stays.
             if let line = lastError, Self.endPendingRefusals.contains(line) { lastError = nil }
         case .locked:
-            notifier.post(
+            postEndRetryNotice(
+                reason,
                 title: Self.notEndedTitle,
                 body: L10n.tr("The recovery lock is held by another process, so nothing was changed. The session is still active; Insomnia retries in %d s.", Int(recoveryRetryDelay))
             )
@@ -2205,7 +2247,7 @@ final class SessionManager {
             } else {
                 retry = L10n.tr("Insomnia retries in %d s; do not quit until it is restored.", Int(recoveryRetryDelay))
             }
-            notifier.post(title: Self.incompleteTitle, body: L10n.tr("%@. %@", detail, retry))
+            postEndRetryNotice(reason, title: Self.incompleteTitle, body: L10n.tr("%@. %@", detail, retry))
             // Reconcile and a failed start reach here without `end()`; the
             // retry is scheduled here so they are covered too (rescheduling
             // from `end()` is harmless).
@@ -2227,6 +2269,19 @@ final class SessionManager {
         state.isDirty(leavingOutAudioOf: devices) || owedEdits.hidesARestore
     }
 
+    /// Posts the notification for a failed end attempt at most once per run
+    /// of retries for the same reason. A quit's retries run as `.user`, so
+    /// both share one key; a log line keeps each attempt visible.
+    private func postEndRetryNotice(_ reason: EndReason, title: String, body: String) {
+        let key = reason == .quit ? EndReason.user : reason
+        guard announcedEndRetryReason != key else {
+            Log.info("end retry notice suppressed: \(title) already announced for \(reason.rawValue)")
+            return
+        }
+        announcedEndRetryReason = key
+        notifier.post(title: title, body: body)
+    }
+
     private func scheduleEndRetry(_ reason: EndReason) {
         pendingEnd = reason
         // The app is staying alive for this, so a quit reason no longer applies.
@@ -2236,7 +2291,7 @@ final class SessionManager {
             Task { @MainActor in
                 guard let self, let pending = self.pendingEnd else { return }
                 Log.info("retrying pending end (\(pending.rawValue))")
-                await self.end(reason: pending == .quit ? .user : pending)
+                await self.end(reason: pending == .quit ? .user : pending, isRetry: true)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -2692,12 +2747,13 @@ final class SessionManager {
         }
         guard case let .failure(refusal) = result else { return }
         switch refusal {
-        case let .lockBusy(line), let .journalUnreadable(line):
+        case let .lockBusy(line), let .journalUnreadable(line), let .lockUnavailable(line):
             audioWarning = line
         case .commandRunning:
             // Its line is `commandWarning`, which goes when the command exits.
             break
         }
+        if case .lockUnavailable = refusal { return }
         if !retrying { audioRetriesLeft = Self.audioRetryLimit }
         scheduleAudioRetry()
     }
@@ -2794,12 +2850,28 @@ final class SessionManager {
         var errors: [String] = []
         let failsBefore = failCount
         if !state.frozenProcesses.isEmpty {
-            let report = processControl.resume(state.frozenProcesses)
+            let entries = state.frozenProcesses
+            let report = processControl.resume(entries)
             // Only entries that still need a retry, or that a person has to
             // look at, stay journaled. Gone and resumed entries are done.
-            let keep = Set(report.failed + report.unverifiable + report.unobserved)
+            // The report names pids, so map each reported outcome back to
+            // the entries passed to resume, at most one entry per reported
+            // outcome, and filter on the whole entry (pid + start identity
+            // + boot session) rather than on the pid alone: an older entry
+            // for the same pid must not outlive its resume.
+            var keepCounts: [Int32: Int] = [:]
+            for pid in report.failed + report.unverifiable + report.unobserved {
+                keepCounts[pid, default: 0] += 1
+            }
+            var keepEntries: Set<FrozenProcess> = []
+            for entry in entries {
+                if let left = keepCounts[entry.pid], left > 0 {
+                    keepEntries.insert(entry)
+                    keepCounts[entry.pid] = left - 1
+                }
+            }
             clearUndone("frozen processes resumed") { s in
-                s.frozenProcesses.removeAll { !keep.contains($0.pid) }
+                s.frozenProcesses.removeAll { !keepEntries.contains($0) }
                 // Docker Desktop is frozen via its pids too; the flag is only a marker.
                 if s.frozenProcesses.isEmpty { s.dockerFrozen = false }
             }
@@ -3035,7 +3107,7 @@ final class SessionManager {
                 // Another holder of the lock, or a power command left
                 // running, skips one read, not the ones after it.
                 if !Task.isCancelled { self.scheduleKeptRecheck(after: self.keptRecheckSlowDelay) }
-            case .success, .failure(.journalUnreadable):
+            case .success, .failure(.journalUnreadable), .failure(.lockUnavailable):
                 break
             }
         }
@@ -3275,6 +3347,9 @@ final class SessionManager {
             // An expired session's end owes the sleep; the lock is free now.
             sleepClosedLidIfOwed()
         case .success(false):
+            break
+        case .failure(.lockUnavailable):
+            // A broken lock file will not heal on a timer.
             break
         case .failure:
             scheduleReconcileRetry(ticket: ticket)
@@ -3644,6 +3719,25 @@ final class SessionManager {
     /// A failed first read knows nothing new and changes nothing; only a
     /// read of 1 or a set that holds takes the warning down.
     func checkSleepHeld() async {
+        // The 30 s tick in AppServices can arrive while a check waits on the
+        // recovery lock. Coalesce all requests during that wait into one
+        // extra pass, and never block the caller (the menu or a test).
+        guard !sleepCheckInFlight else {
+            sleepCheckPending = true
+            return
+        }
+        sleepCheckInFlight = true
+        defer {
+            sleepCheckInFlight = false
+            if sleepCheckPending {
+                sleepCheckPending = false
+                Task { @MainActor [weak self] in await self?.checkSleepHeld() }
+            }
+        }
+        await performCheckSleepHeld()
+    }
+
+    private func performCheckSleepHeld() async {
         guard mayHoldSleepAgain else { return }
         do {
             if try await sleepGuard.isSleepDisabled() {
@@ -3700,7 +3794,7 @@ final class SessionManager {
         // meanwhile, or a backstop restore, leaves the bit at 0 anyway.
         guard case let .failure(refusal) = checked, maySetSleepAgain(since: ticket) else { return }
         switch refusal {
-        case let .lockBusy(line), let .journalUnreadable(line):
+        case let .lockBusy(line), let .journalUnreadable(line), let .lockUnavailable(line):
             reportSleepNotHeld("SleepDisabled reads 0: \(line)")
         case let .commandRunning(pid):
             reportSleepNotHeld("SleepDisabled reads 0: sudo pmset (pid \(pid)) still holds the recovery lock")
@@ -3780,11 +3874,15 @@ final class SessionManager {
 
     /// Restart the countdown redraw. The lid observer calls this on lid open,
     /// which wakes the displays too, so it does not wait for their wake.
+    /// `displaysAsleep` is the displays' own state, not the lid's: it stays
+    /// set until `DisplaySleepObserver` reports a wake, so an end sound or
+    /// any other display-sleep check still sees the real state. The redraw
+    /// is armed for the lid open, and restarts on the wake notification if
+    /// the displays were still asleep.
     func resumeCountdown() {
         countdownPaused = false
-        displaysAsleep = false
         refreshCountdown()
-        armCountdownTimer()
+        armCountdownTimer(ignoringDisplaysAsleep: true)
     }
 
     /// Settings calls this when the countdown style changes, so a running
@@ -3904,14 +4002,14 @@ final class SessionManager {
     /// in step with the menu bar clock. `pauseCountdown()` stops it entirely
     /// while the lid is closed, and `displaysAsleepChanged` while the
     /// displays sleep.
-    private func armCountdownTimer() {
+    private func armCountdownTimer(ignoringDisplaysAsleep: Bool = false) {
         countdownTimer?.invalidate()
         countdownTimer = nil
         // Nothing to redraw without a session. Guarding here rather than in
         // `resumeCountdown` covers every caller: a session that ends while the
         // lid is shut would otherwise leave lid-open arming a 1 Hz timer that
         // wakes the run loop forever to format an empty string.
-        guard session != nil, !displaysAsleep else { return }
+        guard session != nil, ignoringDisplaysAsleep || !displaysAsleep else { return }
         // The end time changes only with the session, so it has no tick.
         guard config.countdownStyle == .remaining else { return }
         let first = SessionMath.nextSecondBoundary(after: clock())

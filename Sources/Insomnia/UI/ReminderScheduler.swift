@@ -8,9 +8,18 @@ import UserNotifications
 final class ReminderScheduler {
     static let lead: TimeInterval = 5 * 60
 
-    private var timer: Timer?
+    /// `nonisolated(unsafe)` so `deinit` is not isolated: on macOS 26.2 the
+    /// Swift runtime aborts when running an isolated deinit.
+    nonisolated(unsafe) private var timer: Timer?
     private(set) var scheduledFor: Date?
     private var authorizationRequested = false
+
+    /// A one-shot timer with a weak self would keep firing after the
+    /// controller is gone; invalidate it on deinit.
+    deinit {
+        timer?.invalidate()
+        timer = nil
+    }
 
     /// Bundled apps only: `UNUserNotificationCenter.current()` traps when
     /// there is no bundle proxy for the process.
@@ -52,14 +61,16 @@ final class ReminderScheduler {
     private func fire(endsAt: Date) {
         scheduledFor = nil
         timer = nil
-        let body = "Sleep is restored at \(SessionMath.formatLocalDateTime(endsAt)). Extend from the menu bar."
+        let body = L10n.tr(
+            "Sleep is restored at %@. Extend from the menu bar.",
+            SessionMath.formatLocalDateTime(endsAt))
         Log.info("reminder: 5 minutes left")
         guard Self.canNotify else {
             Log.info("reminder not posted: not running from an app bundle")
             return
         }
         let content = UNMutableNotificationContent()
-        content.title = "5 minutes left"
+        content.title = L10n.tr("5 minutes left")
         content.body = body
         content.sound = .default
         let request = UNNotificationRequest(identifier: "insomnia.reminder", content: content, trigger: nil)

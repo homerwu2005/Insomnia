@@ -35,7 +35,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
 
     func openSettings() {
-        statusItem?.menuOpenSettings()
+        if let statusItem {
+            statusItem.menuOpenSettings()
+            return
+        }
+        // The app menu can be used before applicationDidFinishLaunching has
+        // created the status item. Defer to the next runloop turn so the
+        // request is not silently dropped, and fall back to the settings
+        // window if no status item could be installed.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let statusItem = self.statusItem {
+                statusItem.menuOpenSettings()
+            } else {
+                self.settingsWindow?.show()
+            }
+        }
     }
 
     override init() {
@@ -49,8 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             locationPermission = services.locationPermission
         } else {
             Log.error("live SessionManager has no AppServices; using placeholder status")
-            status = PlaceholderStatus()
-            locationPermission = LocationPermission()
+            let permission = LocationPermission()
+            status = PlaceholderStatus(locationPermission: permission)
+            locationPermission = permission
         }
         super.init()
     }
