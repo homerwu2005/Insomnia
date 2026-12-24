@@ -392,8 +392,8 @@ final class SettingsTests: XCTestCase {
             XCTAssertEqual(L10n.tr("Battery at %d%, below the %d% floor.", 20, 40), "电量 20%，低于 40% 阈值。")
             XCTAssertEqual(L10n.tr("5 minutes left"), "剩余 5 分钟")
             XCTAssertEqual(
-                L10n.tr("Sleep is restored at %@. Extend from the menu bar.", "2027-01-15 18:30"),
-                "睡眠将在 2027-01-15 18:30 恢复。可从菜单栏延长。")
+                L10n.tr("Sleep is restored at %@.", "2027-01-15 18:30"),
+                "睡眠将在 2027-01-15 18:30 恢复。")
         }
     }
 

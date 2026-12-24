@@ -1625,7 +1625,7 @@ final class RecoveryScriptTests: XCTestCase {
         var results: [(stamp: String, date: Date)] = []
         for (name, zone) in zones {
             fx.destroy()
-            fx = try ScriptFixture()
+            fx = try ScriptFixture(commandTimeout: 5)
             try fx.installMachinery()
             try fx.writeSession(endsAt: endsAt)
             try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
@@ -3601,7 +3601,7 @@ final class RecoveryScriptTests: XCTestCase {
         let json = Self.keptDisplayJournal(#""keptDisplayUnderLowPower":0.8,"keptDisplayUnderLowPowerBoot":"boot A""#)
             .replacingOccurrences(of: #""frozenProcesses":[]"#, with: frozen)
         for immutable in [false, true] {
-            let f = try ScriptFixture()
+            let f = try ScriptFixture(commandTimeout: 5)
             defer {
                 try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: f.state.path)
                 f.destroy()
@@ -6165,14 +6165,19 @@ final class RecoveryScriptTests: XCTestCase {
         try writePreviousPair()
         fx.setMode("sudo", "rule-check-hangs")
 
+        let path = try fx.slowPollingPath()
         let started = Date()
-        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester", "PATH": try fx.slowPollingPath()])
-        let elapsed = Date().timeIntervalSince(started)
+        let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester", "PATH": path])
+        let finished = Date()
+        // The installer builds and signs the fixture before checking sudo.
+        // Bound the hung check itself, excluding that unrelated setup time.
+        let marker = fx.root.appendingPathComponent("sudo.hung.pid")
+        let hungAt = try XCTUnwrap(try marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
 
         XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
         XCTAssertGreaterThan(fx.slowPolls(), 0, "the script polled through the slow sleep")
-        XCTAssertGreaterThan(elapsed, 8, "the limit, then at least two seconds after SIGTERM")
-        XCTAssertLessThan(elapsed, 15, "the 5 s limit, at most four seconds more, and a few slow polls")
+        XCTAssertGreaterThan(finished.timeIntervalSince(started), 8, "the limit, then at least two seconds after SIGTERM")
+        XCTAssertLessThan(finished.timeIntervalSince(hungAt), 15, "the 5 s limit, at most four seconds more, and a few slow polls")
         let pid = try XCTUnwrap(fx.hungPid("sudo", within: 0))
         XCTAssertTrue(r.stderr.contains("It was sent SIGTERM and is still running as pid \(pid). It is not killed"), r.stderr)
         XCTAssertTrue(fx.calls().contains("sudo SIGTERM"), "\(fx.calls())")
@@ -7042,7 +7047,9 @@ private final class ScriptFixture {
 
     private let fm = FileManager.default
 
-    init() throws {
+    // Keep the short deadline for timeout tests. Multi-step journal tests
+    // allow more time for the OS to launch fresh fake executables under load.
+    init(commandTimeout: Int = 1) throws {
         root = fm.temporaryDirectory.appendingPathComponent("insomnia-script-tests-\(UUID().uuidString)", isDirectory: true)
         home = root.appendingPathComponent("home", isDirectory: true)
         bin = root.appendingPathComponent("bin", isDirectory: true)
@@ -7058,7 +7065,7 @@ private final class ScriptFixture {
         // folder is scripts/, with Package.swift one level up.
         try "// swift-tools-version: 6.2\n".write(to: root.appendingPathComponent("repo/Package.swift"), atomically: true, encoding: .utf8)
         try writeFakes()
-        try writeScriptCopies()
+        try writeScriptCopies(commandTimeout: commandTimeout)
         try bootUUID.write(to: root.appendingPathComponent("boot.uuid"), atomically: true, encoding: .utf8)
     }
 
@@ -7201,7 +7208,7 @@ private final class ScriptFixture {
             .appendingPathComponent("scripts", isDirectory: true)
     }
 
-    private func writeScriptCopies() throws {
+    private func writeScriptCopies(commandTimeout: Int) throws {
         let src = Self.productionScripts
         let backstopText = try String(contentsOf: src.appendingPathComponent("backstop.sh"), encoding: .utf8)
         try Self.patch(backstopText, [
@@ -7217,7 +7224,7 @@ private final class ScriptFixture {
             "DATE": bin.appendingPathComponent("date").path,
             "MV": bin.appendingPathComponent("mv").path,
             "LOCK_TIMEOUT_SECONDS": "1",
-            "COMMAND_TIMEOUT_SECONDS": "1",
+            "COMMAND_TIMEOUT_SECONDS": String(commandTimeout),
             "KILL_GRACE_SECONDS": "1",
         ]).write(to: backstop, atomically: true, encoding: .utf8)
 
@@ -8893,7 +8900,7 @@ final class AppEncodedJournalScriptTests: XCTestCase {
             for record in [false, true] {
                 for legacy in [false, true] {
                     let label = "\(v.label) record \(record) legacy \(legacy)"
-                    let f = try ScriptFixture()
+                    let f = try ScriptFixture(commandTimeout: 5)
                     defer { f.destroy() }
                     let before = try await appJournal(uid: v.uid, name: v.name, record: record, legacy: legacy, boot: f.bootUUID)
                     if v.label != "plain" {
@@ -8906,7 +8913,7 @@ final class AppEncodedJournalScriptTests: XCTestCase {
 
                     XCTAssertEqual(r.status, 0, "\(label): \(r.stderr) \(f.log())")
                     XCTAssertFalse(f.exists(f.session), label)
-                    try checkUndone(f, before: before, label)
+                    try checkUndone(f, before: before, "\(label): \(f.log())")
 
                     let h = Harness()
                     defer { h.home.destroy() }
@@ -8935,7 +8942,7 @@ final class AppEncodedJournalScriptTests: XCTestCase {
                 for legacy in [false, true] {
                     for purge in [false, true] {
                         let label = "\(v.label) record \(record) legacy \(legacy) purge \(purge)"
-                        let f = try ScriptFixture()
+                        let f = try ScriptFixture(commandTimeout: 5)
                         defer { f.destroy() }
                         let before = try await appJournal(uid: v.uid, name: v.name, record: record, legacy: legacy, boot: f.bootUUID)
                         try f.installMachinery()
@@ -8950,7 +8957,7 @@ final class AppEncodedJournalScriptTests: XCTestCase {
                         XCTAssertTrue(f.exists(f.sudoers), label)
                         XCTAssertFalse(r.stderr.contains("malformed"), "\(label): \(r.stderr)")
                         XCTAssertTrue(r.stderr.contains("audio") || r.stdout.contains("audio"), "\(label): \(r.stdout) \(r.stderr)")
-                        try checkUndone(f, before: before, label)
+                        try checkUndone(f, before: before, "\(label): \(f.log())")
                     }
                 }
             }

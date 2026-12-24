@@ -49,16 +49,16 @@ final class SessionCommandTests: XCTestCase {
     // MARK: Request format
 
     func testCommandsRoundTripThroughTheirText() {
-        let commands: [SessionCommand] = [.start(seconds: 7200), .extend(seconds: 600), .end]
+        let commands: [SessionCommand] = [.start(seconds: 7200), .status, .end]
         for command in commands {
             XCTAssertEqual(SessionCommand(text: command.text), command, command.text)
         }
-        XCTAssertEqual(commands.map(\.text), ["start 7200", "extend 600", "end"])
+        XCTAssertEqual(commands.map(\.text), ["start 7200", "status", "end"])
     }
 
     func testMalformedCommandsAreRefused() {
         let texts = [
-            "", "start", "start 0", "start -5", "start 1.5", "start +5", "start 2147483648", "extend abc",
+            "", "start", "start 0", "start -5", "start 1.5", "start +5", "start 2147483648", "extend 600",
             "stop", "start 7200 3", "end now", "start  7200", "END", "start 1h",
         ]
         for text in texts {
@@ -92,64 +92,13 @@ final class SessionCommandTests: XCTestCase {
         XCTAssertEqual(again, SessionCommand.alreadyRunning)
         XCTAssertEqual(m.session, session, "a second start changes nothing")
 
-        let extended = await m.run(.extend(seconds: 600))
-        XCTAssertNil(extended)
-        XCTAssertEqual(m.session?.endsAt, session.endsAt.addingTimeInterval(600))
-
         let ended = await m.run(.end)
         XCTAssertNil(ended)
         XCTAssertNil(m.session)
         XCTAssertNil(try h.store.loadSession())
 
-        let extendNothing = await m.run(.extend(seconds: 600))
-        XCTAssertEqual(extendNothing, "no session is running")
         let endNothing = await m.run(.end)
         XCTAssertNil(endNothing, "ending with no session is already done")
-    }
-
-    /// At the cap an extension moves nothing, so the command line hears
-    /// that instead of a success.
-    func testAnExtendAtTheCapIsNotReportedAsDone() async throws {
-        let m = h.makeManager()
-        let started = await m.run(.start(seconds: Int(m.config.maxDuration)))
-        XCTAssertNil(started)
-        let endsAt = try XCTUnwrap(m.session?.endsAt)
-        let answer = await m.run(.extend(seconds: 3600))
-        XCTAssertEqual(answer, "the session was not extended; it may already be as long as a session can be")
-        XCTAssertEqual(m.session?.endsAt, endsAt)
-    }
-
-    /// The cap moves with the clock, so an extend at the cap a moment later
-    /// still nudges the end out by that moment. That is no extension either;
-    /// once the clock has moved a second or more, the end moves as far and
-    /// it is.
-    func testAnExtendAtTheCapAMomentLaterIsNotReportedAsDone() async throws {
-        let m = h.makeManager()
-        let started = await m.run(.start(seconds: Int(m.config.maxDuration)))
-        XCTAssertNil(started)
-        let endsAt = try XCTUnwrap(m.session?.endsAt)
-
-        h.clock.advance(0.1)
-        let nudged = await m.run(.extend(seconds: 3600))
-        XCTAssertEqual(nudged, "the session was not extended; it may already be as long as a session can be")
-        XCTAssertEqual(try XCTUnwrap(m.session?.endsAt).timeIntervalSince(endsAt), 0.1, accuracy: 0.001)
-
-        h.clock.advance(60)
-        let aMinuteLater = await m.run(.extend(seconds: 3600))
-        XCTAssertNil(aMinuteLater, "the cap moved a minute, and the end with it")
-        XCTAssertEqual(m.session?.endsAt, h.clock.now.addingTimeInterval(m.config.maxDuration))
-    }
-
-    /// The smallest request, one second, still counts below the cap.
-    func testAOneSecondExtendIsReportedAsDone() async throws {
-        let m = h.makeManager()
-        let started = await m.run(.start(seconds: 3600))
-        XCTAssertNil(started)
-        let endsAt = try XCTUnwrap(m.session?.endsAt)
-        h.clock.advance(0.25)
-        let answer = await m.run(.extend(seconds: 1))
-        XCTAssertNil(answer)
-        XCTAssertEqual(m.session?.endsAt, endsAt.addingTimeInterval(1))
     }
 
     func testAFailedStartAnswersWithTheReason() async throws {
@@ -205,19 +154,16 @@ final class SessionCommandTests: XCTestCase {
     // in the queue runs once that end has, and makes a new session, instead
     // of being refused for the session the end is about to stop.
     func testAStartSentAfterAQueuedEndStartsANewSession() async throws {
-        let m = h.makeManager()
+        let waits = HeldLockWaits()
+        let m = h.makeManager(acquireRecoveryLock: { try await waits.acquire($0, timeout: $1) })
         let first = await m.run(.start(seconds: 3600))
         XCTAssertNil(first)
         let gate = AsyncGate()
-        h.backstop.armGate = gate
-
-        let extend = Task { await m.run(.extend(seconds: 600)) }
-        await gate.waitUntilStarted()
+        waits.holdNext(until: gate, then: .take)
         let end = await runUntilSuspended { await m.run(.end) }
         let start = await runUntilSuspended { await m.run(.start(seconds: 7200)) }
         await gate.open()
 
-        _ = await extend.value
         let endAnswer = await end.value
         let startAnswer = await start.value
         XCTAssertNil(endAnswer)
@@ -408,7 +354,7 @@ final class SessionCommandTests: XCTestCase {
         let output = try XCTUnwrap(commandLine(["end"], app: app, runningApp: .older))
 
         XCTAssertEqual(output.status, 1)
-        XCTAssertTrue(output.lines.first?.contains("version without --session") == true, "\(output.lines)")
+        XCTAssertTrue(output.lines.first?.contains("incompatible version of --session") == true, "\(output.lines)")
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("9-9")))
     }
 
@@ -426,7 +372,7 @@ final class SessionCommandTests: XCTestCase {
         let app = FakeRunningApp()
         app.answer = nil
 
-        let output = try XCTUnwrap(commandLine(["extend", "600"], app: app))
+        let output = try XCTUnwrap(commandLine(["start", "600"], app: app))
 
         XCTAssertEqual(output.status, 1)
         XCTAssertTrue(output.lines.first?.contains("did not answer") == true, "\(output.lines)")
@@ -445,7 +391,37 @@ final class SessionCommandTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: h.home.paths.sessionCommandRequest("1-1"), encoding: .utf8), "start 60")
     }
 
-    func testStatusReadsTheSessionFileAndSendsNothing() throws {
+    func testStatusTracksWorkdayWaitingAndStopping() async throws {
+        h.clock.now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-19T12:00:00Z"))
+        let m = h.makeManager(workdayTimeZone: { TimeZone(identifier: "UTC")! })
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        let app = FakeRunningApp()
+        let request = SessionRequest(command: .status, id: "1-2")
+        await m.serve(request)
+        XCTAssertEqual(try reply("1-2")?.status, "no session is running")
+        m.startWorkdayMode()
+        await m.serve(request)
+        app.answer = try reply("1-2")
+        XCTAssertEqual(commandLine(["status"], app: app, runningApp: .current),
+                       .init(lines: ["workday waiting until 2026-12-21 07:00"], status: 0))
+        XCTAssertEqual(app.requests, ["status"])
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertTrue(h.guardFake.calls.isEmpty)
+        _ = await m.run(.end)
+        await m.serve(request)
+        XCTAssertEqual(try reply("1-2")?.status, "no session is running")
+    }
+
+    func testLiveStatusReportsActiveSession() async throws {
+        let m = h.makeManager(workdayTimeZone: { TimeZone(identifier: "UTC")! })
+        await m.start(duration: 3600)
+        await m.serve(SessionRequest(command: .status, id: "1-2"))
+        let end = SessionMath.formatLocalDateTime(h.clock.now.addingTimeInterval(3600), timeZone: utc)
+        XCTAssertEqual(try reply("1-2")?.status, "running until \(end) (1h left)")
+        _ = await m.run(.end)
+    }
+
+    func testOfflineStatusReadsTheSessionFileAndSendsNothing() throws {
         XCTAssertEqual(commandLine(["status"]), .init(lines: ["no session is running"], status: 0))
 
         let now = h.clock.now
@@ -462,7 +438,7 @@ final class SessionCommandTests: XCTestCase {
     }
 
     func testUsageErrorsExit64AndOtherArgumentsAreNotThisMode() {
-        for words in [[], ["start"], ["start", "0"], ["start", "1h"], ["stop"], ["status", "now"], ["end", "now"]] {
+        for words in [[], ["extend", "600"], ["start"], ["start", "0"], ["start", "1h"], ["stop"], ["status", "now"], ["end", "now"]] {
             XCTAssertEqual(commandLine(words)?.status, SessionCommandLine.usageStatus, "\(words)")
         }
         XCTAssertNil(SessionCommandLine.run(["--resume-frozen", "5"], paths: h.home.paths))

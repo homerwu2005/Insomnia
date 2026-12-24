@@ -69,7 +69,7 @@ the real-Mac check, and no Developer ID identity is implied.
 Session {
   startedAt:   Date
   endsAt:      Date          // the only thing that keeps sleep disabled
-  extendedBy:  [TimeInterval]
+  extensions:  []            // empty on disk for recovery agent compatibility
 }
 
 RuntimeState {                // everything Insomnia changed and must undo
@@ -149,17 +149,15 @@ recovery; newly written journals use `frozenProcesses`.
 - An end that cannot finish stays pending until a retry finishes it. One
   that changed nothing (a busy recovery lock, an unreadable state.json, a
   `sudo pmset` still holding the lock) leaves the session active. While an
-  end is pending, a start and an extend are both refused at once with a
-  reason, in every style and from `--session`, because the retry would end
-  any time added. An extend asked for while that end still ran waits
-  behind it and is refused the same way. The reason goes away once the
+  end is pending, a new start is refused immediately because a retry
+  could end the new session. The reason goes away once the
   end restores sleep or leaves the rest to the recovery agent, unless a
   newer error has replaced it.
 - Quitting Insomnia always ends the session. There is no "keep awake after quit".
-- `Insomnia --session start <seconds> | extend <seconds> | end | status` runs
+- `Insomnia --session start <seconds> | end | status` runs
   the same actions from a script or an agent (`SessionCommand.swift`). Each
   command line writes its own request file, `session-command.<id>.request`
-  in the support directory, holding `start <seconds>`, `extend <seconds>`
+  in the support directory, holding `start <seconds>`, `status`
   or `end`, so no two command lines share a path. The running app watches
   the directory, claims each file by renaming it, runs the requests oldest
   first like the matching menu action (`end` is always a full end, which
@@ -168,7 +166,10 @@ recovery; newly written journals use `frozenProcesses`.
   app's reason and exits 0 or 1. A request that nothing claims within 2 s
   is taken back, because the app is not running, and a request older than
   5 s when the app reads it is dropped, so one left behind never starts a
-  session later. `status` only reads session.json. The
+  session later. In protocol version 2, `status` asks the running app for
+  the active session, Workday waiting (including the next scheduled check
+  when known), or idle. Without a compatible running app it reads only
+  session.json. Workday mode is never persisted. The
   file is the same trust boundary as config.json: only this user can write
   the directory, and anyone who can write it already controls the app. The
   bundle declares the interface as `InsomniaSessionCommandVersion` in its
@@ -201,8 +202,8 @@ recovery; newly written journals use `frozenProcesses`.
   tries again. A resume at launch that fails, or stops at a `sudo pmset`
   still running, drops the session and any hold the toggle took
   meanwhile, before the restore waits on a command. The
-  assertion also times out at the session's deadline (`TimeoutActionTurnOff`), and an extension moves the
-  timeout, so an app that hangs can't keep the screen unlocked past the
+  assertion also times out at the session's deadline (`TimeoutActionTurnOff`),
+  so an app that hangs can't keep the screen unlocked past the
   deadline while the backstop restores sleep. No
   root, no journal entry: the assertion belongs to the process, so macOS
   drops it when the app quits or crashes, and the backstop has nothing to
@@ -895,7 +896,8 @@ ends owe nothing.
   the login Keychain (generic-password service `insomnia-hotspot`, account =
   SSID) and is never placed in process arguments. Retry with backoff (5 s,
   10 s, 20 s, 30 s, then every 30 s) until the path is satisfied or the
-  session ends.
+  session ends. Retry deadlines use monotonic uptime. An early timer
+  schedules the remaining delay without consuming a join attempt.
 - The Keychain item is created with an access list naming only the saving
   build (`SecAccessCreate` with the running code as the sole trusted
   application; under ad-hoc signing that is the build's cdhash). Reads run
@@ -1106,7 +1108,7 @@ journal and owes no check.
 Backstop, independent of the app:
 
 - The agent reads the saved deadline; recurring recovery checks avoid replacing
-  the loaded job for every extension and allow retries after a failure.
+  the loaded job between sessions and allow retries after a failure.
 - Between sessions the agent's run ends early. With no `session.json` and a
   `state.json` that is exactly the clean journal the app writes,
   `backstop.sh` exits 0 before the lock and without `plutil`. Any other
@@ -1330,7 +1332,7 @@ Backstop, independent of the app:
 
 ### 9. Notifications
 
-`UNUserNotificationCenter`: session ended (with reason), extend reminder 5
+`UNUserNotificationCenter`: session ended (with reason), session reminder 5
 minutes before end, battery floor reached, battery unreadable twice in a row,
 thermal action taken, network gap recovered (with nudge summary), sleep
 restored by backstop, sleep disabled by something other than Insomnia

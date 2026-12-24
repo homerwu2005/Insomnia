@@ -132,28 +132,6 @@ final class RecoverySafetyTests: XCTestCase {
         XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
     }
 
-    /// End requested while extend waits on launchd. The extend must not
-    /// write the session back after the end removed it.
-    func testEndDuringExtendMustNotResurrectSession() async throws {
-        let m = h.makeManager()
-        await m.start(duration: 3600)
-        let gate = AsyncGate()
-        h.backstop.armGate = gate
-
-        let extend = Task { await m.extend(by: 3600) }
-        await gate.waitUntilStarted()
-        let end = await runUntilSuspended { await m.end(reason: .user) }
-        await gate.open()
-        await extend.value
-        _ = await end.value
-
-        XCTAssertNil(m.session, "session resurrected by the late extend")
-        XCTAssertNil(try h.store.loadSession(), "session.json rewritten after the end deleted it")
-        XCTAssertFalse(h.guardFake.sleepDisabled)
-        XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
-        XCTAssertNil(m.scheduledDeadline)
-    }
-
     /// The deadline passes while reconcile's `disablesleep 1` for the
     /// session on disk is still running. The end waits for it, so its
     /// `disablesleep 0` lands last and nothing stays journaled.
@@ -513,73 +491,6 @@ final class RecoverySafetyTests: XCTestCase {
         XCTAssertEqual(h.backstop.arms, 1)
     }
 
-    /// The same end leaves the session active, and its retry would end it
-    /// with any time added. An extend is refused at once, as a start is,
-    /// without joining the queue: with the lock still busy it says why
-    /// rather than waiting for the lock, and with the lock free (before
-    /// the retry) it moves nothing.
-    func testExtendIsRefusedWhileAnEndIsPending() async throws {
-        let m = h.makeManager()
-        await m.start(duration: 3600)
-        let session = try XCTUnwrap(m.session)
-        let held = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
-        let locked = await m.end(reason: .user)
-        XCTAssertEqual(locked, .locked)
-
-        let whileBusy = await m.tryExtend(by: 1800)
-        XCTAssertFalse(whileBusy)
-        XCTAssertEqual(m.lastError, SessionManager.extendEndPendingRefusal, "refused for the lock, not for the end")
-        held.release()
-
-        let extended = await m.tryExtend(by: 1800)
-        XCTAssertFalse(extended, "the extend went through over a pending end")
-        XCTAssertEqual(m.lastError, SessionManager.extendEndPendingRefusal)
-        let reply = await m.run(.extend(seconds: 1800))
-        XCTAssertEqual(reply, SessionManager.extendEndPendingRefusal, "--session extend gives no reason")
-        XCTAssertEqual(m.session, session)
-        XCTAssertEqual(try h.store.loadSession(), session)
-        XCTAssertEqual(m.scheduledDeadline, session.endsAt)
-        XCTAssertEqual(h.backstop.arms, 1)
-        XCTAssertEqual(m.pendingEnd, .user)
-    }
-
-    /// An extend asked for while an end waits for the lock passes the
-    /// first check and queues behind the end. The end gives up with the
-    /// session still active and leaves itself to its retry; the lock frees
-    /// before the extend takes it. The extend is refused there, inside its
-    /// transaction. The test holds both waits for the lock and ends each
-    /// one itself, so nothing depends on how long a wait lasts.
-    func testExtendQueuedBehindAnEndThatIsLeftPendingIsRefused() async throws {
-        let waits = HeldLockWaits()
-        let m = h.makeManager(acquireRecoveryLock: { try await waits.acquire($0, timeout: $1) })
-        await m.start(duration: 3600)
-        let session = try XCTUnwrap(m.session)
-        let held = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
-        let endGivesUp = AsyncGate()
-        let extendTakesIt = AsyncGate()
-        waits.holdNext(until: endGivesUp, then: .giveUp)
-        waits.holdNext(until: extendTakesIt, then: .take)
-
-        let end = await runUntilSuspended { await m.end(reason: .user) }
-        let extend = await runUntilSuspended { await m.tryExtend(by: 1800) }
-        XCTAssertNil(m.pendingEnd, "the end was pending before the extend was asked for")
-        await endGivesUp.open()
-        let outcome = await end.value
-        XCTAssertEqual(outcome, .locked)
-        XCTAssertEqual(m.pendingEnd, .user)
-        held.release()
-        await extendTakesIt.open()
-        let extended = await extend.value
-
-        XCTAssertEqual(waits.holdsLeft, 0, "the end or the extend did not wait for the lock through the test")
-        XCTAssertFalse(extended, "the extend went through over a pending end")
-        XCTAssertEqual(m.lastError, SessionManager.extendEndPendingRefusal)
-        XCTAssertEqual(m.session, session)
-        XCTAssertEqual(try h.store.loadSession(), session)
-        XCTAssertEqual(m.scheduledDeadline, session.endsAt)
-        XCTAssertEqual(h.backstop.arms, 1, "the extend went on to confirm the agent")
-        XCTAssertEqual(m.pendingEnd, .user)
-    }
 
     /// The lines the right-click menu shows, without the warning sign the
     /// menu draws in front of an error.
@@ -591,16 +502,16 @@ final class RecoverySafetyTests: XCTestCase {
 
     /// The refusal says the end is retried. Once the retry restores sleep
     /// it is not, and the line goes from the right-click menu.
-    func testAnExtendRefusedForAPendingEndIsClearedWhenItsRetryRestoresSleep() async throws {
+    func testAStartRefusedForAPendingEndIsClearedWhenItsRetryRestoresSleep() async throws {
         let m = h.makeManager()
         await m.start(duration: 3600)
         let held = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
         let locked = await m.end(reason: .user)
         XCTAssertEqual(locked, .locked)
         held.release()
-        let extended = await m.tryExtend(by: 1800)
-        XCTAssertFalse(extended)
-        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.extendEndPendingRefusal }.count, 1)
+        let started = await m.tryStart(duration: 1800)
+        XCTAssertFalse(started)
+        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.endPendingRefusal }.count, 1)
 
         // What the retry timer runs.
         let retried = await m.end(reason: .user)
@@ -609,7 +520,7 @@ final class RecoverySafetyTests: XCTestCase {
         XCTAssertFalse(m.isActive)
         XCTAssertFalse(h.guardFake.sleepDisabled)
         XCTAssertNil(m.lastError, "the refusal outlived the end it waited for")
-        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.extendEndPendingRefusal }, [])
+        XCTAssertEqual(shownLines(m).filter { $0 == SessionManager.endPendingRefusal }, [])
     }
 
     /// The retry's `disablesleep 0` fails and the end is left to the
@@ -621,9 +532,9 @@ final class RecoverySafetyTests: XCTestCase {
         let locked = await m.end(reason: .user)
         XCTAssertEqual(locked, .locked)
         held.release()
-        let extended = await m.tryExtend(by: 1800)
-        XCTAssertFalse(extended)
-        XCTAssertEqual(m.lastError, SessionManager.extendEndPendingRefusal)
+        let started = await m.tryStart(duration: 1800)
+        XCTAssertFalse(started)
+        XCTAssertEqual(m.lastError, SessionManager.endPendingRefusal)
 
         h.guardFake.throwOn = ["disablesleep 0"]
         let retried = await m.end(reason: .user)

@@ -206,7 +206,8 @@ final class NetworkFailoverCancellationTests: XCTestCase {
         config.hotspotSSID = "Phone"
         let clock = self.clock!
         return NetworkFailover(paths: home.paths, keychain: keychain, hotspotJoiner: joiner,
-            notifier: notifier, wifiInterface: "en0", clock: { clock.now }) { config }
+            notifier: notifier, wifiInterface: "en0", clock: { clock.now },
+            uptime: { clock.now.timeIntervalSinceReferenceDate }) { config }
     }
 
     /// A retry tick yields `[.joinHotspot, .scheduleRetry]`. If the session

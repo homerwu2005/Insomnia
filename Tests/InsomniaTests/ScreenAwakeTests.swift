@@ -148,7 +148,7 @@ final class ScreenAwakeTests: XCTestCase {
         let later = deadline.addingTimeInterval(1800)
         XCTAssertTrue(awake.hold(until: later, now: now.addingTimeInterval(600)))
 
-        XCTAssertEqual(fake.created.count, 1, "an extension keeps the one assertion")
+        XCTAssertEqual(fake.created.count, 1, "a timeout update keeps the one assertion")
         XCTAssertEqual(fake.renewed, [41: [4800]])
         XCTAssertEqual(awake.heldUntil, later)
     }
@@ -321,21 +321,6 @@ final class SessionScreenAwakeTests: XCTestCase {
         XCTAssertEqual(m.lastError, "something else failed later")
     }
 
-    /// An extension moves the hold's timeout to the new deadline, so the
-    /// display stays on for the time added.
-    func testAnExtensionMovesTheTimeoutToTheNewDeadline() async {
-        let m = make()
-        await m.start(duration: 3600)
-        h.clock.now = h.clock.now.addingTimeInterval(600)
-
-        await m.extend(by: 1800)
-
-        XCTAssertEqual(m.session?.endsAt, h.clock.now.addingTimeInterval(4800))
-        XCTAssertTrue(m.screenAwakeHeld)
-        XCTAssertEqual(fake.created.count, 1)
-        XCTAssertEqual(fake.renewed, [41: [4800]])
-    }
-
     /// An end request does not leave the toggle dead for the next session.
     func testANewSessionAfterAnEndHoldsAgain() async {
         let m = make()
@@ -416,25 +401,6 @@ final class SessionScreenAwakeTests: XCTestCase {
         XCTAssertNil(m.lastError, "the menu line goes once the hold is taken")
     }
 
-    /// An extension whose timeout move macOS refuses says so in the menu.
-    /// The hold stays at the old deadline, and the next sync moves it.
-    func testARefusedMoveOnAnExtensionIsShownInTheMenu() async {
-        let m = make()
-        await m.start(duration: 3600)
-        fake.failRenew = true
-
-        await m.extend(by: 1800)
-
-        XCTAssertTrue(m.screenAwakeHeld)
-        XCTAssertTrue(m.lastError?.contains("could not hold the display on") == true, m.lastError ?? "")
-
-        fake.failRenew = false
-        m.syncScreenAwake()
-
-        XCTAssertEqual(fake.renewed, [41: [5400]])
-        XCTAssertNil(m.lastError, "the menu line goes once the timeout moves")
-    }
-
     /// The Settings toggle takes the hold while a relaunch resumes the
     /// session, and the resume then fails to arm the agent and ends. The
     /// hold goes before the end waits on the restore's `sudo pmset`.
@@ -479,18 +445,6 @@ final class SessionScreenAwakeTests: XCTestCase {
         m.config.keepScreenAwake = false
         m.syncScreenAwake()
         XCTAssertEqual(m.lastError, "something else failed later")
-    }
-
-    /// Once something else clears the menu, a hold that still fails shows
-    /// its line again.
-    func testAHoldThatStillFailsAfterAnExtensionIsShownAgain() async {
-        let m = make()
-        fake.failCreate = true
-        await m.start(duration: 3600)
-
-        await m.extend(by: 1800)
-
-        XCTAssertTrue(m.lastError?.contains("could not hold the display on") == true, m.lastError ?? "")
     }
 
     /// The session ends while the hold line is up: the release takes the

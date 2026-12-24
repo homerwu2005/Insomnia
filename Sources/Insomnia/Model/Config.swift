@@ -51,7 +51,7 @@ struct Config: Codable, Equatable, Sendable {
     var workdayEndHour: Int = 19
     /// What the menu bar countdown reads during a session.
     var countdownStyle: CountdownStyle = .remaining
-    /// Hard ceiling on a session, including extensions. 30 days.
+    /// Hard ceiling on a session. 30 days.
     var maxDuration: TimeInterval = 30 * 24 * 3600
     /// Hold the display awake for the whole session (`ScreenAwake`), so it
     /// never idles off and the screen never locks while idle as agents

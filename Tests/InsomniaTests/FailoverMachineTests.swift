@@ -62,33 +62,34 @@ final class FailoverMachineTests: XCTestCase {
 
     func testShortBlipDoesNotJoin() {
         var m = FailoverMachine()
-        XCTAssertEqual(m.pathUnsatisfied(at: t0), [.scheduleRetry(after: 5)])
+        XCTAssertEqual(m.pathUnsatisfied(at: t0, uptime: 0), [.scheduleRetry(after: 5)])
         // Satisfied again after 3 s: the driver cancels the timer; the
         // machine reports the recovery and no join ever happened.
         XCTAssertEqual(m.pathSatisfied(at: t0.addingTimeInterval(3)), [.recovered(start: t0, gap: 3)])
         XCTAssertFalse(m.inOutage)
         XCTAssertEqual(m.joins, 0)
         // A stale timer firing after recovery is ignored.
-        XCTAssertEqual(m.timerFired(at: t0.addingTimeInterval(5)), [])
+        XCTAssertEqual(m.timerFired(uptime: 5), [])
     }
 
     func testTimerBeforeInitialDelayDoesNotJoin() {
         var m = FailoverMachine()
-        XCTAssertEqual(m.pathUnsatisfied(at: t0), [.scheduleRetry(after: 5)])
-        XCTAssertEqual(m.timerFired(at: t0.addingTimeInterval(4.999)), [])
+        XCTAssertEqual(m.pathUnsatisfied(at: t0, uptime: 0), [.scheduleRetry(after: 5)])
+        XCTAssertEqual(m.timerFired(uptime: 4), [.scheduleRetry(after: 1)])
+        XCTAssertEqual(m.joins, 0)
         XCTAssertEqual(
-            m.timerFired(at: t0.addingTimeInterval(5)),
+            m.timerFired(uptime: 5),
             [.joinHotspot, .scheduleRetry(after: 5)]
         )
     }
 
     func testLongOutageJoinsThenBacksOff() {
         var m = FailoverMachine()
-        XCTAssertEqual(m.pathUnsatisfied(at: t0), [.scheduleRetry(after: 5)])
+        XCTAssertEqual(m.pathUnsatisfied(at: t0, uptime: 0), [.scheduleRetry(after: 5)])
         var t = t0.addingTimeInterval(5)
         var delays: [TimeInterval] = []
         for _ in 0..<7 {
-            let out = m.timerFired(at: t)
+            let out = m.timerFired(uptime: t.timeIntervalSince(t0))
             XCTAssertEqual(out.first, .joinHotspot)
             guard case let .scheduleRetry(after)? = out.last else { return XCTFail("expected retry") }
             delays.append(after)
@@ -103,8 +104,8 @@ final class FailoverMachineTests: XCTestCase {
 
     func testRepeatedUnsatisfiedDuringOutageIsIgnored() {
         var m = FailoverMachine()
-        _ = m.pathUnsatisfied(at: t0)
-        XCTAssertEqual(m.pathUnsatisfied(at: t0.addingTimeInterval(1)), [])
+        _ = m.pathUnsatisfied(at: t0, uptime: 0)
+        XCTAssertEqual(m.pathUnsatisfied(at: t0.addingTimeInterval(1), uptime: 1), [])
         XCTAssertEqual(m.outageStart, t0)
     }
 
@@ -171,7 +172,8 @@ final class FailoverMachineTests: XCTestCase {
                 }
                 return "Hardware Port: Wi-Fi\nDevice: en0\n"
             },
-            clock: { clock.now }
+            clock: { clock.now },
+            uptime: { clock.now.timeIntervalSinceReferenceDate }
         ) { config }
 
         // The first lookup fails, as if start() ran while networksetup failed.
@@ -247,6 +249,86 @@ final class NetworkFailoverDriverTests: XCTestCase {
 
     override func setUp() async throws { home = TempHome() }
     override func tearDown() async throws { home.destroy() }
+
+    func testRecoveryDuringInterfaceLookupDoesNotArmAStaleRetry() async {
+        let gate = AsyncGate()
+        let n = NetworkFailover(
+            paths: home.paths, notifier: RecordingNotifier(),
+            listHardwarePorts: {
+                await gate.wait()
+                return "Hardware Port: Wi-Fi\nDevice: en0\n"
+            }
+        ) { Config() }
+        defer { n.stop() }
+        let outage = Task { await n.simulate(satisfied: false) }
+        await gate.waitUntilStarted()
+        await n.simulate(satisfied: true)
+        await gate.open()
+        await outage.value
+        XCTAssertFalse(n.machine.inOutage)
+        XCTAssertNil(n.retryTimer)
+    }
+
+    func testRecoveryBeforeEarlyTickIsAppliedCancelsTheRetry() async {
+        let n = NetworkFailover(
+            paths: home.paths, notifier: RecordingNotifier(), wifiInterface: "en0", uptime: { 0 }
+        ) { Config() }
+        defer { n.stop() }
+        await n.simulate(satisfied: false)
+        let tick = n.fireTimer()
+        await n.simulate(satisfied: true)
+        await tick.value
+        XCTAssertNil(n.retryTimer)
+    }
+
+    func testEarlyTicksRearmAcrossClockChangesAndStopOnRecovery() async throws {
+        let wall = FakeClock(Date(timeIntervalSince1970: 1_800_000_000))
+        let elapsed = Locked<TimeInterval>(0)
+        let keychain = FakeKeychainStore()
+        try keychain.set(service: KeychainStore.service, account: "Phone", value: "secret")
+        let joiner = RecordingHotspotJoiner()
+        let n = NetworkFailover(
+            paths: home.paths, keychain: keychain, hotspotJoiner: joiner,
+            notifier: RecordingNotifier(), wifiInterface: "en0",
+            clock: { wall.now }, uptime: { elapsed.value }
+        ) {
+            var config = Config()
+            config.hotspotSSID = "Phone"
+            return config
+        }
+        defer { n.stop() }
+
+        await n.simulate(satisfied: false)
+        let initial = try XCTUnwrap(n.retryTimer)
+        wall.advance(-3600)
+        elapsed.value = 4
+        await n.fireTimer().value
+        XCTAssertFalse(initial.isValid)
+        XCTAssertTrue(try XCTUnwrap(n.retryTimer).isValid)
+        XCTAssertEqual(n.machine.nextAttemptUptime, 5)
+        XCTAssertTrue(joiner.calls.isEmpty)
+
+        elapsed.value = 5
+        await n.fireTimer().value
+        XCTAssertEqual(joiner.calls.count, 1)
+        wall.advance(3600)
+        elapsed.value = 7
+        await n.fireTimer().value
+        XCTAssertEqual(joiner.calls.count, 1)
+        XCTAssertEqual(n.machine.nextAttemptUptime, 10)
+        XCTAssertTrue(try XCTUnwrap(n.retryTimer).isValid)
+
+        elapsed.value = 10
+        await n.fireTimer().value
+        XCTAssertEqual(joiner.calls.count, 2)
+        XCTAssertEqual(n.machine.nextAttemptUptime, 20)
+        await n.simulate(satisfied: true)
+        XCTAssertNil(n.retryTimer)
+        elapsed.value = 20
+        await n.fireTimer().value
+        XCTAssertNil(n.retryTimer)
+        XCTAssertEqual(joiner.calls.count, 2)
+    }
 
     /// Runs the machine through the real driver's recovery path via the
     /// `onRecovered`/nudge/notify plumbing by exercising a NetworkFailover
@@ -392,7 +474,8 @@ final class NetworkFailoverDriverTests: XCTestCase {
             hotspotJoiner: joiner,
             notifier: notifier,
             wifiInterface: "en0",
-            clock: { clock.now }
+            clock: { clock.now },
+            uptime: { clock.now.timeIntervalSinceReferenceDate }
         ) {
             joining.fulfill()
             return config
@@ -558,7 +641,8 @@ final class NetworkFailoverDriverTests: XCTestCase {
             hotspotJoiner: joiner,
             notifier: notifier,
             wifiInterface: "en0",
-            clock: { clock.now }
+            clock: { clock.now },
+            uptime: { clock.now.timeIntervalSinceReferenceDate }
         ) {
             joining.fulfill()
             var config = Config()
@@ -585,7 +669,8 @@ final class NetworkFailoverDriverTests: XCTestCase {
             hotspotJoiner: joiner,
             notifier: notifier,
             wifiInterface: "en0",
-            clock: { clock.now }
+            clock: { clock.now },
+            uptime: { clock.now.timeIntervalSinceReferenceDate }
         ) {
             var config = Config()
             config.hotspotSSID = hotspot.value

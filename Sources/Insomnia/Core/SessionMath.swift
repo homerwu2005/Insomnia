@@ -119,19 +119,6 @@ enum SessionMath {
         Session(startedAt: now, endsAt: endsAt(start: now, duration: duration, maxDuration: maxDuration))
     }
 
-    /// Push `endsAt` out by `extra` seconds, never past `now + maxDuration`.
-    /// Extending an already-expired session restarts the countdown from `now`.
-    static func extended(_ session: Session, by extra: TimeInterval, now: Date, maxDuration: TimeInterval) -> Session {
-        let base = max(session.endsAt, now)
-        let ceiling = now.addingTimeInterval(max(maxDuration, minimumDuration))
-        let proposed = base.addingTimeInterval(max(extra, 0))
-        let newEnd = min(proposed, ceiling)
-        var s = session
-        s.extensions.append(newEnd.timeIntervalSince(session.endsAt))
-        s.endsAt = newEnd
-        return s
-    }
-
     /// Seconds from `now` to `endsAt`, floored at zero.
     static func remaining(until endsAt: Date, at now: Date) -> TimeInterval {
         max(endsAt.timeIntervalSince(now), 0)

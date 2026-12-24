@@ -334,7 +334,7 @@ final class OwnerOnlyTests: XCTestCase {
         let store = Store(paths: home.paths)
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-        try store.saveSession(Session(startedAt: t0, endsAt: t0.addingTimeInterval(3600), extensions: []))
+        try store.saveSession(Session(startedAt: t0, endsAt: t0.addingTimeInterval(3600)))
         try store.saveState(RuntimeState())
         try store.saveConfig(Config())
 

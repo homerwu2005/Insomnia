@@ -5,7 +5,7 @@ import Security
 // MARK: - Pure state machine (spec section 7)
 
 /// Drives hotspot failover from three events. No clocks, no timers, no I/O:
-/// the driver owns those and feeds `Date`s in.
+/// the driver supplies wall time for handoff logs and monotonic uptime for retries.
 struct FailoverMachine: Sendable, Equatable {
     enum Output: Sendable, Equatable {
         case joinHotspot
@@ -20,7 +20,7 @@ struct FailoverMachine: Sendable, Equatable {
 
     private(set) var outageStart: Date?
     private(set) var joins: Int = 0
-    private(set) var nextAttemptAt: Date?
+    private(set) var nextAttemptUptime: TimeInterval?
 
     var inOutage: Bool { outageStart != nil }
 
@@ -28,11 +28,11 @@ struct FailoverMachine: Sendable, Equatable {
         backoff[min(max(n - 1, 0), backoff.count - 1)]
     }
 
-    mutating func pathUnsatisfied(at now: Date) -> [Output] {
+    mutating func pathUnsatisfied(at now: Date, uptime: TimeInterval) -> [Output] {
         guard outageStart == nil else { return [] }
         outageStart = now
         joins = 0
-        nextAttemptAt = now.addingTimeInterval(Self.initialDelay)
+        nextAttemptUptime = uptime + Self.initialDelay
         return [.scheduleRetry(after: Self.initialDelay)]
     }
 
@@ -40,15 +40,18 @@ struct FailoverMachine: Sendable, Equatable {
         guard let start = outageStart else { return [] }
         outageStart = nil
         joins = 0
-        nextAttemptAt = nil
+        nextAttemptUptime = nil
         return [.recovered(start: start, gap: max(0, now.timeIntervalSince(start)))]
     }
 
-    mutating func timerFired(at now: Date) -> [Output] {
-        guard outageStart != nil, let due = nextAttemptAt, now >= due else { return [] }
+    mutating func timerFired(uptime: TimeInterval) -> [Output] {
+        guard inOutage, let due = nextAttemptUptime else { return [] }
+        // The timer is one-shot. An early tick must replace it without
+        // consuming an attempt or moving the original deadline.
+        if uptime < due { return [.scheduleRetry(after: due - uptime)] }
         joins += 1
         let delay = Self.delay(afterJoin: joins)
-        nextAttemptAt = now.addingTimeInterval(delay)
+        nextAttemptUptime = uptime + delay
         return [.joinHotspot, .scheduleRetry(after: delay)]
     }
 
@@ -853,6 +856,7 @@ final class NetworkFailover {
     private let notifier: any Notifying
     private let configProvider: @MainActor () -> Config
     private let clock: @Sendable () -> Date
+    private let uptime: @Sendable () -> TimeInterval
     private let listHardwarePorts: @Sendable () async throws -> String
 
     /// A resolution in flight, shared by callers that need the interface at
@@ -889,6 +893,7 @@ final class NetworkFailover {
         wifiInterface: String? = nil,
         listHardwarePorts: (@Sendable () async throws -> String)? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
+        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         config: @escaping @MainActor () -> Config
     ) {
         self.paths = paths
@@ -902,6 +907,7 @@ final class NetworkFailover {
             try await Shell.run(Self.networksetup, ["-listallhardwareports"], timeout: 5).stdout
         }
         self.clock = clock
+        self.uptime = uptime
         self.configProvider = config
     }
 
@@ -1027,13 +1033,15 @@ final class NetworkFailover {
     private func process(satisfied: Bool) async {
         guard !Task.isCancelled else { return }
         let now = clock()
-        let outputs = satisfied ? machine.pathSatisfied(at: now) : machine.pathUnsatisfied(at: now)
+        let outputs = satisfied ? machine.pathSatisfied(at: now) : machine.pathUnsatisfied(at: now, uptime: uptime())
         if outputs.isEmpty { return }
         if !satisfied {
             Log.info("wifi path unsatisfied")
             // A failed lookup at start (or in a previous outage) gets a
             // fresh attempt now that an outage has begun.
+            let currentOutage = outage
             await resolveInterfaceIfNeeded()
+            guard outage == currentOutage else { return }
         }
         await apply(outputs)
     }
@@ -1043,9 +1051,13 @@ final class NetworkFailover {
     /// task is returned so a test can await the tick it fired.
     @discardableResult
     func fireTimer() -> Task<Void, Never> {
-        retryTimer = nil
-        let outputs = machine.timerFired(at: clock())
-        return track { [weak self] in await self?.apply(outputs) }
+        cancelTimer()
+        let currentOutage = outage
+        let outputs = machine.timerFired(uptime: uptime())
+        return track { [weak self] in
+            guard let self, self.outage == currentOutage else { return }
+            await self.apply(outputs)
+        }
     }
 
     private func apply(_ outputs: [FailoverMachine.Output]) async {

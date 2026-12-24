@@ -57,28 +57,6 @@ final class SessionMathTests: XCTestCase {
         XCTAssertEqual(end, t0.addingTimeInterval(maxDuration))
     }
 
-    func testExtendAddsToEndAndRecordsExtension() {
-        let s = Session(startedAt: t0, endsAt: t0.addingTimeInterval(3600))
-        let e = SessionMath.extended(s, by: 1800, now: t0.addingTimeInterval(600), maxDuration: maxDuration)
-        XCTAssertEqual(e.endsAt, t0.addingTimeInterval(5400))
-        XCTAssertEqual(e.extensions, [1800])
-        XCTAssertEqual(e.startedAt, t0)
-    }
-
-    func testExtendIsClampedToMaxFromNow() {
-        let s = Session(startedAt: t0, endsAt: t0.addingTimeInterval(29 * 24 * 3600))
-        let now = t0.addingTimeInterval(3600)
-        let e = SessionMath.extended(s, by: 5 * 24 * 3600, now: now, maxDuration: maxDuration)
-        XCTAssertEqual(e.endsAt, now.addingTimeInterval(maxDuration))
-    }
-
-    func testExtendExpiredSessionRestartsFromNow() {
-        let s = Session(startedAt: t0, endsAt: t0.addingTimeInterval(60))
-        let now = t0.addingTimeInterval(3600)
-        let e = SessionMath.extended(s, by: 600, now: now, maxDuration: maxDuration)
-        XCTAssertEqual(e.endsAt, now.addingTimeInterval(600))
-    }
-
     func testRemainingNeverNegative() {
         XCTAssertEqual(SessionMath.remaining(until: t0, at: t0.addingTimeInterval(10)), 0)
         XCTAssertEqual(SessionMath.remaining(until: t0.addingTimeInterval(90), at: t0), 90)

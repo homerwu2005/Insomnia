@@ -92,7 +92,7 @@ enum TransactionRefusal: Error, Sendable {
     case commandRunning(pid: Int32)
 }
 
-/// Owns the session lifecycle: start / extend / end / reconcile.
+/// Owns the session lifecycle: start / end / reconcile.
 ///
 /// Journal-first: every mutation is written to session.json / state.json
 /// *before* the matching side effect, and undo always reads state.json from
@@ -103,7 +103,7 @@ enum TransactionRefusal: Error, Sendable {
 /// queue while holding the cross-process recovery lock shared with
 /// backstop.sh, and starts from the journal as it is on disk at that
 /// moment, never from a copy cached earlier: backstop.sh may have written
-/// it in between. An end requested while a start, extend or Low Power change
+/// it in between. An end requested while a start or Low Power change
 /// is still queued or in flight wins: the older operation abandons itself
 /// before anything irreversible, or leaves its effect journaled for the
 /// end that runs right behind it.
@@ -576,6 +576,7 @@ final class SessionManager {
     private(set) var workdayModeEnabled = false
     @ObservationIgnored private let workdayScheduler: any WorkdayScheduling
     @ObservationIgnored private var workdayNextStart: Date?
+
     @ObservationIgnored private var workdayStartPending = false
     /// Incremented whenever Workday mode stops (and when it starts fresh), so
     /// an automatic start already in flight can tell the mode was closed while
@@ -634,14 +635,14 @@ final class SessionManager {
     /// active and by each lid event since. The lid observer starts from it.
     var lidTakenAsClosed: Bool { countdownPaused }
 
-    /// Counts end requests. Start, extend and Low Power changes capture it
+    /// Counts end requests. Start and Low Power changes capture it
     /// when requested and compare after each await, so an end that arrived
     /// in the meantime wins.
     @ObservationIgnored private(set) var endTicket = 0
     /// Set by a quit request; new sessions are refused from then on.
     @ObservationIgnored private(set) var quitRequested = false
     /// An end that could not complete (lock busy, or dirty with no agent to
-    /// retry). Retried in process; new starts and extends are refused until
+    /// retry). Retried in process; new starts are refused until
     /// it is resolved.
     /// Observed, for `isEnding`.
     private(set) var pendingEnd: EndReason?
@@ -970,7 +971,7 @@ final class SessionManager {
 
     /// What a transaction refused while an unfinished command holds the
     /// lock still owes. A Low Power change needs no record: the floors run
-    /// again after every exit and ask for it anew. A start or extend is
+    /// again after every exit and ask for it anew. A start is
     /// the user's request; it is refused with a visible error and not
     /// replayed later.
     private enum Deferred {
@@ -1000,7 +1001,7 @@ final class SessionManager {
     /// Refused while an unfinished command runs, `deferred` is recorded in
     /// the refusal itself, before the caller resumes: the command can exit
     /// and its holder settle in between, and must find the work then.
-    /// Waits for every start, extend and end queued before this call.
+    /// Waits for every start and end queued before this call.
     func waitForQueuedWork() async {
         await lifecycleTail?.value
     }
@@ -1142,7 +1143,7 @@ final class SessionManager {
     }
 
     private static func unreadableJournalMessage(_ error: Error) -> String {
-        L10n.tr("%@. Insomnia has changed nothing and will not start, extend or end sessions until the file is fixed or moved by hand; it is the only record of what a previous run changed.", error.localizedDescription)
+        L10n.tr("%@. Insomnia has changed nothing and will not start or end sessions until the file is fixed or moved by hand; it is the only record of what a previous run changed.", error.localizedDescription)
     }
 
     /// Keep `handle` until `command` exits, then release it and settle what
@@ -1514,17 +1515,20 @@ final class SessionManager {
         return false
     }
 
-    // MARK: Start / extend / end
+    // MARK: Start / end
 
-    /// Start a session of `duration` seconds (clamped to `config.maxDuration`).
-    /// Ignored if a session is already active; use `extend`.
-    ///
-    /// Ordering: session.json, then state.json, then the recovery agent,
-    /// then `pmset disablesleep 1`. A failure before pmset is rolled back:
-    /// nothing has touched the machine. A pmset failure is ambiguous (the
-    /// setting may have been applied before the error or timeout), so it is
-    /// undone from the journal like an end, and the journal keeps the entry
-    /// until that undo is confirmed.
+    /// Only the running app knows whether Workday is enabled between sessions.
+    var commandStatus: String {
+        let now = clock()
+        let zone = workdayTimeZone()
+        if let session, !session.isExpired(at: now) {
+            return SessionCommandLine.describe(session, now: now, timeZone: zone)
+        }
+        guard workdayModeEnabled else { return "no session is running" }
+        guard let next = workdayNextStart, next > now else { return "workday waiting" }
+        return "workday waiting until \(SessionMath.formatLocalDateTime(next, timeZone: zone))"
+    }
+
     /// Workday mode is on: keep evaluating the local system time zone workday window and
     /// start a session at 07:00, or now if the window is already open.
     /// Calling this while it is on is harmless.
@@ -1657,6 +1661,15 @@ final class SessionManager {
         }
     }
 
+    /// Start a session of `duration` seconds (clamped to `config.maxDuration`).
+    /// Ignored if a session is already active.
+    ///
+    /// Ordering: session.json, then state.json, then the recovery agent,
+    /// then `pmset disablesleep 1`. A failure before pmset is rolled back:
+    /// nothing has touched the machine. A pmset failure is ambiguous (the
+    /// setting may have been applied before the error or timeout), so it is
+    /// undone from the journal like an end, and the journal keeps the entry
+    /// until that undo is confirmed.
     func start(duration: TimeInterval, workdayGeneration: Int? = nil) async {
         _ = await tryStart(duration: duration, workdayGeneration: workdayGeneration)
     }
@@ -1806,70 +1819,11 @@ final class SessionManager {
         return true
     }
 
-    func extend(by extra: TimeInterval) async {
-        _ = await tryExtend(by: extra)
-    }
-
-    /// `extend`, returning whether this call moved the deadline out.
-    /// Refused while an end is pending, as a start is: the end's retry
-    /// would end the session the time was added to.
-    func tryExtend(by extra: TimeInterval) async -> Bool {
-        guard session != nil else { return false }
-        guard pendingEnd == nil else {
-            fail(Self.extendEndPendingRefusal)
-            return false
-        }
-        let ticket = endTicket
-        let extended = await exclusive("extend") { await self.performExtend(by: extra, ticket: ticket) }
-        if case .success(true) = extended { return true }
-        return false
-    }
-
-    private func performExtend(by extra: TimeInterval, ticket: Int) async -> Bool {
-        guard let current = session, endTicket == ticket else { return false }
-        // An end queued ahead of this extend may have changed nothing and
-        // left itself to its retry, which would end the session extended
-        // now. Its request came before this extend's, so the ticket matches.
-        guard pendingEnd == nil else {
-            fail(Self.extendEndPendingRefusal)
-            return false
-        }
-        let updated = SessionMath.extended(current, by: extra, now: clock(), maxDuration: config.maxDuration)
-        // The agent enforces whatever deadline is on disk; confirm it is
-        // still loaded before moving that deadline out.
-        do {
-            try await backstop.arm()
-        } catch {
-            fail(L10n.tr("could not confirm backstop: %@", error.localizedDescription))
-            return false
-        }
-        guard endTicket == ticket, session == current else {
-            Log.info("extend abandoned: end requested meanwhile")
-            return false
-        }
-        do {
-            try store.saveSession(updated)
-        } catch {
-            fail(L10n.tr("could not write session: %@", error.localizedDescription))
-            return false
-        }
-        session = updated
-        lastError = nil
-        Log.info("session extended by \(Int(extra))s until \(localTime(updated.endsAt))")
-        await armDeadline(updated.endsAt)
-        syncScreenAwake()
-        // The cap is now + maxDuration, so at the cap the end only creeps out
-        // by the time since the last extend, and after a lower maxDuration
-        // it moves earlier. Neither is an extension to report. A request is
-        // at least a second, so a real one moves the end that far.
-        return updated.endsAt.timeIntervalSince(current.endsAt) >= 1
-    }
-
     /// Full session end: delete the session file first (so a crash here leaves
     /// a clean "no session" for reconcile/backstop), then undo RuntimeState
     /// from disk. The polling agent stays loaded.
     ///
-    /// Requesting an end invalidates every start, extend or Low Power change
+    /// Requesting an end invalidates every start or Low Power change
     /// still queued or in flight. If the recovery lock cannot be taken the
     /// end changes nothing and is retried in process. If the journal cannot
     /// be read the end changes nothing and waits for a person.
@@ -1911,10 +1865,10 @@ final class SessionManager {
         case .restored, .incomplete(agentArmed: true):
             pendingEnd = nil
             announcedEndRetryReason = nil
-            // A start or extend refused for this end said it is retried,
+            // A start refused for this end said it is retried,
             // and it no longer is. A newer line, this end's own failure
             // included, stays.
-            if let line = lastError, Self.endPendingRefusals.contains(line) { lastError = nil }
+            if lastError == Self.endPendingRefusal { lastError = nil }
         case .locked:
             postEndRetryNotice(
                 reason,
@@ -4212,10 +4166,6 @@ final class SessionManager {
     static var sessionFileTitle: String { L10n.tr("Session file unreadable") }
     static var configFileTitle: String { L10n.tr("Settings file unreadable") }
     static var endPendingRefusal: String { L10n.tr("start refused: the previous session is still being ended; retrying shortly") }
-    static var extendEndPendingRefusal: String { L10n.tr("extend refused: the session is still being ended; retrying the end shortly") }
-    /// Taken down when the end they wait for finishes or is handed to the
-    /// recovery agent.
-    static var endPendingRefusals: Set<String> { [endPendingRefusal, extendEndPendingRefusal] }
     static var foreignSleepTitle: String { L10n.tr("Sleep is disabled by something else") }
     static var sleepNotHeldTitle: String { L10n.tr("Sleep is back on") }
     static let foreignSleepCommand = "sudo pmset -a disablesleep 0"

@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 
 /// One `Timer` at endsAt − 5 min that posts the "5 minutes left" reminder.
-/// Rescheduled on extend, cancelled on end. Running unbundled (`swift run`)
+/// Cancelled on end. Running unbundled (`swift run`)
 /// there is no notification center to talk to; the reminder is logged.
 @MainActor
 final class ReminderScheduler {
@@ -62,7 +62,7 @@ final class ReminderScheduler {
         scheduledFor = nil
         timer = nil
         let body = L10n.tr(
-            "Sleep is restored at %@. Extend from the menu bar.",
+            "Sleep is restored at %@.",
             SessionMath.formatLocalDateTime(endsAt))
         Log.info("reminder: 5 minutes left")
         guard Self.canNotify else {

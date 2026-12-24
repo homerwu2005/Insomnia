@@ -94,14 +94,11 @@ file and explains how upgrades replace them.
    Friday from 07:00 to the configured end hour (19:00 by default) in the
    OS time zone. It stays on until you stop it or quit;
    each workday starts at 07:00 and ends at the configured hour.
-2. **Extend.** Only `--session extend` can extend a running session; there is
-   no UI entry for extending. Double-clicking the eye during a session ends it
-   (when a session or Workday mode is running), and there is no duration panel.
-3. **End early.** Double-click the eye or right-click the menu bar item and
+2. **End early.** Double-click the eye or right-click the menu bar item and
    choose **End session**. Ending also closes Workday mode. The eye opens
    while a session runs and closes when it ends; Workday waiting is shown as
    a small hole inside the closed eye.
-4. **Settings and status.** Right-click the eye. Settings > General has
+3. **Settings and status.** Right-click the eye. Settings > General has
    **Time** (the default session length), **Run Mode** (Hours or Workday),
    **Countdown** (time left or end time in the right-click menu), the
    double-click switch, and the version. Click the version to open the
@@ -111,34 +108,41 @@ file and explains how upgrades replace them.
    refuses while a change is still waiting to be undone. Saved audio for an
    output that isn't connected doesn't hold it up. Insomnia restores that
    output if it reconnects while the app runs, or at the next launch.
-5. **Double click.** "Start or end a session with a double click" is on by
+4. **Double click.** "Start or end a session with a double click" is on by
    default in Settings > General. A plain double click on the eye starts the
    configured mode when idle and ends a running session. A plain single click
    and Option-click do nothing; right-click opens the menu. The menu also has
    **Start session** while idle.
-6. **Sounds.** "Play a sound when you start or end a session" in Settings >
+5. **Sounds.** "Play a sound when you start or end a session" in Settings >
    General plays a short tone when you start or end a session from the
    menu bar. It is off by default, and while it is off Insomnia makes no
    sound and loads none. A session that ends without you asking (the
    timer, the recovery agent, Quit, a battery or heat rule, recovery after
    a crash) makes no sound. Nothing plays while the displays sleep or the
    lid is closed, and `--session` commands make no sound.
-7. **From a script or an agent.** The app's binary drives the running app:
+6. **From a script or an agent.** The app's binary drives the running app:
 
    ```bash
    INSOMNIA=~/Applications/Insomnia.app/Contents/MacOS/Insomnia
    "$INSOMNIA" --session start 7200    # two hours
-   "$INSOMNIA" --session extend 1800
    "$INSOMNIA" --session status
    "$INSOMNIA" --session end
    ```
 
-   It starts, extends and ends the same session the menu bar counts down,
-   with the same battery and heat rules, and prints one line. It changes
-   nothing itself, so when the app isn't running it says so and exits 1.
-   A build without this mode opens the menu bar app instead, so a script
-   that may meet one checks `InsomniaSessionCommandVersion` in the bundle's
-   `Info.plist` first.
+   `start` takes a duration in seconds for one session and leaves the default
+   settings alone. Both `start` and `end` require the app to be running.
+   The usual battery and heat rules apply. Ending also turns off Workday mode.
+
+   `status` prints one line. A running session shows its deadline and time
+   remaining. Between sessions, Workday mode reports `workday waiting` and
+   includes the next scheduled check when available, for example
+   `workday waiting until 2026-12-21 07:00`. With both off, the result is
+   `no session is running`. When no compatible app is running, the command
+   reads the saved session only. Workday mode ends when the app quits.
+
+   Scripts can check `InsomniaSessionCommandVersion` in the bundle's
+   `Info.plist` for version 2 before invoking these commands. Builds
+   predating the command interface open the menu bar app instead.
 
 You don't have to close the lid, and opening it doesn't end the session.
 When the timer or a battery or heat rule ends a session with the lid closed,

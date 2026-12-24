@@ -21,9 +21,19 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(try store.loadConfig())
     }
 
+    func testLegacySessionHistoryIsDiscardedOnWrite() throws {
+        let legacy = #"{"startedAt":"2027-01-15T08:00:00Z","endsAt":"2027-01-15T09:00:00Z","extensions":[600,1200]}"#
+        let session = try Store.makeDecoder().decode(Session.self, from: Data(legacy.utf8))
+        XCTAssertEqual(session.endsAt.timeIntervalSince(session.startedAt), 3600)
+        try store.saveSession(session)
+        let data = try Data(contentsOf: store.paths.sessionFile)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["extensions"] as? [Int], [])
+    }
+
     func testSessionRoundTrip() throws {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        let s = Session(startedAt: t0, endsAt: t0.addingTimeInterval(3600), extensions: [600, 1200])
+        let s = Session(startedAt: t0, endsAt: t0.addingTimeInterval(3600))
         try store.saveSession(s)
         XCTAssertEqual(try store.loadSession(), s)
     }

@@ -302,19 +302,6 @@ final class ReconcileTests: XCTestCase {
         XCTAssertTrue(err.contains("backstop"), err)
     }
 
-    func testExtendKeepsOldDeadlineWhenBackstopCannotBeConfirmed() async throws {
-        let m = h.makeManager()
-        await m.start(duration: 3600)
-        let original = try XCTUnwrap(m.session)
-        h.backstop.failArm = true
-        await m.extend(by: 3600)
-
-        XCTAssertEqual(m.session, original)
-        XCTAssertEqual(try h.store.loadSession(), original)
-        XCTAssertEqual(m.scheduledDeadline, original.endsAt)
-        XCTAssertNotNil(m.lastError)
-    }
-
     func testStartWritesJournalThenDisablesSleep() async throws {
         let m = h.makeManager()
         await m.start(duration: 30 * 60)
@@ -335,19 +322,6 @@ final class ReconcileTests: XCTestCase {
         let m = h.makeManager()
         await m.start(duration: 365 * 24 * 3600)
         XCTAssertEqual(m.session?.endsAt, h.clock.now.addingTimeInterval(m.config.maxDuration))
-    }
-
-    func testExtendRewritesJournalAndReschedules() async throws {
-        let m = h.makeManager()
-        await m.start(duration: 3600)
-        h.clock.advance(600)
-        await m.extend(by: 3600)
-        let s = try XCTUnwrap(m.session)
-        XCTAssertEqual(s.endsAt, h.clock.now.addingTimeInterval(6600))
-        XCTAssertEqual(s.extensions, [3600])
-        XCTAssertEqual(try h.store.loadSession(), s)
-        XCTAssertEqual(h.backstop.arms, 2)
-        XCTAssertEqual(m.remainingText, "1h 50m")
     }
 
     func testEndRestoresFromDiskAndLeavesAgentLoaded() async throws {

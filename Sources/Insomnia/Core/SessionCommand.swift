@@ -3,38 +3,33 @@ import Darwin
 import Foundation
 
 /// A session action that arrives from outside the menu, through
-/// `Insomnia --session` (`SessionCommandLine`). Each runs like its menu
-/// counterpart: `start` like the start pills, `extend` like the extend
-/// pills, `end` like hold-to-end.
+/// `Insomnia --session` (`SessionCommandLine`).
 enum SessionCommand: Equatable, Sendable {
     case start(seconds: Int)
-    case extend(seconds: Int)
     case end
+    case status
 
-    static let alreadyRunning = "a session is already running; use extend"
+    static let alreadyRunning = "a session is already running"
 
-    /// The text of a request file: `start <seconds>`, `extend <seconds>` or
+    /// The text of a request file: `start <seconds>`, `status` or
     /// `end`. `<seconds>` is a whole number from 1 to `Int32.max`
     /// (`SessionMath` still caps a session at `Config.maxDuration`). nil for
     /// anything else.
     init?(text: String) {
         let words = text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
-        if words == ["end"] {
-            self = .end
-            return
-        }
-        guard words.count == 2, let seconds = Self.seconds(words[1]) else { return nil }
-        switch words[0] {
-        case "start": self = .start(seconds: seconds)
-        case "extend": self = .extend(seconds: seconds)
-        default: return nil
+        switch words {
+        case ["status"]: self = .status
+        case ["end"]: self = .end
+        default:
+            guard words.count == 2, words[0] == "start", let seconds = Self.seconds(words[1]) else { return nil }
+            self = .start(seconds: seconds)
         }
     }
 
     var text: String {
         switch self {
         case let .start(seconds): "start \(seconds)"
-        case let .extend(seconds): "extend \(seconds)"
+        case .status: "status"
         case .end: "end"
         }
     }
@@ -73,6 +68,7 @@ struct SessionCommandReply: Codable, Equatable, Sendable {
     /// nil when the command took effect, otherwise why not, for the person
     /// or script that sent it.
     var error: String?
+    var status: String? = nil
 }
 
 extension SessionManager {
@@ -83,19 +79,13 @@ extension SessionManager {
         let fails = failCount
         var reason: String? { failCount == fails ? nil : lastError }
         switch command {
+        case .status: return nil
         case let .start(seconds):
             // Decided in the queue, not here: an end queued earlier may be
             // about to stop the session this start would be refused for.
             if await tryStart(duration: TimeInterval(seconds)) { return nil }
             if session != nil { return SessionCommand.alreadyRunning }
             return reason ?? "the session did not start; see the log"
-        case let .extend(seconds):
-            // A start still queued or in flight has no session yet.
-            if session == nil { await waitForQueuedWork() }
-            guard session != nil else { return "no session is running" }
-            if await tryExtend(by: TimeInterval(seconds)) { return nil }
-            if session == nil { return "the session ended first" }
-            return reason ?? "the session was not extended; it may already be as long as a session can be"
         case .end:
             // Always a real end, session or not: it abandons a start still
             // queued or in flight, and finishes an earlier end, a journal
@@ -124,9 +114,12 @@ extension SessionManager {
     /// waits for it.
     func serve(_ request: SessionRequest) async {
         let error = await run(request.command)
-        Log.info("session command \(request.command.text) (\(request.id)): \(error ?? "done")")
+        if request.command != .status {
+            Log.info("session command \(request.command.text) (\(request.id)): \(error ?? "done")")
+        }
         do {
-            try store.write(SessionCommandReply(error: error), to: paths.sessionCommandReply(request.id))
+            let reply = SessionCommandReply(error: error, status: request.command == .status ? commandStatus : nil)
+            try store.write(reply, to: paths.sessionCommandReply(request.id))
         } catch {
             Log.error("session command: could not answer \(request.id): \(error.localizedDescription)")
         }
@@ -200,7 +193,7 @@ final class SessionCommandWatcher {
                 continue
             }
             guard let command = SessionCommand(text: item.text) else {
-                Log.error("session command: ignoring \"\(item.text)\" (\(item.id)); expected start <seconds>, extend <seconds> or end")
+                Log.error("session command: ignoring \"\(item.text)\" (\(item.id)); expected start <seconds>, status or end")
                 continue
             }
             onRequest?(SessionRequest(command: command, id: item.id))
@@ -243,17 +236,16 @@ final class SessionCommandWatcher {
     }
 }
 
-/// `Insomnia --session start <seconds> | extend <seconds> | end | status`.
+/// `Insomnia --session start <seconds> | end | status`.
 /// One-shot mode for scripts and agents. It drives the running menu bar app
 /// and changes nothing itself, so the session it starts is the one the menu
 /// bar counts down, ends from the menu like any other, and keeps the
 /// battery and thermal floors. It writes its own request file
 /// (`Paths.sessionCommandRequest`) for the app's `SessionCommandWatcher`,
-/// then waits for the app's `SessionCommandReply`. `status` only reads
-/// session.json.
+/// then waits for the app's `SessionCommandReply`. `status` falls back to
+/// session.json when a compatible app is not running.
 ///
-/// Prints one line. Exits 0 when the command took effect (and for `status`
-/// whenever session.json can be read), 1 when the app refused the command,
+/// Prints one line. Exits 0 on success, 1 when the app refused the command,
 /// did not take it within `claimTimeout`, or did not answer within
 /// `replyTimeout`, and 64 on a usage error.
 enum SessionCommandLine {
@@ -261,7 +253,7 @@ enum SessionCommandLine {
     /// `InsomniaSessionCommandVersion` in Resources/Info.plist. A script
     /// that may meet an older build reads it before running the binary,
     /// because a build without this mode opens the menu bar app instead.
-    static let version = 1
+    static let version = 2
     /// EX_USAGE from sysexits(3).
     static let usageStatus: Int32 = 64
     /// How long a running app has to take the request before the command
@@ -304,7 +296,7 @@ enum SessionCommandLine {
         guard arguments.first == flag else { return nil }
         let words = Array(arguments.dropFirst())
         let store = Store(paths: paths)
-        if words == ["status"] {
+        if words == ["status"], runningApp() != .current {
             do {
                 return Output(lines: [describe(try store.loadSession(), now: now(), timeZone: timeZone)], status: 0)
             } catch {
@@ -312,7 +304,7 @@ enum SessionCommandLine {
             }
         }
         guard let command = SessionCommand(text: words.joined(separator: " ")), SessionCommand.isRequestID(id) else {
-            return Output(lines: ["usage: Insomnia --session start <seconds> | extend <seconds> | end | status"], status: usageStatus)
+            return Output(lines: ["usage: Insomnia --session start <seconds> | end | status"], status: usageStatus)
         }
 
         let request = paths.sessionCommandRequest(id)
@@ -330,7 +322,7 @@ enum SessionCommandLine {
                 case .none:
                     return failure("Insomnia is not running, so nothing took the command; open the app and try again")
                 case .older:
-                    return failure("the Insomnia that is running is a version without --session; quit it and open the new one")
+                    return failure("the Insomnia that is running is an incompatible version of --session; quit it and open the new one")
                 case .current:
                     return failure("Insomnia did not take the command within \(Int(claimTimeout)) s; it may still be starting, so try again")
                 }
@@ -346,6 +338,10 @@ enum SessionCommandLine {
                let reply = try? JSONDecoder().decode(SessionCommandReply.self, from: data) {
                 try? FileManager.default.removeItem(at: replyFile)
                 if let error = reply.error { return failure(error) }
+                if command == .status {
+                    guard let status = reply.status else { return failure("missing session status in app reply") }
+                    return Output(lines: [status], status: 0)
+                }
                 return Output(lines: [describe(try? store.loadSession(), now: now(), timeZone: timeZone)], status: 0)
             }
             guard waited < replyTimeout else {
