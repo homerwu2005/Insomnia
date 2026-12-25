@@ -75,7 +75,7 @@ RuntimeState {                // everything Insomnia changed and must undo
   sleepDisabledByUs:  Bool
   lowPowerSetByUs:    Bool
   frozenProcesses:    [{pid, startedAt, startedAtMicros, bootSession}]
-  dockerFrozen:       Bool
+  dockerFrozen:       Bool  // legacy recovery marker, never newly set
   savedAudioOutputs:  [{deviceUID, name?, volume, noVolume?, muted, saveID?}]  // each output device a lid close muted, with what it had; saveID is a UUID drawn for each save; empty when mute is off or every device is restored
   savedOutputVolume:  Float?  // legacy: an earlier build's entry, restored on the default output; never written now
   savedMuted:         Bool?   // legacy, the same
@@ -257,10 +257,7 @@ recovery; newly written journals use `frozenProcesses`.
 - Lid events do nothing when no session is active.
 - Each lid event is numbered as it arrives, before its actions queue behind
   earlier ones. An open makes every earlier close stale. A close still
-  queued does nothing when its turn comes. A close waiting on a Docker probe
-  stops waiting at once, leaves Docker running, takes Docker's entries out
-  of the journal and signals nothing more, so the open's undo runs without
-  waiting for `docker ps`. The probe's late answer is logged and not used.
+  queued does nothing when its turn comes.
 
 ### 4. Lid-close actions (battery)
 
@@ -273,7 +270,6 @@ Quit, or reconcile.
 | Display (optional, default on) | save brightness, set it to 0, request display sleep (best effort) | wake the display, restore the saved brightness |
 | Keyboard backlight (optional, same toggle) | save brightness, set it to 0 | restore the saved brightness |
 | Freeze scope | `SIGSTOP` every process whose responsible app is in the freeze scope (rules below) | `SIGCONT` the recorded pids only |
-| Docker rule (default off) | if Docker Desktop is running and `docker ps -q` is empty, journal its tree, ask `docker ps -q` once more right before the SIGSTOP and freeze it only on a second clean empty answer; busy, a failed probe, a timeout, a lid open or a session end at either point leaves it running | resume |
 | Mute (optional, default on) | journal the default output's UID, name, volume and mute state as its own entry, unless that device already has one, then mute that device; another device's entry never stops it. A device without a settable volume (a monitor's speakers) is journaled with volume 0 and `noVolume: true`; a device without a settable mute is skipped with an info line | restore each entry on its own device, never on another output, and clear only that entry; a device the user unmuted meanwhile is left as it is; a device that is not connected keeps its entry (see below) |
 | Low Power Mode | on (optional, default on) | off unless a battery or thermal floor still wants it |
 | Countdown redraw | stop timer | restart timer; with the end time, no redraw timer runs |
@@ -508,8 +504,12 @@ Freeze scope rules:
   automatically; they can be put on the explicit list by hand. With the
   toggle off the explicit list is the whole scope.
 - Hard denylist that can never be frozen, from either scope: `com.apple.*`,
-  Insomnia itself, Docker Desktop (handled by the Docker rule), and any bundle
-  id in the agent list (below).
+  Insomnia itself, Docker Desktop (including its Electron front end), and any bundle
+  id in the agent list (below). Process-tree traversal also stops at known
+  Docker Desktop roots when another app launched them. Insomnia never runs
+  Docker CLI commands or opens a Docker socket. Old journals keep the
+  `dockerFrozen` marker until the recorded processes are resolved. This
+  marker alone never authorizes a resume signal.
 - Built-in protected set (`FreezePlanner.builtInProtected`, checked through
   `isBuiltInProtected`): editors and agent hosts (VS Code and Insiders,
   VSCodium, Cursor, Windsurf, Zed, Antigravity and Antigravity IDE, Android
@@ -518,7 +518,7 @@ Freeze scope rules:
   (`builtInProtectedPrefixes`), terminals (Warp, Ghostty, iTerm, Alacritty,
   kitty, WezTerm, Tabby, Hyper), browsers (Arc, Chrome, Chromium, Edge, Brave,
   Vivaldi, Opera, Firefox with its Developer and Nightly editions, Zen,
-  Comet), Tailscale, LM Studio, Ollama, Docker Desktop's Electron front end,
+  Comet), Tailscale, LM Studio, Ollama,
   1Password, Bitwarden, Postgres.app, OrbStack and Cua Spaces (the Dock app
   hosting the sandboxes a computer-use agent drives), and meeting, recording
   and dictation apps (`meetingApps`): Zoom, Microsoft Teams (new and
@@ -545,8 +545,8 @@ Freeze scope rules:
   stop, so a process somebody else had stopped is never claimed. If that
   write fails, the app sends SIGCONT to each pid it just stopped whose
   identity still matches, stopped yet or not (SIGCONT also cancels a stop
-  that is still pending), then removes that app's entries and any Docker
-  flag the freeze set, keeping only pids it could not resume. The status
+  that is still pending), then removes that app's entries except for
+  the pids it could not resume. The status
   menu shows the failure and counts only those pids as frozen, even while
   the disk refuses the removal; the next journal write that succeeds
   carries it. If the app dies before the confirming write, the stopped
@@ -1245,7 +1245,7 @@ older build is tightened when the app reads it:
   when the tone would play, so a start or an end in the 2 s after a close,
   before the lid observer reports it, plays nothing either.
 - freeze list (bundle ids), freeze every other app on/off (default off),
-  Docker rule on/off, mute on lid close on/off (default on). Under the mute
+  mute on lid close on/off (default on). Under the mute
   toggle: on Mac laptops with Apple silicon or a T2 chip, closing the lid
   disconnects the built-in microphone in hardware, so recording with the lid
   closed needs AirPods or an external mic.
@@ -1408,7 +1408,6 @@ Insomnia/
       CodeRequirement.swift
       DisplayPower.swift
       DisplaySleepObserver.swift
-      DockerRule.swift
       Freezer.swift
       LidObserver.swift
       LidSimulation.swift
@@ -1453,7 +1452,6 @@ Insomnia/
     DeadlineTimerTests.swift
     DisplayPowerTests.swift
     DisplaySleepTests.swift
-    DockerRuleTests.swift
     EarlierBootLowPowerClaimTests.swift
     FloorRulesTests.swift
     FreezerTests.swift
@@ -1554,12 +1552,9 @@ validation record.
    every session at login. Saved audio requires the app to reopen.
 5. **Freeze.** Slack and WhatsApp on list, close lid, `ps -o stat` shows `T`
    for their whole trees. Open lid → running, reconnected, no relaunch.
-6. **Docker rule.** Rule on. No containers → paused on close; insomnia.log
-   has "first check found no running container" and "second check found no
-   running container". One container → untouched, log has "first check found
-   containers running". A container started between the two checks →
-   untouched, log has the first check finding none and "second check found
-   containers running".
+6. **Protected apps.** With an empty agent list and both Docker Desktop
+   bundle IDs on the freeze list, verify neither enters the freeze plan.
+   An older journal still uses the normal identity checks for resumption.
 7. **Mute.** Volume 60%, close lid → muted. Open → 60%, unmuted. With a
    headset as the output, close the lid, unplug the headset, open the lid
    and choose End: the notification and the menu name the headset as still

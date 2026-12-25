@@ -75,6 +75,7 @@ struct FreezeGroup: Sendable, Equatable {
 /// Pure planning: denylist, lid-close scope, tree grouping. No process access.
 enum FreezePlanner {
     static let dockerBundleId = "com.docker.docker"
+    private static let dockerIDs: Set<String> = [dockerBundleId, "com.electron.dockerdesktop"]
 
     /// Apps the automatic lid-close scope (`Config.freezeAllApps`) leaves
     /// alone even when they are not on the agent list: agent hosts, editors,
@@ -138,10 +139,6 @@ enum FreezePlanner {
         "io.tailscale.ipn.macsys",          // Tailscale (installed)
         "ai.elementlabs.lmstudio",          // LM Studio (installed)
         "com.electron.ollama",              // Ollama (cask ollama-app)
-        // Docker Desktop's Electron front end registers under its own id
-        // (installed, inside Docker.app); the Docker rule owns the whole
-        // tree, the automatic scope must not.
-        "com.electron.dockerdesktop",       // Docker Desktop UI (installed)
         // Dock apps that host services agents depend on: SSH agents, local
         // databases, container runtimes, and the sandboxes a computer-use
         // agent drives.
@@ -252,20 +249,20 @@ enum FreezePlanner {
     }
 
     /// Spec section 4 hard denylist: `com.apple.*`, Insomnia itself, Docker
-    /// Desktop (handled by the Docker rule) and everything in the agent list.
+    /// Desktop and everything in the agent list.
     static func isDenied(_ bundleId: String, config: Config, selfBundleId: String = Paths.bundleIdentifier) -> Bool {
         if bundleId.hasPrefix("com.apple.") { return true }
         if bundleId == selfBundleId { return true }
-        if bundleId == dockerBundleId { return true }
+        if dockerIDs.contains(bundleId) { return true }
         if config.agentList.contains(bundleId) { return true }
         return false
     }
 
     /// `root` followed by every transitive child found in `processes`.
     /// Cycles (impossible in practice, but cheap to guard) are ignored.
-    static func tree(root: Int32, in processes: [ProcessEntry]) -> [Int32] {
+    static func tree(root: Int32, in processes: [ProcessEntry], excluding roots: Set<Int32> = []) -> [Int32] {
         var children: [Int32: [Int32]] = [:]
-        for p in processes where p.pid != p.ppid {
+        for p in processes where p.pid != p.ppid && !roots.contains(p.pid) {
             children[p.ppid, default: []].append(p.pid)
         }
         var result: [Int32] = [root]
@@ -291,15 +288,20 @@ enum FreezePlanner {
         apps: [RunningApp],
         processes: [ProcessEntry],
         config: Config,
-        selfBundleId: String = Paths.bundleIdentifier,
-        applyDenylist: Bool = true
+        selfBundleId: String = Paths.bundleIdentifier
     ) -> [FreezeGroup] {
         var out: [FreezeGroup] = []
         var done: Set<String> = []
         let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        // A protected app may itself have been launched by a freeze target.
+        // Stop walking at its root so its helpers keep running too.
+        let protectedRoots = Set(apps.compactMap { app -> Int32? in
+            guard let id = app.bundleId, dockerIDs.contains(id) else { return nil }
+            return app.pid
+        })
         for id in bundleIds where !done.contains(id) {
             done.insert(id)
-            if applyDenylist, isDenied(id, config: config, selfBundleId: selfBundleId) {
+            if isDenied(id, config: config, selfBundleId: selfBundleId) {
                 Log.info("freeze: app is on the denylist, skipped")
                 continue
             }
@@ -307,7 +309,7 @@ enum FreezePlanner {
             guard !instances.isEmpty else { continue }
             var pids: [Int32] = []
             for app in instances {
-                for pid in tree(root: app.pid, in: processes) where !pids.contains(pid) {
+                for pid in tree(root: app.pid, in: processes, excluding: protectedRoots) where !pids.contains(pid) {
                     if byPid[pid]?.stopped == true {
                         Log.info("freeze: process is already stopped, not ours; skipped")
                         continue
@@ -329,8 +331,6 @@ enum FreezePlanner {
 
 /// Finds and stops whole app process trees.
 protocol Freezing: Sendable {
-    /// Groups for the given bundle ids that are running right now.
-    func plan(bundleIds: [String], config: Config, applyDenylist: Bool) -> [FreezeGroup]
     /// Everything the config says to freeze right now: the freeze list plus,
     /// with `freezeAllApps` on, every other Dock app outside the denylist
     /// and the built-in protected set (`FreezePlanner.lidCloseBundleIds`).
@@ -339,12 +339,6 @@ protocol Freezing: Sendable {
     func resume(_ processes: [FrozenProcess]) -> ResumeReport
     /// See `ProcessSignaling.cancelStops`.
     func cancelStops(_ processes: [FrozenProcess]) -> ResumeReport
-}
-
-extension Freezing {
-    func plan(bundleIds: [String], config: Config) -> [FreezeGroup] {
-        plan(bundleIds: bundleIds, config: config, applyDenylist: true)
-    }
 }
 
 /// Live implementation over NSWorkspace + sysctl KERN_PROC_ALL.
@@ -357,17 +351,6 @@ struct Freezer: Freezing {
         self.selfBundleId = selfBundleId
     }
 
-    func plan(bundleIds: [String], config: Config, applyDenylist: Bool) -> [FreezeGroup] {
-        FreezePlanner.groups(
-            bundleIds: bundleIds,
-            apps: Self.runningApps(),
-            processes: Self.processSnapshot(),
-            config: config,
-            selfBundleId: selfBundleId,
-            applyDenylist: applyDenylist
-        )
-    }
-
     func plan(config: Config) -> [FreezeGroup] {
         let apps = Self.runningApps()
         return FreezePlanner.groups(
@@ -375,8 +358,7 @@ struct Freezer: Freezing {
             apps: apps,
             processes: Self.processSnapshot(),
             config: config,
-            selfBundleId: selfBundleId,
-            applyDenylist: true
+            selfBundleId: selfBundleId
         )
     }
 

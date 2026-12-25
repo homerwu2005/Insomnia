@@ -16,7 +16,6 @@ protocol StatusSource: AnyObject, Observable {
     /// Length of the most recent network outage, nil if none this session.
     var lastGap: TimeInterval? { get }
     var frozenCount: Int { get }
-    var dockerPaused: Bool { get }
     /// Browsers running without the occlusion flags.
     var throttledBrowsers: [ThrottledBrowser] { get }
     /// Why each browser's last relaunch did not happen, ordered by
@@ -58,7 +57,6 @@ final class PlaceholderStatus: StatusSource {
     var networkAvailable: Bool? = nil
     var lastGap: TimeInterval? = nil
     var frozenCount: Int = 0
-    var dockerPaused: Bool = false
     var throttledBrowsers: [ThrottledBrowser] = []
     var relaunchProblems: [String] = []
 
@@ -94,20 +92,17 @@ enum StatusLines {
         return L10n.tr(available ? "Network available" : "Network unavailable")
     }
 
-    /// "Low Power Mode set by Insomnia · 3 apps frozen · Docker paused",
+    /// "Low Power Mode set by Insomnia · 3 apps frozen",
     /// or nil when nothing is held. `lowPower` is the journal's
     /// `lowPowerSetByUs`: the mode Insomnia switched on and switches off
     /// again.
-    static func actions(frozenCount: Int, dockerPaused: Bool, lastGap: TimeInterval?, lowPower: Bool = false) -> String? {
+    static func actions(frozenCount: Int, lastGap: TimeInterval?, lowPower: Bool = false) -> String? {
         var parts: [String] = []
         if lowPower {
             parts.append(L10n.tr("Low Power Mode set by Insomnia"))
         }
         if frozenCount > 0 {
             parts.append(frozenCount == 1 ? L10n.tr("1 app frozen") : L10n.tr("%d apps frozen", frozenCount))
-        }
-        if dockerPaused {
-            parts.append(L10n.tr("Docker paused"))
         }
         if let gap = lastGap, gap > 0 {
             parts.append(L10n.tr("last gap %@s", String(Int(gap.rounded()))))

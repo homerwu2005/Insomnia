@@ -4,7 +4,7 @@
 # to stay open. Writes "closed" or "open" to APP_SUPPORT/simulate-lid; the
 # running app (LidSimulation.swift) reads and deletes the file and runs the
 # same actions a real lid event would: darken the display and keyboard
-# backlight, mute, freeze, pause Docker, and the reverse on "open".
+# backlight, mute, freeze, and the reverse on "open".
 #
 # Only a build that compiled the watcher in reads the file: debug builds
 # (`swift build`, `swift run`) and a release build installed with

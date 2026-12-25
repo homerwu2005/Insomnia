@@ -15,7 +15,6 @@ final class SystemStatus {
     /// Length of the last network outage this session, in seconds.
     var lastGap: TimeInterval?
     var frozenCount: Int = 0
-    var dockerPaused: Bool = false
     /// Running Chromium browsers missing the two flags.
     var throttledBrowsers: [ThrottledBrowser] = []
     /// Full detail for the relaunch item (bundle id + name).
@@ -51,7 +50,6 @@ final class AppServices {
     private let display: any DisplayDimming
     private let keyboard: any KeyboardBacklighting
     private let freezer: any Freezing
-    private let docker: DockerRule
     private let lid = LidObserver()
     /// The file trigger behind scripts/simulate-lid.sh. Compiled into debug
     /// builds and INSOMNIA_LID_SIMULATION release builds only
@@ -122,7 +120,6 @@ final class AppServices {
         self.lidSimulationEnabled = lidSimulationEnabled
         self.sampler = BrightnessSampler(display: display, keyboard: keyboard, idleSeconds: idleSeconds)
         self.freezer = Freezer(control: processControl)
-        self.docker = DockerRule(freezer: freezer)
         self.browser = browser ?? BrowserThrottle()
         self.power = powerMonitor ?? PowerMonitor()
         self.network = network
@@ -141,7 +138,7 @@ final class AppServices {
 
         (notifier as? Notifier)?.requestAuthorizationIfNeeded()
 
-        lidActions = LidActions(manager: manager, freezer: freezer, docker: docker, audio: audio, display: display, keyboard: keyboard, screenLock: LoginFrameworkScreenLocker(), sampler: sampler)
+        lidActions = LidActions(manager: manager, freezer: freezer, audio: audio, display: display, keyboard: keyboard, screenLock: LoginFrameworkScreenLocker(), sampler: sampler)
         floors = FloorRuleDriver(manager: manager, notifier: notifier)
         // The panel under Insomnia's own Low Power Mode reads the mode's
         // rescaled value: sample once more just before the mode goes on
@@ -413,7 +410,7 @@ final class AppServices {
         status.lidClosed = closed
         guard let actions = lidActions else { return }
         // Numbered now, not when its turn comes: an open makes a close that
-        // is still queued or waiting on a Docker probe stale at once.
+        // is still queued stale at once.
         let event = actions.lidEventArrived()
         enqueueTask(in: \.lidTasks) {
             if closed { await actions.onClose(event: event) } else { await actions.onOpen() }
@@ -471,7 +468,6 @@ final class AppServices {
     private func syncState() {
         let s = manager?.effectiveState ?? .clean
         status.frozenCount = s.frozenPids.count
-        status.dockerPaused = s.dockerFrozen
     }
 
     private func refreshBrowsers() async {

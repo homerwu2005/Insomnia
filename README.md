@@ -176,7 +176,7 @@ watch, and read `~/Library/Logs/Insomnia/insomnia.log` afterward.
 ## What happens when the lid closes
 
 <p align="center">
-  <img src="docs/assets/lid-actions.svg" alt="Illustrated Settings defaults: Slack, WhatsApp, and Discord on the freeze list, Docker's idle rule off, mute on. During a session, lid close applies configured actions; reopening attempts to resume verified owned freezes and restore saved audio. The session continues. Without an active session, lid changes do nothing." width="880">
+  <img src="docs/assets/lid-actions.svg" alt="Illustrated Settings defaults: Slack, WhatsApp, and Discord on the freeze list, screen lock off, mute on. During a session, lid close applies configured actions; reopening attempts to resume verified owned freezes and restore saved audio. The session continues. Without an active session, lid changes do nothing." width="880">
 </p>
 
 During a session, closing the lid does each of these, and opening it tries
@@ -190,6 +190,8 @@ to undo them. The timer keeps counting down while the lid is closed.
   keep running or to freeze, and "All other apps" keeps running by default.
   Set to freeze, it still skips meeting, recording and dictation apps: Zoom,
   Teams, Webex, FaceTime, Wispr Flow, Granola, Otter, OBS and Loom.
+  Docker Desktop always stays running. Insomnia never queries containers
+  or connects to the Docker socket.
 - **The screen can lock.** Off by default. With "Lock the screen" on in
   Settings, closing the lid locks the screen and opening it asks for your
   login password. Apps, command-line agents and browser automation keep
@@ -201,16 +203,13 @@ to undo them. The timer keeps counting down while the lid is closed.
   switched to another one.
 - **Low Power Mode turns on.** It turns off when the lid opens, unless a
   battery or heat rule still needs it.
-- **Docker Desktop is frozen when no container runs.** This one is off by
-  default.
 
 On Mac laptops with Apple silicon or a T2 chip, closing the lid disconnects
 the built-in microphone in hardware. Recording a meeting with the lid closed
 needs AirPods or an external mic.
 
-[docs/lid-close.md](docs/lid-close.md) has the details: how Docker is checked,
-how brightness is restored, the one-time settings change when you upgrade,
-and how to test lid actions without closing the lid.
+[docs/lid-close.md](docs/lid-close.md) covers brightness restoration, the
+one-time settings change on upgrade, and how to test lid actions without closing the lid.
 
 ## How recovery works
 

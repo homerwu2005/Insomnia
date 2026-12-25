@@ -60,8 +60,18 @@ final class FreezerTests: XCTestCase {
         XCTAssertTrue(FreezePlanner.isDenied("com.docker.docker", config: c))
         let denied = FreezePlanner.groups(bundleIds: ["com.docker.docker"], apps: apps, processes: processes, config: c)
         XCTAssertTrue(denied.isEmpty)
-        let bypassed = FreezePlanner.groups(bundleIds: ["com.docker.docker"], apps: apps, processes: processes, config: c, applyDenylist: false)
-        XCTAssertEqual(bypassed.map(\.pids), [[400, 401]])
+        XCTAssertTrue(FreezePlanner.isDenied("com.electron.dockerdesktop", config: c))
+    }
+
+    func testDockerSubtreeIsProtectedEvenUnderAnotherFreezeTarget() {
+        let nested = processes.map { p in
+            p.pid == 400 ? ProcessEntry(pid: 400, ppid: 100, startedAt: 4000) : p
+        }
+        var config = Config()
+        config.agentList = []
+        let groups = FreezePlanner.groups(bundleIds: ["com.tinyspeck.slackmacgap"], apps: apps,
+                                          processes: nested, config: config)
+        XCTAssertEqual(groups.map(\.pids), [[100, 101, 103, 102]])
     }
 
     func testDenylistAgentListOverridesFreezeList() {
@@ -235,7 +245,7 @@ final class FreezerTests: XCTestCase {
                    "company.thebrowser.Browser", "com.google.Chrome", "org.chromium.Chromium", "com.microsoft.edgemac",
                    "com.brave.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.mozilla.firefox",
                    "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "app.zen-browser.zen", "ai.perplexity.comet",
-                   "io.tailscale.ipn.macsys", "ai.elementlabs.lmstudio", "com.electron.ollama", "com.electron.dockerdesktop",
+                   "io.tailscale.ipn.macsys", "ai.elementlabs.lmstudio", "com.electron.ollama",
                    "com.1password.1password", "com.bitwarden.desktop", "com.postgresapp.Postgres2", "dev.kdrag0n.MacVirt",
                    "com.trycua.spaces.macos"] {
             XCTAssertTrue(FreezePlanner.isBuiltInProtected(id), id)

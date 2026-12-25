@@ -148,6 +148,7 @@ struct RuntimeState: Codable, Equatable, Sendable {
     var sleepDisabledByUs: Bool = false
     var lowPowerSetByUs: Bool = false
     var frozenProcesses: [FrozenProcess] = []
+    /// Legacy recovery marker. Keep the journal format shared with the backstop.
     var dockerFrozen: Bool = false
     /// Output devices lid close muted, one entry per device, each restored
     /// on its own device. Empty when mute is off or nothing is owed.

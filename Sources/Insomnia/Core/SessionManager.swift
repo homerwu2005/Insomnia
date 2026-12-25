@@ -238,14 +238,11 @@ final class SessionManager {
         /// Pids whose provisional entry (identity nil) no longer describes
         /// a stop: resumed, gone, or never stopped by that freeze.
         var pids: Set<Int32> = []
-        /// That freeze set `dockerFrozen`, and none of it is still stopped.
-        var docker = false
 
-        var isEmpty: Bool { pids.isEmpty && !docker }
+        var isEmpty: Bool { pids.isEmpty }
 
         func apply(to s: inout RuntimeState) {
             s.frozenProcesses.removeAll { $0.identity == nil && pids.contains($0.pid) }
-            if docker { s.dockerFrozen = false }
         }
     }
 
@@ -2295,7 +2292,6 @@ final class SessionManager {
     /// inside its transaction.
     func clearUndoneFreeze(_ undone: UndoneFreeze) {
         owedEdits.freeze.pids.formUnion(undone.pids)
-        owedEdits.freeze.docker = owedEdits.freeze.docker || undone.docker
         writeOwedEdits()
     }
 
@@ -2854,7 +2850,7 @@ final class SessionManager {
             }
             clearUndone("frozen processes resumed") { s in
                 s.frozenProcesses.removeAll { !keepEntries.contains($0) }
-                // Docker Desktop is frozen via its pids too; the flag is only a marker.
+                // Older versions tracked Docker stops by PID plus a legacy marker.
                 if s.frozenProcesses.isEmpty { s.dockerFrozen = false }
             }
             Log.info("resumed \(report.resumed.count) frozen pid(s); \(report.gone.count) gone, \(report.failed.count) failed, \(report.unverifiable.count) unverifiable, \(report.unobserved.count) unobserved")

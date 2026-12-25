@@ -5,11 +5,10 @@ defaults. This page has the details.
 
 During a session, Insomnia turns the display and keyboard backlight off
 (saving their brightness first), pauses the apps on the freeze list (and, if
-you opt in, every other Dock app that is not an agent app), checks whether
-Docker Desktop is idle before pausing it, and saves then mutes audio.
-Reopening the lid attempts to undo those lid actions. If the lid opens
-while Insomnia is still checking Docker, Docker is left running and the undo
-starts right away. **The timer keeps counting down while the lid is
+you opt in, other eligible Dock apps), and saves the audio state before
+muting the output.
+Reopening the lid attempts to undo those actions.
+**The timer keeps counting down while the lid is
 closed**; only its on-screen redraw pauses, also for a session started with
 the lid already closed.
 
@@ -98,13 +97,10 @@ The defaults are worth knowing:
   Otter, OBS and Loom. Freezing one ends the call, the recording or the
   meeting notes when the lid closes. Setting one to freeze in Edit Apps
   still freezes it, except FaceTime, which is an Apple app.
-- **Docker rule:** off. Turn it on to pause Docker Desktop on lid close when
-  no container is running. The local Desktop socket is asked once to pick
-  Docker up and once more right before the pause; a busy answer, a failed
-  `docker ps` or a timeout at either point leaves Docker running. A container
-  that starts between the second check and the pause is still paused with
-  Desktop, so leave the rule off for Docker workloads an unexpected pause
-  would hurt.
+- **Docker Desktop** stays running even if an old freeze list names it.
+  Insomnia ignores the retired idle-pause setting and never calls the Docker
+  CLI or opens its socket. The recovery process can still resume verified
+  processes that an older version paused.
 - **Mute on close:** on, so sound stops when the lid closes. Lid open
   restores each output that was muted, even if another one is in use by then.
   An output that is not connected stays muted until it reconnects: Insomnia

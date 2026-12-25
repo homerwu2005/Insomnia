@@ -6,7 +6,7 @@ import Foundation
 /// which passes `-Xswiftc -DINSOMNIA_LID_SIMULATION`. A normal release
 /// build has no watcher at all: nothing in the app reads the trigger file,
 /// so a file written to the support directory cannot replay the lid-close
-/// actions (darken, mute, freeze, pause Docker) during a session. A build
+/// actions (darken, mute, freeze) during a session. A build
 /// that has it says so in the log at launch, in the right-click menu, with
 /// a badge in the menu bar popover's footer, and in Settings.
 enum LidSimulationBuild {

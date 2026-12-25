@@ -31,7 +31,7 @@ Reference pages in https://github.com/homerwu2005/Insomnia:
 2. `pmset -g | grep -i sleepdisabled` shows `1` while sleep is turned off.
 3. `cat ~/Library/Application\ Support/Insomnia/state.json` shows what is
    still waiting to be undone. These entries are pending:
-   - `sleepDisabledByUs`, `lowPowerSetByUs` or `dockerFrozen` set to `true`
+   - `sleepDisabledByUs`, `lowPowerSetByUs` or the legacy marker `dockerFrozen` set to `true`
    - a non-empty `frozenProcesses`, `appNapOverrides` or `savedAudioOutputs`
    - `savedOutputVolume` or `savedMuted`
    - `savedDisplayBrightness` or `savedKeyboardBrightness`, unless

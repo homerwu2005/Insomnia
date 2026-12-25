@@ -48,11 +48,6 @@ struct AppsSheet: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                Toggle(isOn: manager.binding(\.dockerRule)) {
-                    Text(L10n.tr("Freeze Docker Desktop when it's idle"))
-                    Text(
-                        L10n.tr("Only when no containers are running. A container that starts at that moment is frozen too."))
-                }
                 Toggle(isOn: manager.binding(\.disableAppNapForAgents)) {
                     Text(L10n.tr("Turn off App Nap for apps that keep running"))
                     Text(L10n.tr("Keeps them at full speed in the background during a session."))

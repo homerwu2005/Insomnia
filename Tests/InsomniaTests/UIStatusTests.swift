@@ -92,12 +92,12 @@ final class UIStatusTests: XCTestCase {
     }
 
     func testActionsLine() {
-        XCTAssertNil(StatusLines.actions(frozenCount: 0, dockerPaused: false, lastGap: nil))
-        XCTAssertEqual(StatusLines.actions(frozenCount: 3, dockerPaused: true, lastGap: nil),
-                       "3 apps frozen \u{00B7} Docker paused")
-        XCTAssertEqual(StatusLines.actions(frozenCount: 1, dockerPaused: false, lastGap: 12.4),
+        XCTAssertNil(StatusLines.actions(frozenCount: 0, lastGap: nil))
+        XCTAssertEqual(StatusLines.actions(frozenCount: 3, lastGap: nil),
+                       "3 apps frozen")
+        XCTAssertEqual(StatusLines.actions(frozenCount: 1, lastGap: 12.4),
                        "1 app frozen \u{00B7} last gap 12s")
-        XCTAssertEqual(StatusLines.actions(frozenCount: 0, dockerPaused: false, lastGap: nil, lowPower: true),
+        XCTAssertEqual(StatusLines.actions(frozenCount: 0, lastGap: nil, lowPower: true),
                        "Low Power Mode set by Insomnia")
     }
 
@@ -254,7 +254,6 @@ final class RecordingStatusSource: StatusSource {
     var networkAvailable: Bool? = nil
     var lastGap: TimeInterval? = nil
     var frozenCount = 0
-    var dockerPaused = false
     var throttledBrowsers: [ThrottledBrowser] = []
     var relaunchProblems: [String] = []
     private(set) var relaunched: [ThrottledBrowser] = []

@@ -51,7 +51,7 @@
       "id": "no-shell-interpolation",
       "severity": "high",
       "scope": ["Sources/**"],
-      "rule": "A child process is started with an absolute executable path and an argument array: Shell.run, Shell.run(timeout:), CancellableCommand.run, or Process with executableURL and arguments. Nothing runs through /bin/sh -c, /bin/bash -c, zsh, osascript with a built command string, or a string that has data interpolated into it. No executable is resolved through PATH; Shell.locate picks from a fixed candidate list of absolute paths."
+      "rule": "A child process is started with an absolute executable path and an argument array: Shell.run, Shell.run(timeout:), CancellableCommand.run, or Process with executableURL and arguments. Nothing runs through /bin/sh -c, /bin/bash -c, zsh, osascript with a built command string, or a string that has data interpolated into it. No executable is resolved through PATH."
     },
     {
       "id": "scripts-run-under-bash-3-2",

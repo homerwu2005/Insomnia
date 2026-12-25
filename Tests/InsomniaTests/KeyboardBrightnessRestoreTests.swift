@@ -13,12 +13,11 @@ final class KeyboardBrightnessRestoreTests: XCTestCase {
         h = Harness()
         m = h.makeManager(reassertDelay: .milliseconds(150))
         m.config.freezeList = []
-        m.config.dockerRule = false
         m.config.muteOnLidClose = false
         sampler = BrightnessSampler(display: h.display, keyboard: h.keyboard, idleSeconds: { [idle] in idle.value })
         sampler.follow(m)
         let freezer = FakeFreezer(apps: [], processes: [], control: h.procs)
-        actions = LidActions(manager: m, freezer: freezer, docker: DockerRule(freezer: freezer, probe: { false }), audio: h.audio, display: h.display, keyboard: h.keyboard, sampler: sampler)
+        actions = LidActions(manager: m, freezer: freezer, audio: h.audio, display: h.display, keyboard: h.keyboard, sampler: sampler)
         await m.start(duration: 3600)
     }
 

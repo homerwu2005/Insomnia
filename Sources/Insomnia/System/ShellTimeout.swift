@@ -75,9 +75,4 @@ extension Shell {
             }
         }
     }
-
-    /// First existing path among `candidates`, or nil.
-    static func locate(_ candidates: [String]) -> String? {
-        candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
 }

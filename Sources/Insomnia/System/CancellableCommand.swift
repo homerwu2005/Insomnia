@@ -4,8 +4,7 @@ import Foundation
 /// task cancellation.
 enum StopPolicy: Sendable, Equatable {
     /// SIGTERM, then SIGKILL one second later if it is still running. The
-    /// default, for children that leave nothing behind when killed (e.g.
-    /// docker, launchctl).
+    /// default for children such as launchctl that can be terminated.
     case terminateThenKill
     /// SIGTERM only. A child still running `grace` seconds later is left
     /// alone and the call throws `CommandStillRunningError`, which carries
