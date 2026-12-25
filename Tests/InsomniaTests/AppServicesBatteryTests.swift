@@ -28,8 +28,6 @@ final class AppServicesBatteryTests: XCTestCase {
             processControl: h.procs,
             display: h.display,
             keyboard: h.keyboard,
-            keychain: FakeKeychainStore(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "" }, processes: FakeBrowserProcesses(pids: [])),
             lidSimulation: nil,
             lidSimulationEnabled: false,

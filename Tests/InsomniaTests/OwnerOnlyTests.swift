@@ -400,7 +400,7 @@ final class OwnerOnlyTests: XCTestCase {
     }
 }
 
-/// handoffs.log is written by the failover driver on every recovery.
+/// handoffs.log is written by the network monitor on every recovery.
 @MainActor
 final class HandoffsLogPermissionTests: XCTestCase {
     var home: TempHome!
@@ -409,12 +409,10 @@ final class HandoffsLogPermissionTests: XCTestCase {
     override func tearDown() async throws { home.destroy() }
 
     func testHandoffsLogIsCreatedOwnerOnly() async throws {
-        let clock = FakeClock(Date(timeIntervalSince1970: 1_800_000_000))
-        let n = NetworkFailover(paths: home.paths, keychain: FakeKeychainStore(), nudge: TmuxNudge { _, _ in true }, notifier: RecordingNotifier(), clock: { clock.now }) { Config() }
+        let n = NetworkMonitor(paths: home.paths, notifier: RecordingNotifier())
 
-        await n.simulate(satisfied: false)
-        clock.advance(20)
-        await n.simulate(satisfied: true)
+        n.update(available: false, at: Date(timeIntervalSince1970: 100))
+        n.update(available: true, at: Date(timeIntervalSince1970: 120))
 
         let attrs = try FileManager.default.attributesOfItem(atPath: home.paths.handoffsLog.path)
         XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o600)

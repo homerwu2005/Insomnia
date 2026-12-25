@@ -14,7 +14,7 @@ closed bag. Its design goals are to:
 
 1. Prevent lid-close sleep for a fixed, user-chosen duration. Never a toggle.
 2. Reduce battery waste while the lid is closed without slowing the agents.
-3. Shorten Wi-Fi to hotspot handoffs so agent API retries succeed.
+3. Report network outages and recovery during active sessions.
 4. Journal changes and support recovery after interruption, while reporting
    incomplete restoration rather than promising unconditional success.
 
@@ -22,8 +22,7 @@ closed bag. Its design goals are to:
 
 - Not a kernel extension, not a signed privileged helper, not a notarized
   download. Built from source, ad-hoc signed, installed by a script.
-- Does not manage or restart the agents themselves. The only agent interaction
-  is an optional "continue" keystroke into tagged tmux panes.
+- Does not restart agents or send keystrokes to terminals.
 - Does not touch sleep behaviour outside an active session.
 - Prefer OS events for live observations; recovery retries and countdown redraws
   require bounded recurring work.
@@ -167,8 +166,9 @@ recovery; newly written journals use `frozenProcesses`.
   is taken back, because the app is not running, and a request older than
   5 s when the app reads it is dropped, so one left behind never starts a
   session later. In protocol version 2, `status` asks the running app for
-  the active session, Workday waiting (including the next scheduled check
-  when known), or idle. Without a compatible running app it reads only
+  the active session, Workday waiting, a failed start awaiting retry, or
+  idle. Both the menu and CLI use the scheduled check to distinguish
+  normal starts from retries and show seconds on retry timestamps. Without a compatible running app it reads only
   session.json. Workday mode is never persisted. The
   file is the same trust boundary as config.json: only this user can write
   the directory, and anyone who can write it already controls the app. The
@@ -535,7 +535,7 @@ Freeze scope rules:
   never reach it. An explicit freeze-list entry overrides this set; the hard
   denylist does not.
 - Order: the explicit list first, in its own order, then the automatic
-  candidates by app name, de-duplicated. One info log line names the
+  candidates by app name, de-duplicated. The log records the number of
   automatic candidates on each close.
 - Each app's pids are journaled before the SIGSTOP, without identity; if
   that write fails the app is left running and the status menu shows the
@@ -667,8 +667,7 @@ sample the display journals dates from the last 30 s window in which the
 user was active with the lid open and the panel awake, and is held from
 before Insomnia's own Low Power Mode: a brightness change made within 30 s
 of closing the lid, or under that mode, is not seen. If Insomnia is not running when the lid
-opens, the brightness-up key restores the panel. Bluetooth is still left alone (needed for Instant
-Hotspot, and negligible).
+opens, the brightness-up key restores the panel. Bluetooth settings are unchanged.
 
 Low Power Mode on lid close is decided by the same rule as the battery and
 thermal floors (section 6), so the three causes never fight over the mode: it
@@ -880,156 +879,22 @@ counts, while a postponed request does not. Only the app asks, so a quit
 waits while a sleep is owed, at most until those refusals end it. Other
 ends owe nothing.
 
-### 7. Network failover
+### 7. Network monitoring
 
-- `NWPathMonitor` on the Wi-Fi interface. Event-driven.
-- Path unsatisfied for more than 5 s: use CoreWLAN to run an SSID-filtered
-  scan, then join with `associate(to:password:)`. A scan that finds nothing
-  is tried again with the SSID's apostrophes swapped, straight (U+0027) for
-  typographic (U+2019) and back (`HotspotSSID.scanCandidates`): iOS names a
-  Personal Hotspot `Name’s iPhone` with U+2019, a Mac keyboard types U+0027,
-  and a directed scan matches the exact bytes. Measured on macOS 27.2: a
-  fresh directed scan takes about 2 s, and one made within about 10 s of it
-  answers from the scan cache in about 20 ms, so the other spelling costs a
-  join almost nothing. It is looked for among the networks the first scan
-  heard, which holds for an iPhone hotspot, since it broadcasts its name. The password is read from
-  the login Keychain (generic-password service `insomnia-hotspot`, account =
-  SSID) and is never placed in process arguments. Retry with backoff (5 s,
-  10 s, 20 s, 30 s, then every 30 s) until the path is satisfied or the
-  session ends. Retry deadlines use monotonic uptime. An early timer
-  schedules the remaining delay without consuming a join attempt.
-- The Keychain item is created with an access list naming only the saving
-  build (`SecAccessCreate` with the running code as the sole trusted
-  application; under ad-hoc signing that is the build's cdhash). Reads run
-  with the process-wide Keychain prompt switch off
-  (`SecKeychainSetUserInteractionAllowed`, put back after each call), since
-  the per-query no-UI keys only govern the data protection keychain. An item
-  the build may not read fails with `errSecAuthFailed` (another build's item,
-  or a locked keychain; the file-based keychain cannot tell them apart), and
-  a missing item with `errSecItemNotFound`. Either skips the join and sets
-  a `HotspotPasswordReport`, the `HotspotPasswordProblem` and the SSID it
-  was read for: a warning line in the right-click menu and a notice under
-  the password field in Settings, both only while that SSID is the one
-  configured, and one notification per outage and hotspot (re-armed on
-  recovery, on stop and when the password is saved). Settings checks the
-  notice again whenever the configured SSID changes. A save in
-  Settings writes to the keychain that holds the item reads find, which
-  need not be the default keychain (a new item goes to the default
-  keychain). A locked keychain
-  hides this build's items as well as another build's, so a save that
-  finds the item unreadable first checks the keychain's lock state
-  (`SecKeychainGetStatus`) and, if it is locked, unlocks it (the prompt)
-  and starts over. An item the build can read already names it, so only
-  the value changes, in place (`SecItemUpdate`). An item it still cannot
-  read is another build's and needs a new access list, and the file-based
-  keychain changes that only by replacing the item (an in-place update of
-  `kSecAttrAccess` did not return when tried on a throwaway keychain): the
-  new password is put beside the old item, in the same keychain, under
-  service `insomnia-hotspot.replacing`; the old item is deleted; the new
-  one is renamed to `insomnia-hotspot`. Reads use only `insomnia-hotspot`
-  and never fall back to a `.replacing` item: which save left it, and
-  whether that save finished, is not known, and one in another keychain
-  on the search list can hold an older password. Until the delete, the
-  password reads as unreadable, as before the save; after the rename, as
-  the new one. A save that stops in between (a failed rename, a crash)
-  leaves it reading as missing, and the user enters it again. A
-  `.replacing` item the build can read, left by such a save, has its value
-  changed in place by the next save; one it cannot read with the keychain
-  unlocked is another build's and is deleted, then added again. A refused
-  delete of the old item removes the `.replacing` item and keeps the old
-  one. Clearing the password deletes both. Deleting another build's item, and unlocking the keychain
-  for a save, need the prompt, which is allowed only there.
-  `kSecAttrAccessible` is not set: the file-based keychain drops it, and
-  the data protection keychain needs an access-group entitlement.
-- The password is a `String` only where an API requires one: the Settings
-  `SecureField` and CoreWLAN's `associate(to:password:)`. `KeychainStore`
-  holds the keychain bytes as `Data` and converts at those edges; carrying
-  `Data` through the store and join protocols instead would still leave a
-  `String` at both ends, and Swift `String` copies share one buffer until
-  edited, so passing the value between the field, the store and the join
-  does not make another copy of the bytes. The menu's password check keeps
-  only whether the item read as non-empty, not its value. No log, config
-  file or process argument holds the password. The number of `String`
-  references alone is therefore not a reason to change those protocols.
-- The process-wide prompt switch (`SecKeychainSetUserInteractionAllowed`)
-  is touched only by `LegacyKeychain.withPrompts`, from `KeychainStore`
-  calls the app makes on `KeychainQueue`. In production the failover and
-  Settings share that queue, and every body run with the switch changed
-  is synchronous, so two calls cannot set it at once. A switch whose
-  previous setting cannot be read or written stops the call before it
-  runs, and the previous setting is put back on every path. No other code
-  in the process changes the switch, so there is no second caller to
-  serialize.
-- Every keychain call the app makes, the failover's reads and the saves
-  and clears in Settings, runs on one serial dispatch queue
-  (`KeychainQueue`), never on the main actor. A save can wait on a
-  keychain prompt for as long as the user leaves it open, and the battery
-  floor, the deadline timer and End keep running meanwhile; one queue also
-  keeps two calls from setting the process-wide prompt switch at once. The
-  Save button reads "Saving…" until the keychain answers, then "Saved"
-  only while the SSID and password fields hold what the save stored: the
-  save uses the SSID that was in the field when it began, so an SSID typed
-  during the wait has no password yet. A failed save's notice stays under
-  the field even when the failover's report changed during the wait; the
-  recheck that change started reads the keychain behind the save, and its
-  answer is dropped. So is the answer of a load still running when a save
-  or clear begins, so it cannot refill a field the user just cleared. A
-  load fills the field only if the field was empty when it began and
-  nobody has edited it since, not even by typing and deleting it again. A
-  recheck that begins meanwhile (the report changed, or the SSID was
-  edited) sets the notice instead of the load, but does not stop the fill.
-- Work that waits on `KeychainQueue` checks again, once the wait is over,
-  everything it acts on, and drops its answer if any of it changed. A
-  load or recheck in Settings whose SSID was edited meanwhile is dropped,
-  since its answer is about the old SSID's item, and the SSID configured
-  now is read instead, so the field is not left empty with no notice.
-  That read is a peek: the SSID a later save moves the password from
-  stays the one the window loaded, as after any SSID edit. A save writes
-  the item for the SSID configured when it began and removes the item of
-  the SSID the window loaded, if that SSID was edited since, and returns
-  both. It clears the failover's report and re-arms its notification
-  unless the report is about the SSID configured when it answers and the
-  save touched neither of that SSID's items. A save that stored for an
-  SSID edited away meanwhile then checks the notice for the SSID
-  configured now. A failover join whose read waited behind a
-  save does nothing if the session has ended, Wi-Fi has come back, or the
-  configured SSID has changed: no join and no warning, so the
-  notification stays armed. After a recovery or stop it schedules no
-  retry either; after an SSID change the retry stays, and the next tick
-  reads the SSID configured then. Inside a save, the unlock prompt is
-  followed by a fresh read of the item and its keychain.
-- macOS 26 requires Location Services permission before CoreWLAN exposes SSIDs
-  or returns results for an SSID-filtered scan. Insomnia requests when-in-use
-  access when the hotspot is saved, a configured session starts or the user
-  clicks Allow… in the hotspot settings, never at launch. Mac apps have no when-in-use state: a grant settles on
-  `authorizedAlways`, and System Settings records it as Location Services
-  access for Insomnia (Settings says so next to Location access). Insomnia never starts location updates. The real hotspot join still
-  must be run on the Mac in the manual test plan below.
-- Log lines naming the SSID, a tmux target or a process reach the unified
-  log as private data (`Log.swift`), so `log show` prints `<private>` for
-  the body; `insomnia.log` keeps the text.
-- Each outage is logged with start, end, and gap length to
-  `~/Library/Logs/Insomnia/handoffs.log`. The menu shows the last gap.
-  Like `insomnia.log`, the file is owner-only (0600) and is renamed to
-  `handoffs.log.1` once it passes 1 MiB (`OwnerOnly.swift`). A log the user
-  replaced with a symlink is never rotated, so the cap does not hold for it:
-  the file it points to is the user's to manage.
-- Path satisfied again after a gap longer than `nudgeThreshold` (default 90 s):
-  - For every configured tmux target (`session:window.pane`), resolve the
-    concrete pane, read its state and then its mark, the pane-scoped user
-    option `@insomnia-nudge` (`show-options -qpv -t %N`, without `-A`, so
-    a session or window option never counts). Only a pane marked `on` by
-    the user (`tmux set-option -p -t <target> @insomnia-nudge on`) gets
-    `tmux send-keys -t %N continue`, followed by `Enter` only when
-    `tmuxNudgePressesEnter` is on (default off). An unmarked pane is
-    skipped and logged. So is a pane whose foreground program
-    (`pane_current_command`) is a shell, named in /etc/shells or a common
-    one: the mark outlives the program it was set for, and at the prompt
-    the keys would go to the shell.
-  - Post a notification: "Network was down 2m 10s. Nudged 2 tmux panes.
-    Check GUI agents."
-- Recommended one-time setting, documented in docs/extras.md: System Settings >
-  Wi-Fi > "Ask to join hotspots" = Automatically.
+- One event-driven `NWPathMonitor` observes the default path during each
+  active session. A satisfied path counts as available across interfaces.
+  No external probes are sent. The path cannot prove service reachability.
+- The first offline observation starts an outage and posts a notification.
+  A first online observation is silent. Repeated states have no effect.
+- Recovery posts the elapsed time and updates the last gap in the menu.
+  Each recovery appends only timestamps and duration to the owner-only
+  `handoffs.log`, rotated at 1 MiB with one older copy retained.
+- Ending the session cancels the monitor, discards pending outages and
+  ignores late callbacks. No retry timers or terminal commands run.
+- macOS controls all network selection and hotspot connections. Insomnia
+  never requests location access or network names. The app and scripts
+  never read, save or delete Keychain passwords. Legacy settings are
+  ignored on decode and omitted on save.
 
 ### 8. Reconcile and backstop (recovery goals)
 
@@ -1334,7 +1199,7 @@ Backstop, independent of the app:
 
 `UNUserNotificationCenter`: session ended (with reason), session reminder 5
 minutes before end, battery floor reached, battery unreadable twice in a row,
-thermal action taken, network gap recovered (with nudge summary), sleep
+thermal action taken, network unavailable or recovered, sleep
 restored by backstop, sleep disabled by something other than Insomnia
 (reconcile step 3, once per launch), lid-close settings changed by the
 one-time update (section 10, once).
@@ -1343,7 +1208,7 @@ one-time update (section 10, once).
 
 JSON at `~/Library/Application Support/Insomnia/config.json`, edited through a
 settings window: one page grouped by what happens (When the lid closes, Apps,
-Battery, If Wi-Fi drops, General), with Edit Apps and the hotspot in sheets. Like `session.json`, `state.json` and the recovery
+Battery, General), with Edit Apps in a sheet. Like `session.json`, `state.json` and the recovery
 lock it is created mode 0600 in a 0700 directory, and a looser file from an
 older build is tightened when the app reads it:
 
@@ -1412,9 +1277,6 @@ older build is tightened when the app reads it:
   them, or to the lid option, during a session runs the floors at once:
   `SessionManager.config` calls `floorInputsChanged` when `Config.floorInputs`
   changes, and `AppServices` runs `reevaluateFloors` for it.
-- hotspot SSID, picked from the networks this Mac has joined or typed
-  (password entered once, stored in Keychain), `nudgeThreshold`
-- tmux targets, `tmuxNudgePressesEnter` (default off)
 - launch at login (`SMAppService.mainApp`). macOS ties the login item to
   the bundle's signature and location, and `install.sh` ad-hoc signs a
   fresh bundle on every run, so an upgrade can drop the registration.
@@ -1501,7 +1363,6 @@ short crossfades. Rendering uses the system font and no custom images.
 | session deadline | one in-app timer plus independent launchd recovery | recovery checks may wake periodically |
 | countdown redraw | 1 Hz timer, stopped while lid closed or displays asleep; none with the end time | one wake per second while active and visible; none with the end time |
 | displays asleep | `NSWorkspace` screensDidSleep / screensDidWake, and `CGDisplayIsAsleep` once at launch | none |
-| hotspot retry | only during an outage | none otherwise |
 | Settings version link | opens the fixed project page in the browser on click; no network request from Insomnia | none |
 
 ## Repository layout
@@ -1549,36 +1410,26 @@ Insomnia/
       DisplaySleepObserver.swift
       DockerRule.swift
       Freezer.swift
-      HotspotJoiner.swift
       LidObserver.swift
       LidSimulation.swift
-      LocationPermission.swift
-      NetworkFailover.swift
+      NetworkMonitor.swift
       Notifier.swift
       PowerMonitor.swift
       ScreenAwake.swift
       ScreenLock.swift
       ShellTimeout.swift
       TimeChangeObserver.swift
-      TmuxNudge.swift
     UI/
       AppIconArtwork.swift
       AppsSheet.swift
       BrandPalette.swift
-      DesignTokens.swift
       EyeLensGeometry.swift
       EyeMark.swift
       EyeMarkGeometry.swift
-      HotspotFailoverRow.swift
-      HotspotPasswordField.swift
-      HotspotSecretStore.swift
-      HotspotSheet.swift
-      HoverHighlight.swift
       L10n.swift
       LiveStatusSource.swift
       LoginItem.swift
       Motion.swift
-      RefocusWait.swift
       ReminderScheduler.swift
       RunningApps.swift
       SessionManager+Settings.swift
@@ -1591,7 +1442,7 @@ Insomnia/
       StatusSource.swift
   Tests/InsomniaTests/
     AppNapTests.swift
-    AutomationSafetyTests.swift
+    AppServicesBatteryTests.swift
     BrandingTests.swift
     BrightnessSamplerTests.swift
     BrowserThrottleTests.swift
@@ -1602,15 +1453,12 @@ Insomnia/
     DeadlineTimerTests.swift
     DisplayPowerTests.swift
     DisplaySleepTests.swift
+    DockerRuleTests.swift
     EarlierBootLowPowerClaimTests.swift
-    FailoverMachineTests.swift
     FloorRulesTests.swift
     FreezerTests.swift
-    HardwarePortsParserTests.swift
-    HotspotFailoverRowTests.swift
     IntegrationWiringTests.swift
     KeyboardBrightnessRestoreTests.swift
-    KeychainStoreTests.swift
     LaunchdBackstopTests.swift
     LidActionsTests.swift
     LidCloseCopyTests.swift
@@ -1619,9 +1467,11 @@ Insomnia/
     LidSimulationTests.swift
     LocalInstallTests.swift
     LoginItemTests.swift
+    LogPrivacyTests.swift
     MenuBarCountdownOptionTests.swift
     MenuClickEventTests.swift
     MinimalConfigTests.swift
+    NetworkMonitorTests.swift
     OwnerOnlyTests.swift
     PackagingTests.swift
     PmsetParsingTests.swift
@@ -1639,8 +1489,8 @@ Insomnia/
     ScreenAwakeTests.swift
     ScreenLockTests.swift
     SessionCommandTests.swift
+    SessionManagerCleanupTests.swift
     SessionMathTests.swift
-    SettingsPasswordNoticeTests.swift
     SettingsTests.swift
     SleepCheckTests.swift
     SleepGuardReadBackTests.swift
@@ -1670,7 +1520,7 @@ Insomnia/
   docs/install.md          install, upgrade and uninstall steps
   docs/lid-close.md        lid-close actions and their defaults
   docs/recovery.md         recovery details and manual attention
-  docs/extras.md           hotspot, tmux, Chrome, configuration and privacy
+  docs/extras.md           network monitoring, Chrome, configuration and privacy
   skills/                  agent playbooks: install-insomnia, maintain-insomnia
   README.md                short overview that links the docs
 ```
@@ -1682,7 +1532,7 @@ git clone https://github.com/homerwu2005/Insomnia.git && cd Insomnia
 ./scripts/install.sh      # asks for sudo once, for the sudoers file
 ```
 
-Then set up the hotspot and the app rules in Settings, and start a session.
+Then set up the app rules in Settings, and start a session.
 
 ## Manual test plan
 
@@ -1719,16 +1569,11 @@ validation record.
 8. **Chrome occlusion.** Lid closed, Playwright attached to headed Chrome:
    read `document.visibilityState` and measure `setInterval` drift. Repeat with
    both flags. Decide whether feature 5's browser section stays.
-9. **Handoff and Location.** Save a hotspot for the first time and confirm the
-   Location permission prompt appears. After granting, confirm the status menu
-   shows the SSID. Turn off the router or walk away, watch `handoffs.log`, and
-   confirm the hotspot join works within ~10 s and a Claude Code turn in flight
-   completes.
-10. **Nudge.** Mark a disposable pane (`tmux set-option -p -t <target>
-   @insomnia-nudge on`). Gap forced above threshold → that pane receives
-   "continue" and no Enter; an unmarked listed pane receives nothing;
-   with "Press Enter after continue" on, the line is submitted.
-   Notification posted.
+9. **Network outage.** Simulate loss of the default path. Verify a single
+   notification and an unavailable menu status, including on repeat events.
+10. **Recovery.** Simulate restoration. Check the recovery notification,
+    last gap and a single timing record in `handoffs.log`. Verify no network
+    name, password prompt or terminal input appears.
 11. **Floors.** Set `lowPowerFloor` above current charge → Low Power Mode on.
     Plug in charger → off. Set `endFloor` above current charge → session ends.
 12. **Thermal.** Exercise injected thermal events first; verify responses to
@@ -1774,7 +1619,7 @@ validation record.
 
 - `pmset -a` (all power sources) rather than `-b` for `disablesleep`, so
   behaviour is identical whether or not a charger is attached.
-- Default `lowPowerFloor` 40%, `endFloor` 10%, `nudgeThreshold` 90 s.
+- Default `lowPowerFloor` 40%, `endFloor` 10%.
 - Turning App Nap off for agent apps is opt-in and the previous value is put
   back at session end. Values older builds wrote without a record are listed
   by uninstall, never deleted by it.

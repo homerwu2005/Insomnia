@@ -3,34 +3,13 @@ import AppKit
 import SwiftUI
 import XCTest
 
-/// What the Settings window shows: hotspot name suggestions, app names and
+/// What the Settings window shows: app names and
 /// icons, and session lengths.
 @MainActor
 final class SettingsTests: XCTestCase {
     /// A supplied time zone injected into the manager so Workday tests do
     /// not depend on the machine's OS time zone.
     nonisolated private static let workdayZone = TimeZone(identifier: "Asia/Shanghai")!
-
-    /// An iPhone names its hotspot with a curly apostrophe and a keyboard
-    /// types a straight one; the suggestion fills in the exact name.
-    func testHotspotSuggestionsMatchEitherApostrophe() {
-        let known = ["Home Wi-Fi", "Avery\u{2019}s iPhone", "Avery\u{2019}s iPad"]
-        XCTAssertEqual(
-            HotspotSSID.suggestions(for: "avery's iph", among: known),
-            ["Avery\u{2019}s iPhone"])
-        XCTAssertEqual(
-            HotspotSSID.suggestions(for: "Avery\u{2019}s", among: known),
-            ["Avery\u{2019}s iPhone", "Avery\u{2019}s iPad"])
-    }
-
-    /// An empty field offers every joined network once, in auto-join
-    /// order, without blank names; case and accents don't hide a match.
-    func testHotspotSuggestionsListEachNetworkOnce() {
-        let known = ["Office", "", "Café", "Office", "  "]
-        XCTAssertEqual(HotspotSSID.suggestions(for: "", among: known), ["Office", "Café"])
-        XCTAssertEqual(HotspotSSID.suggestions(for: " CAFE ", among: known), ["Café"])
-        XCTAssertEqual(HotspotSSID.suggestions(for: "Lab", among: known), [])
-    }
 
     /// The summary names up to three installed apps and counts the rest;
     /// a listed app this Mac doesn't have is left out.
@@ -109,8 +88,7 @@ final class SettingsTests: XCTestCase {
             activity: NotificationCenter())
         let window = SettingsWindow {
             SettingsView(
-                manager: manager, secrets: InMemoryHotspotSecretStore(),
-                locationPermission: LocationPermission(authorizationStatus: .notDetermined),
+                manager: manager,
                 loginItem: loginItem)
         }.make()
         // What showing it does first: the hosting controller sets the
@@ -126,20 +104,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(window.contentMaxSize.width, 490)
         XCTAssertFalse(window.styleMask.contains(.miniaturizable))
         XCTAssertEqual(window.standardWindowButton(.zoomButton)?.isEnabled, false)
-    }
-
-    /// The hotspot sheet has no fixed height, so macOS can make it shorter
-    /// than its rows when they would pass the bottom of the Settings window,
-    /// such as a long tmux list, and the form scrolls.
-    func testTheHotspotSheetCanBeShorterThanItsRows() {
-        let h = Harness()
-        defer { h.home.destroy() }
-        let sheet = NSHostingController(
-            rootView: HotspotSheet(
-                manager: h.makeManager(), secrets: InMemoryHotspotSecretStore(),
-                locationPermission: LocationPermission(authorizationStatus: .notDetermined)))
-        let short = sheet.sizeThatFits(in: NSSize(width: 470, height: 120))
-        XCTAssertLessThanOrEqual(short.height, 120)
     }
 
     /// The General group uses the shared Time and Run Mode pickers: Time
@@ -353,8 +317,7 @@ final class SettingsTests: XCTestCase {
             activity: NotificationCenter())
         let window = SettingsWindow {
             SettingsView(
-                manager: manager, secrets: InMemoryHotspotSecretStore(),
-                locationPermission: LocationPermission(authorizationStatus: .notDetermined),
+                manager: manager,
                 loginItem: loginItem)
         }.make()
         // Tall enough for every row, so none is left out of the layout.
@@ -423,8 +386,7 @@ final class SettingsTests: XCTestCase {
             activity: NotificationCenter())
         let window = SettingsWindow {
             SettingsView(
-                manager: manager, secrets: InMemoryHotspotSecretStore(),
-                locationPermission: LocationPermission(authorizationStatus: .notDetermined),
+                manager: manager,
                 loginItem: loginItem)
         }.make()
         window.setContentSize(NSSize(width: 490, height: 200))
@@ -441,22 +403,5 @@ final class SettingsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertGreaterThan(window.contentLayoutRect.height, 200)
-    }
-
-    /// Hotspot and tmux input follows the same bounds as Config decoding, so
-    /// a value accepted in Settings is never truncated on the next launch.
-    func testHotspotSheetInputsMatchConfigBounds() {
-        let rawSSID = "a\u{1B}[31m\u{202E}\u{200E}" + String(repeating: "x", count: Config.maxTextLength + 10)
-        let ssid = HotspotSheet.boundedSSID(rawSSID)
-        XCTAssertEqual(ssid.unicodeScalars.count, Config.maxTextLength)
-        XCTAssertEqual(ssid.prefix(4), "a[31")
-        XCTAssertFalse(ssid.unicodeScalars.contains { [0x1B, 0x202E, 0x200E].contains($0.value) })
-        XCTAssertEqual(Config.boundedText(ssid, fallback: "", limit: Config.maxTextLength), ssid)
-
-        let rawTarget = " \u{061C}\u{202E}" + String(repeating: "p", count: Config.maxIdentifierLength + 10)
-        let target = HotspotSheet.boundedTmuxTarget(rawTarget)
-        XCTAssertEqual(target.unicodeScalars.count, Config.maxIdentifierLength)
-        XCTAssertFalse(target.unicodeScalars.contains { [0x061C, 0x202E].contains($0.value) })
-        XCTAssertEqual(Config.boundedIdentifiers([target], fallback: []), [target])
     }
 }

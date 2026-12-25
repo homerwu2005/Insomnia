@@ -8,6 +8,11 @@ import XCTest
 /// the eye's states without a live status bar.
 final class UIStatusTests: XCTestCase {
     @MainActor
+    override func setUp() async throws {
+        resetTestGlobals()
+    }
+
+    @MainActor
     func testStatusHostUsesIntrinsicSizingAndTheEyeWidth() {
         let h = Harness()
         defer { h.home.destroy() }
@@ -81,10 +86,9 @@ final class UIStatusTests: XCTestCase {
             StatusLines.machine(lidClosed: true, watts: 6.04, batteryPercent: 64, isCharging: false, thermal: .serious),
             "Lid: closed \u{00B7} 6.0 W \u{00B7} 64% \u{00B7} Thermal: serious"
         )
-        XCTAssertEqual(StatusLines.network(wifiSSID: "iPhone"), "Wi-Fi: iPhone")
-        let hidden = WiFiStatusName.display(ssid: nil, locationAuthorized: false)
-        XCTAssertEqual(StatusLines.network(wifiSSID: hidden), "Wi-Fi: on (name hidden until Location is allowed)")
-        XCTAssertNil(StatusLines.network(wifiSSID: nil))
+        XCTAssertEqual(StatusLines.network(available: true), "Network available")
+        XCTAssertEqual(StatusLines.network(available: false), "Network unavailable")
+        XCTAssertNil(StatusLines.network(available: nil))
     }
 
     func testActionsLine() {
@@ -124,14 +128,14 @@ final class UIStatusTests: XCTestCase {
         let chrome = ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")
         let items = StatusMenu.items(
             sessionActive: true, sleepHeld: true, machine: "Lid: closed · 82%",
-            network: "Wi-Fi: iPhone", actions: "3 apps frozen",
+            network: "Network available", actions: "3 apps frozen",
             throttledBrowsers: [chrome], error: nil, remaining: "2h 14m"
         )
         XCTAssertEqual(items, [
             StatusMenu.Item(title: StatusMenu.countdownLine("2h 14m"), kind: .info),
             StatusMenu.Item(title: "Sleep held per journal \u{2014} not verified live", kind: .info),
             StatusMenu.Item(title: "Lid: closed · 82%", kind: .info),
-            StatusMenu.Item(title: "Wi-Fi: iPhone", kind: .info),
+            StatusMenu.Item(title: "Network available", kind: .info),
             StatusMenu.Item(title: "3 apps frozen", kind: .info),
             StatusMenu.Item(title: "\u{26A0} Chrome is throttled", kind: .warning),
             StatusMenu.Item(title: "Relaunch Chrome unthrottled", kind: .relaunchBrowser(chrome)),
@@ -247,13 +251,12 @@ final class RecordingStatusSource: StatusSource {
     var batteryPercent: Int? = nil
     var isCharging = false
     var thermalState: ProcessInfo.ThermalState = .nominal
-    var wifiSSID: String? = nil
+    var networkAvailable: Bool? = nil
     var lastGap: TimeInterval? = nil
     var frozenCount = 0
     var dockerPaused = false
     var throttledBrowsers: [ThrottledBrowser] = []
     var relaunchProblems: [String] = []
-    var hotspotPasswordReport: HotspotPasswordReport? = nil
     private(set) var relaunched: [ThrottledBrowser] = []
 
     func refreshOnDemand() {}

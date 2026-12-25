@@ -37,12 +37,10 @@ struct AppBuild: Equatable, Sendable {
 }
 
 /// The settings window (spec 10): one page grouped by what happens, with
-/// Edit Apps and the hotspot in sheets. Every change is saved to
+/// Edit apps in a sheet. Every change is saved to
 /// config.json as it is made.
 struct SettingsView: View {
     let manager: SessionManager
-    let secrets: any HotspotSecretStore
-    let locationPermission: LocationPermission
     /// Launch at login as macOS reports it, not as config.json remembers it.
     let loginItem: LoginItem
 
@@ -53,19 +51,16 @@ struct SettingsView: View {
     /// A signature of everything that can add or remove a row in the form.
     private var contentSignature: String {
         "\(manager.config)|\(manager.darkenRefusals)|"
-            + "\(String(describing: manager.services?.status.hotspotPasswordReport))|"
             + "\(loginItem.error ?? "")|\(loginItem.needsApproval)|\(loginItem.isRegistered)"
     }
 
     @State private var editingApps = false
-    @State private var editingHotspot = false
 
     var body: some View {
         Form {
             lidSection
             agentSection
             powerSection
-            networkSection
             appSection
         }
         // AppKit-backed Pickers cache their menu item labels on first use.
@@ -87,9 +82,6 @@ struct SettingsView: View {
             loginItem.refresh()
         }
         .sheet(isPresented: $editingApps) { AppsSheet(manager: manager) }
-        .sheet(isPresented: $editingHotspot) {
-            HotspotSheet(manager: manager, secrets: secrets, locationPermission: locationPermission)
-        }
     }
 
     /// Under the keep-awake toggle.
@@ -195,38 +187,6 @@ struct SettingsView: View {
         ForEach(Config.floorChoices(through: max, keeping: current), id: \.self) { level in
             Text(level == 0 ? L10n.tr("Never") : "\(level)%").tag(level)
         }
-    }
-
-    private var networkSection: some View {
-        Section(L10n.tr("If Wi-Fi drops")) {
-            LabeledContent {
-                Button(hotspotName.isEmpty ? L10n.tr("Set Up…") : L10n.tr("Edit…")) {
-                    editingHotspot = true
-                }
-            } label: {
-                Text(L10n.tr("Join an iPhone hotspot"))
-                Text(hotspotSummary)
-            }
-            // What the failover last found wrong with the saved password.
-            if let notice = manager.services?.status.hotspotPasswordReport?
-                .problem(for: hotspotName)?.settingsNotice
-            {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    private var hotspotName: String { HotspotSSID.normalized(manager.config.hotspotSSID) }
-
-    /// The hotspot set up, or "Not set up", and how many tmux panes an
-    /// outage nudges.
-    private var hotspotSummary: String {
-        let panes = manager.config.tmuxTargets.count
-        let nudges = panes == 0 ? "" : L10n.tr(
-            ", nudges %@ tmux %@", String(panes), panes == 1 ? L10n.tr("pane") : L10n.tr("panes"))
-        return (hotspotName.isEmpty ? L10n.tr("Not set up") : hotspotName) + nudges
     }
 
     private var appSection: some View {

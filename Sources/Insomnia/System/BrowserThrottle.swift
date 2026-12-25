@@ -468,7 +468,7 @@ final class BrowserThrottle {
                 let argv = try await readArgv(pid: pid)
                 out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(argv: argv)))
             } catch {
-                Log.error("browser throttle: could not read args of \(name): \(error.localizedDescription)")
+                Log.error("browser throttle: could not read arguments")
                 if let last = previous[pid], last.bundleId == id {
                     out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: last.unthrottled, unknown: last.unknown))
                 } else {
@@ -479,7 +479,7 @@ final class BrowserThrottle {
         guard generation == scanGeneration, !Task.isCancelled else { return statuses }
         statuses = out
         if !throttledBrowsers.isEmpty {
-            Log.info("throttled browsers: \(throttledBrowsers.map(\.name).joined(separator: ", "))")
+            Log.info("throttled browsers: \(throttledBrowsers.count)")
         }
         return out
     }
@@ -503,7 +503,7 @@ final class BrowserThrottle {
     func relaunchUnthrottled(bundleId: String) async -> RelaunchOutcome {
         let instances = processes.runningInstances(bundleId: bundleId)
         guard let main = instances.first else {
-            Log.info("relaunch: \(bundleId) is not running")
+            Log.info("relaunch: browser is not running")
             return .notRunning
         }
         let extra: [String]
@@ -517,37 +517,37 @@ final class BrowserThrottle {
             }
             extra = ChromiumFlags.preservedArgs(argv: argv)
         } catch {
-            Log.error("relaunch: could not read args of \(bundleId) (pid \(main.pid)): \(error.localizedDescription); not quitting")
+            Log.error("relaunch: could not read browser arguments; not quitting")
             return .argumentsUnreadable(error.localizedDescription)
         }
         let quit = await processes.terminateAndWait(instances, timeout: Self.quitTimeout)
         do { try Task.checkCancellation() } catch {
-            Log.info("relaunch: \(bundleId) cancelled after the quit wait; not launching")
+            Log.info("relaunch: cancelled after the quit wait; not launching")
             return .cancelled
         }
         let remaining = processes.runningInstances(bundleId: bundleId).map(\.pid)
         guard quit, remaining.isEmpty else {
-            Log.error("relaunch: \(bundleId) still running after \(Int(Self.quitTimeout)) s (pids \(remaining)); not launching")
+            Log.error("relaunch: browser still running after \(Int(Self.quitTimeout)) s; not launching")
             return .stillRunning
         }
         do {
             try await processes.launch(bundleId: bundleId, arguments: ChromiumFlags.required + extra)
         } catch {
-            Log.error("open -b \(bundleId) failed: \(error.localizedDescription)")
+            Log.error("browser launch failed (code \((error as NSError).code))")
             return .launchFailed(error.localizedDescription)
         }
         let started: Bool
         do {
             started = try await processes.waitUntilRunning(bundleId: bundleId, timeout: Self.startTimeout)
         } catch {
-            Log.info("relaunch: start check for \(bundleId) cancelled after open returned; not reporting")
+            Log.info("relaunch: start check cancelled after open returned; not reporting")
             return .cancelled
         }
         guard started else {
-            Log.error("relaunch: \(bundleId) not running \(Int(Self.startTimeout)) s after open returned")
+            Log.error("relaunch: browser not running \(Int(Self.startTimeout)) s after open returned")
             return .didNotStart
         }
-        Log.info("relaunched \(bundleId) unthrottled")
+        Log.info("relaunched browser unthrottled")
         return .relaunched
     }
 

@@ -6,7 +6,7 @@ import XCTest
 final class StatusMenuGeometryTests: XCTestCase {
     func testStatusRowsFitWithoutReservingTheActionsShortcutColumn() throws {
         _ = NSApplication.shared
-        let text = "Wi-Fi: on (name hidden until Location is allowed)"
+        let text = "Network unavailable while waiting for a connection"
         let items = [
             StatusMenu.Item(title: text, kind: .info),
             StatusMenu.Item(title: StatusMenu.settingsTitle, kind: .settings),

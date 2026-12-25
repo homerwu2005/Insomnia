@@ -14,12 +14,11 @@ final class MinimalConfigTests: XCTestCase {
     /// does not know, reads as Compact and keeps the rest of the file.
     func testAnyOldOrUnknownStyleReadsAsCompactAndKeepsTheRestOfTheConfig() throws {
         for value in ["\"pills\"", "\"minimal\"", "\"popover\"", "\"standard\"", "\"menu\"", "\"\"", "7"] {
-            let json = "{\"menuBarMode\": \(value), \"compactMode\": true, \"defaultPreset\": 900, \"hotspotSSID\": \"iPhone\"}"
+            let json = "{\"menuBarMode\": \(value), \"compactMode\": true, \"defaultPreset\": 900}"
             let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
             XCTAssertEqual(config.menuBarMode, .compact, value)
             XCTAssertTrue(config.compactMode, value)
             XCTAssertEqual(config.defaultPreset, 900, value)
-            XCTAssertEqual(config.hotspotSSID, "iPhone", value)
         }
     }
 
@@ -34,13 +33,12 @@ final class MinimalConfigTests: XCTestCase {
     /// load unchanged either way.
     func testLegacyCompactChoiceIsIgnoredWithoutChangingSessionSettings() throws {
         for oldChoice in [false, true] {
-            let json = "{\"compactMode\": \(oldChoice), \"defaultPreset\": 900, \"maxDuration\": 86400, \"hotspotSSID\": \"iPhone\"}"
+            let json = "{\"compactMode\": \(oldChoice), \"defaultPreset\": 900, \"maxDuration\": 86400}"
             let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
             XCTAssertEqual(config.menuBarMode, .compact)
             XCTAssertTrue(config.compactMode)
             XCTAssertEqual(config.defaultPreset, 900)
             XCTAssertEqual(config.maxDuration, 86400)
-            XCTAssertEqual(config.hotspotSSID, "iPhone")
         }
     }
 

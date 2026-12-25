@@ -575,7 +575,11 @@ final class SessionManager {
     /// fires at the next workday 07:00, then re-evaluates the window.
     private(set) var workdayModeEnabled = false
     @ObservationIgnored private let workdayScheduler: any WorkdayScheduling
-    @ObservationIgnored private var workdayNextStart: Date?
+    enum WorkdayCheck: Equatable {
+        case start(Date)
+        case retry(Date)
+    }
+    private(set) var workdayCheck: WorkdayCheck?
 
     @ObservationIgnored private var workdayStartPending = false
     /// Incremented whenever Workday mode stops (and when it starts fresh), so
@@ -910,7 +914,8 @@ final class SessionManager {
             audio: audio,
             processControl: processControl,
             display: display,
-            keyboard: keyboard
+            keyboard: keyboard,
+            network: NetworkMonitor(paths: paths, notifier: notifier)
         )
         m.services = services
         services.logStartupSnapshot()
@@ -1238,20 +1243,20 @@ final class SessionManager {
     /// as logged: until it is cleared, the journal still claims a change
     /// that has been undone.
     @discardableResult
-    private func clearUndone(_ what: String, _ mutate: @escaping (inout RuntimeState) -> Void) -> Bool {
+    private func clearUndone(_ what: String, logMessage: String? = nil, _ mutate: @escaping (inout RuntimeState) -> Void) -> Bool {
         do {
             try journal(mutate)
             return true
         } catch {
-            failUncleared(L10n.tr("%@ but the journal entry could not be cleared: %@; it will be retried", what, error.localizedDescription), mutate)
+            failUncleared(L10n.tr("%@ but the journal entry could not be cleared: %@; it will be retried", what, error.localizedDescription), mutate, logMessage: logMessage)
             return false
         }
     }
 
     /// `fail` for an entry left on disk after its undo went through. The
     /// line goes by itself once the entry is cleared (`persistState`).
-    private func failUncleared(_ message: String, _ clear: @escaping (inout RuntimeState) -> Void) {
-        fail(message)
+    private func failUncleared(_ message: String, _ clear: @escaping (inout RuntimeState) -> Void, logMessage: String? = nil) {
+        fail(message, logMessage: logMessage)
         uncleared = (message, clear)
     }
 
@@ -1525,8 +1530,14 @@ final class SessionManager {
             return SessionCommandLine.describe(session, now: now, timeZone: zone)
         }
         guard workdayModeEnabled else { return "no session is running" }
-        guard let next = workdayNextStart, next > now else { return "workday waiting" }
-        return "workday waiting until \(SessionMath.formatLocalDateTime(next, timeZone: zone))"
+        switch workdayCheck {
+        case let .retry(date):
+            return "workday start failed; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))"
+        case let .start(date) where date > now:
+            return "workday waiting until \(SessionMath.formatLocalDateTime(date, timeZone: zone))"
+        default:
+            return "workday waiting"
+        }
     }
 
     /// Workday mode is on: keep evaluating the local system time zone workday window and
@@ -1561,7 +1572,7 @@ final class SessionManager {
         workdayLidWatcher.onChange = nil
         workdayLidWatcher.stop()
         workdayScheduler.cancel()
-        workdayNextStart = nil
+        workdayCheck = nil
         workdayStartPending = false
     }
 
@@ -1599,7 +1610,7 @@ final class SessionManager {
         }
         let generation = workdayGeneration
         workdayScheduler.cancel()
-        workdayNextStart = nil
+        workdayCheck = nil
         workdayStartPending = true
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1636,11 +1647,11 @@ final class SessionManager {
     private func scheduleNextWorkdayStart(after now: Date) {
         guard workdayModeEnabled else { return }
         let next = SessionMath.nextWorkdayStart(after: now, timeZone: workdayTimeZone())
-        if let workdayNextStart, workdayNextStart == next { return }
+        if workdayCheck == .start(next) { return }
         // A time-zone change can move the next 07:00 to a different instant.
         // Drop the old timer before publishing the new one.
         workdayScheduler.cancel()
-        workdayNextStart = next
+        workdayCheck = .start(next)
         workdayScheduler.schedule(at: next) { [weak self] in
             // Entering a new workday 07:00 starts a fresh retry budget.
             self?.workdayRetryCount = 0
@@ -1649,13 +1660,13 @@ final class SessionManager {
     }
 
     /// Retry a failed automatic start shortly while today's window is open.
-    /// `workdayNextStart` holds the single pending fire date, so a retry
+    /// `workdayCheck` holds the single pending action, so a retry
     /// replaces the 07:00 timer and is deduplicated against itself.
     private func scheduleWorkdayStartRetry(after now: Date) {
         guard workdayModeEnabled else { return }
         let retry = now.addingTimeInterval(Self.workdayStartRetryDelay)
-        if let workdayNextStart, workdayNextStart == retry { return }
-        workdayNextStart = retry
+        if workdayCheck == .retry(retry) { return }
+        workdayCheck = .retry(retry)
         workdayScheduler.schedule(at: retry) { [weak self] in
             self?.evaluateWorkdayMode()
         }
@@ -2518,7 +2529,7 @@ final class SessionManager {
         var alreadyOff = 0
         for id in config.agentList where !id.isEmpty && seen.insert(id).inserted {
             guard AppNap.isRestorable(bundleId: id) else {
-                Log.error("app nap: \(id.debugDescription) is not a bundle id the recovery agent can restore; left alone")
+                Log.error("app nap: entry is not a bundle id the recovery agent can restore; left alone")
                 continue
             }
             if !state.appNapOverrides.contains(where: { $0.bundleId == id }) {
@@ -2526,7 +2537,7 @@ final class SessionManager {
                 do {
                     previous = try appNap.readSleepDisabled(bundleId: id)
                 } catch {
-                    Log.error("app nap: \(error.localizedDescription)")
+                    Log.error("app nap: could not read preference")
                     continue
                 }
                 if previous == true {
@@ -2536,7 +2547,8 @@ final class SessionManager {
                 do {
                     try journal { $0.appNapOverrides.append(AppNapOverride(bundleId: id, previous: previous)) }
                 } catch {
-                    fail(L10n.tr("could not journal the App Nap setting of %@: %@; its preferences are left unchanged", id, error.localizedDescription))
+                    fail(L10n.tr("could not journal the App Nap setting of %@: %@; its preferences are left unchanged", id, error.localizedDescription),
+                         logMessage: "could not journal the App Nap setting; preferences unchanged")
                     break
                 }
             }
@@ -2546,7 +2558,8 @@ final class SessionManager {
             } catch {
                 // Already journaled: the restore puts the recorded value
                 // back whether or not this write landed.
-                fail(L10n.tr("app nap: %@; kept in the journal to restore", error.localizedDescription))
+                fail(L10n.tr("app nap: %@; kept in the journal to restore", error.localizedDescription),
+                     logMessage: "app nap: write failed; kept in the journal to restore")
             }
         }
         if written > 0 || alreadyOff > 0 {
@@ -2568,10 +2581,12 @@ final class SessionManager {
                 do {
                     try journal { $0.appNapOverrides.removeAll { $0.bundleId == entry.bundleId } }
                 } catch {
-                    fail(L10n.tr("App Nap restored for %@ but the journal entry could not be cleared: %@; it will be retried", entry.bundleId, error.localizedDescription))
+                    fail(L10n.tr("App Nap restored for %@ but the journal entry could not be cleared: %@; it will be retried", entry.bundleId, error.localizedDescription),
+                         logMessage: "App Nap restored but journal clear failed")
                 }
             } catch {
-                fail(L10n.tr("could not restore App Nap for %@: %@; kept in the journal to retry", entry.bundleId, error.localizedDescription))
+                fail(L10n.tr("could not restore App Nap for %@: %@; kept in the journal to retry", entry.bundleId, error.localizedDescription),
+                     logMessage: "could not restore App Nap; kept in the journal to retry")
             }
         }
         Log.info("app nap restored for \(restored) app(s)")
@@ -2607,14 +2622,14 @@ final class SessionManager {
                     // that rewrote the journal left its placeholder 0.
                     let volume = now.volume == nil ? nil : entry.volume
                     try audio.apply(volume: volume, muted: entry.muted, deviceUID: entry.deviceUID)
-                    Log.info("audio restored on \(device) (volume \(volumeText(volume)), muted \(entry.muted))")
+                    Log.info("audio restored on saved output (volume \(volumeText(volume)), muted \(entry.muted))")
                 } else {
-                    Log.info("audio: \(device) was unmuted after the lid close; left at volume \(volumeText(now.volume)), the saved volume \(volumeText(entry.volume)) is dropped")
+                    Log.info("audio: saved output was unmuted after the lid close; left at volume \(volumeText(now.volume)), the saved volume \(volumeText(entry.volume)) is dropped")
                 }
             } catch is AudioDeviceMissingError {
                 audioDevicesNotConnected.insert(entry.deviceUID)
                 if !wasWaiting {
-                    Log.info("audio: \(device), muted at lid close, is not connected; its saved volume stays in the journal until it reconnects, and no other output is touched")
+                    Log.info("audio: saved output, muted at lid close, is not connected; its saved volume stays in the journal until it reconnects, and no other output is touched")
                 }
                 continue
             } catch {
@@ -2623,9 +2638,11 @@ final class SessionManager {
                 continue
             }
             let uid = entry.deviceUID
-            if !clearUndone("audio restored on \(device)", { $0.savedAudioOutputs.removeAll { $0.deviceUID == uid } }) {
-                retry = true
-            }
+            let cleared = clearUndone(
+                "audio restored on \(device)",
+                logMessage: "audio restored on saved output but the journal entry could not be cleared"
+            ) { $0.savedAudioOutputs.removeAll { $0.deviceUID == uid } }
+            if !cleared { retry = true }
         }
 
         if state.savedOutputVolume != nil || state.savedMuted != nil {
@@ -2664,7 +2681,8 @@ final class SessionManager {
 
     /// `fail` for the restore of the saved output volumes.
     private func failAudio(_ message: String) {
-        fail(message)
+        fail(message,
+             logMessage: "could not restore audio; kept in the journal to retry")
         audioWarning = message
     }
 
@@ -2779,26 +2797,28 @@ final class SessionManager {
         _ = await exclusive("stop waiting for an output") {
             guard let entry = self.state.savedAudioOutputs.first(where: { $0.deviceUID == deviceUID }) else { return }
             guard entry == waiting else {
-                Log.info("audio: stop waiting for \(entry.label) not done: the menu item was for an earlier save, already restored or dropped; the save from a later lid close stays")
+                Log.info("audio: stop waiting for saved output not done: the menu item was for an earlier save, already restored or dropped; the save from a later lid close stays")
                 return
             }
             do {
                 _ = try self.audio.read(deviceUID: deviceUID)
                 self.audioDevicesNotConnected.remove(deviceUID)
-                Log.info("audio: stop waiting for \(entry.label) not done: it is connected again, so its saved volume stays and is restored as usual")
+                Log.info("audio: stop waiting for saved output not done: it is connected again, so its saved volume stays and is restored as usual")
                 return
             } catch is AudioDeviceMissingError {
                 // Still not connected: the request stands.
             } catch {
-                self.fail(L10n.tr("could not check whether %@ is connected: %@; its saved volume stays", entry.label, error.localizedDescription))
+                self.fail(L10n.tr("could not check whether %@ is connected: %@; its saved volume stays", entry.label, error.localizedDescription),
+                     logMessage: "audio: output connectivity check failed")
                 return
             }
             do {
                 try self.journal { $0.savedAudioOutputs.removeAll { $0.deviceUID == deviceUID } }
                 self.audioDevicesNotConnected.remove(deviceUID)
-                Log.info("audio: stopped waiting for \(entry.label) as asked; its saved volume \(volumeText(entry.volume)) and mute \(entry.muted) are dropped, and it stays muted")
+                Log.info("audio: stopped waiting for saved output as asked; its saved volume \(volumeText(entry.volume)) and mute \(entry.muted) are dropped, and it stays muted")
             } catch {
-                self.fail(L10n.tr("could not drop the saved volume of %@: %@", entry.label, error.localizedDescription))
+                self.fail(L10n.tr("could not drop the saved volume of %@: %@", entry.label, error.localizedDescription),
+                     logMessage: "audio: could not drop saved volume")
             }
         }
     }
@@ -4015,12 +4035,12 @@ final class SessionManager {
         uncleared = nil
     }
 
-    /// Logs `message` and shows it in the status menu until the next
-    /// success clears it.
-    func fail(_ message: String) {
+    /// Use a separate log message when the menu needs sensitive details.
+    /// A later success clears the menu error.
+    func fail(_ message: String, logMessage: String? = nil) {
         lastError = message
         failCount += 1
-        Log.error(message)
+        Log.error(logMessage ?? message)
     }
 
     private func warnAboutCommand(_ message: String) {

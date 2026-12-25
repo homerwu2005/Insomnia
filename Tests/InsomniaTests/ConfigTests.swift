@@ -19,7 +19,6 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(c.presets, [1800, 3600, 7200, 14400, 28800, 43200, 86400, 259200])
         XCTAssertEqual(c.lowPowerFloor, 40)
         XCTAssertEqual(c.endFloor, 10)
-        XCTAssertEqual(c.nudgeThreshold, 90)
         XCTAssertEqual(c.maxDuration, 30 * 24 * 3600)
         XCTAssertEqual(c.freezeList, ["com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp", "com.hnc.Discord"])
         XCTAssertTrue(c.agentList.contains("com.apple.Terminal"))
@@ -38,9 +37,6 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(c.thermalRules)
         XCTAssertTrue(c.thermalHoldUntilNominal, "the heat hold is on by default")
         XCTAssertFalse(c.disableAppNapForAgents, "writing other apps' preferences is opt-in")
-        XCTAssertEqual(c.hotspotSSID, "")
-        XCTAssertEqual(c.tmuxTargets, [])
-        XCTAssertFalse(c.tmuxNudgePressesEnter)
         XCTAssertFalse(c.launchAtLogin)
     }
 
@@ -50,7 +46,7 @@ final class ConfigTests: XCTestCase {
     /// config.json without the key keeps it off; an explicit true is honoured.
     func testKeepScreenAwakeDecodesAndDefaultsOff() throws {
         XCTAssertFalse(Config().keepScreenAwake)
-        let legacy = try Store.makeDecoder().decode(Config.self, from: Data(#"{"tmuxTargets": ["agents:0.0"]}"#.utf8))
+        let legacy = try Store.makeDecoder().decode(Config.self, from: Data("{}".utf8))
         XCTAssertFalse(legacy.keepScreenAwake)
         let on = try Store.makeDecoder().decode(Config.self, from: Data(#"{"keepScreenAwake": true}"#.utf8))
         XCTAssertTrue(on.keepScreenAwake)
@@ -61,59 +57,22 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), on)
     }
 
-    func testTmuxNudgePressesEnterDecodesAndDefaultsOff() throws {
-        let legacy = try Store.makeDecoder().decode(Config.self, from: Data(#"{"tmuxTargets": ["agents:0.0"]}"#.utf8))
-        XCTAssertFalse(legacy.tmuxNudgePressesEnter)
-        XCTAssertEqual(legacy.tmuxTargets, ["agents:0.0"])
-        let on = try Store.makeDecoder().decode(Config.self, from: Data(#"{"tmuxNudgePressesEnter": true}"#.utf8))
-        XCTAssertTrue(on.tmuxNudgePressesEnter)
-        var expected = earlierBuild()
-        expected.tmuxNudgePressesEnter = true
-        XCTAssertEqual(on, expected)
-        let data = try Store.makeEncoder().encode(on)
-        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), on)
-    }
-
-    func testNudgeThresholdRoundTripsInsideTheStepperRange() throws {
-        for seconds in [Config.nudgeThresholdMin, 90, Config.nudgeThresholdMax] {
-            var config = earlierBuild()
-            config.nudgeThreshold = seconds
-            let data = try Store.makeEncoder().encode(config)
-            let roundTrip = try Store.makeDecoder().decode(Config.self, from: data)
-            XCTAssertEqual(roundTrip.nudgeThreshold, seconds)
-            XCTAssertEqual(roundTrip, config)
-        }
-    }
-
-    /// A hand-edited config.json must not turn a small threshold into an
-    /// immediate keystroke or a huge one into a rule that never fires.
-    func testNudgeThresholdClampsOutOfRangeHandEdits() throws {
-        let cases: [(TimeInterval, TimeInterval)] = [
-            (-5, Config.nudgeThresholdMin),
-            (9, Config.nudgeThresholdMin),
-            (901, Config.nudgeThresholdMax),
-            (1_000_000, Config.nudgeThresholdMax),
-        ]
-        for (raw, expected) in cases {
-            let json = #"{"nudgeThreshold": \#(raw)}"#
-            let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
-            XCTAssertEqual(config.nudgeThreshold, expected, json)
-            var expectedConfig = earlierBuild()
-            expectedConfig.nudgeThreshold = expected
-            XCTAssertEqual(config, expectedConfig, json)
-            let roundTrip = try Store.makeDecoder().decode(Config.self, from: Store.makeEncoder().encode(config))
-            XCTAssertEqual(roundTrip.nudgeThreshold, expected, json)
-            XCTAssertEqual(roundTrip, expectedConfig, json)
-        }
+    func testRetiredSettingsAreIgnoredAndDroppedOnSave() throws {
+        let legacy = #"{"hotspotSSID":"Phone","obsoleteOptions":["agent"],"defaultPreset":900}"#
+        let config = try Store.makeDecoder().decode(Config.self, from: Data(legacy.utf8))
+        let current = try Store.makeDecoder().decode(Config.self, from: Data(#"{"defaultPreset":900}"#.utf8))
+        XCTAssertEqual(config, current)
+        let saved = try Store.makeEncoder().encode(config)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertEqual(fields["defaultPreset"] as? Int, 900)
+        XCTAssertNil(fields["hotspotSSID"])
+        XCTAssertNil(fields["obsoleteOptions"])
     }
 
     /// Hand-edited strings cannot smuggle terminal escapes into logs or
     /// unbounded lists into a config that is read on every launch.
     func testBoundedStringAndListFieldsOnDecode() throws {
-        let ssid = "Café\u{1B}[31m\u{202E}" + String(repeating: "x", count: 600)
         let raw: [String: Any] = [
-            "hotspotSSID": ssid,
-            "tmuxTargets": ["a:0.0", "bad\u{1B}[2J", ""],
             "agentList": ["ok", "\u{202E}evil"],
             "freezeList": ["\u{1B}bad"],
             "launchAtLoginInstall": "hash|/Applications/Insomnia.app\u{1B}[31m",
@@ -121,9 +80,6 @@ final class ConfigTests: XCTestCase {
         let json = try JSONSerialization.data(withJSONObject: raw)
         let config = try Store.makeDecoder().decode(Config.self, from: json)
 
-        XCTAssertEqual(config.hotspotSSID.count, Config.maxTextLength)
-        XCTAssertFalse(config.hotspotSSID.unicodeScalars.contains { $0.value == 0x1B || $0.value == 0x202E })
-        XCTAssertEqual(config.tmuxTargets, ["a:0.0", "bad[2J"])
         XCTAssertEqual(config.agentList, ["ok", "evil"])
         XCTAssertEqual(config.freezeList, ["bad"])
         XCTAssertEqual(config.launchAtLoginInstall, "hash|/Applications/Insomnia.app[31m")
@@ -196,10 +152,6 @@ final class ConfigTests: XCTestCase {
         config.endFloor = 33
         config.thermalRules = false
         config.thermalHoldUntilNominal = false
-        config.hotspotSSID = "Studio 5G"
-        config.nudgeThreshold = 321
-        config.tmuxTargets = ["agents:0.0", "work:1.2"]
-        config.tmuxNudgePressesEnter = true
         config.sessionSounds = true
         config.launchAtLogin = true
         config.launchAtLoginInstall = "hash|/Applications/Insomnia.app|12345"
@@ -441,11 +393,8 @@ final class ConfigTests: XCTestCase {
             "presets": [60, "x"],
             "freezeAllApps": 1,
             "workdayEndHour": "19",
-            "hotspotSSID": 123,
             "language": "english",
             "endFloor": 15,
-            "nudgeThreshold": 300,
-            "tmuxTargets": ["agents:0.0"],
             "lidCloseDefaultsApplied": true
         }
         """#
@@ -453,14 +402,11 @@ final class ConfigTests: XCTestCase {
         var expected = Config()
         expected.language = .english
         expected.endFloor = 15
-        expected.nudgeThreshold = 300
-        expected.tmuxTargets = ["agents:0.0"]
         XCTAssertEqual(config, expected)
         XCTAssertEqual(config.doubleClickToggles, Config().doubleClickToggles)
         XCTAssertEqual(config.presets, Config.defaultPresets)
         XCTAssertFalse(config.freezeAllApps)
         XCTAssertEqual(config.workdayEndHour, Config().workdayEndHour)
-        XCTAssertEqual(config.hotspotSSID, "")
     }
 
     /// A wrong-typed current key still falls back to the legacy key, and a
@@ -623,7 +569,6 @@ final class ConfigTests: XCTestCase {
         config.compactMode = false
         XCTAssertTrue(config.compactMode)
         XCTAssertEqual(config.menuBarMode, .compact)
-        config.hotspotSSID = "iPhone"
         config.presets = [600]
         try store.saveConfig(config)
 
@@ -637,11 +582,10 @@ final class ConfigTests: XCTestCase {
     /// invents, reads as Compact without losing the rest of the file.
     func testAnyOldOrUnknownMenuBarModeFallsBackToCompact() throws {
         for value in ["\"pills\"", "\"minimal\"", "\"popover\"", "\"standard\"", "\"\"", "7"] {
-            let json = "{\"menuBarMode\": \(value), \"defaultPreset\": 900, \"hotspotSSID\": \"iPhone\"}"
+            let json = "{\"menuBarMode\": \(value), \"defaultPreset\": 900}"
             let config = try Store.makeDecoder().decode(Config.self, from: Data(json.utf8))
             XCTAssertEqual(config.menuBarMode, .compact, json)
             XCTAssertEqual(config.defaultPreset, 900, json)
-            XCTAssertEqual(config.hotspotSSID, "iPhone", json)
         }
         let legacy = try Store.makeDecoder().decode(Config.self, from: Data(#"{"compactMode": false, "defaultPreset": 900}"#.utf8))
         XCTAssertEqual(legacy.menuBarMode, .compact)
@@ -732,8 +676,6 @@ final class ConfigTests: XCTestCase {
 
     func testRoundTrip() throws {
         var c = Config()
-        c.hotspotSSID = "iPhone"
-        c.tmuxTargets = ["main:0.1"]
         c.presets = [60]
         let data = try Store.makeEncoder().encode(c)
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), c)

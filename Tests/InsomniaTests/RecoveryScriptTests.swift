@@ -554,7 +554,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(kept.first?["previous"] as? Bool, false, "the value to put back survives for the next attempt")
         XCTAssertEqual(kept.first?["note"] as? String, "custom")
         XCTAssertTrue(fx.exists(fx.session), "evidence stays while the journal is dirty")
-        XCTAssertTrue(fx.log().contains("still journaled: App Nap is still off for com.google.Chrome"), fx.log())
+        XCTAssertFalse(fx.log().contains("com.google.Chrome"), fx.log())
+        XCTAssertTrue(fx.log().contains("still journaled: App Nap is still off for entry "), fx.log())
         XCTAssertFalse(fx.log().contains("journal cleared"), fx.log())
     }
 
@@ -578,8 +579,8 @@ final class RecoveryScriptTests: XCTestCase {
         ])
         let kept = try XCTUnwrap(try fx.stateJSON()["appNapOverrides"] as? [[String: Any]])
         XCTAssertEqual(kept.map { $0["bundleId"] as? String }, ["com.apple.Terminal"])
-        XCTAssertTrue(fx.log().contains("com.google.Chrome NSAppSleepDisabled: the key is already absent"), fx.log())
-        XCTAssertTrue(fx.log().contains("com.apple.Terminal NSAppSleepDisabled failed and the key is still set"), fx.log())
+        XCTAssertTrue(fx.log().contains("[private] NSAppSleepDisabled: the key is already absent"), fx.log())
+        XCTAssertTrue(fx.log().contains("[private] NSAppSleepDisabled failed and the key is still set"), fx.log())
     }
 
     /// macOS 27 says an absent key is not there in other words: "Could not
@@ -602,7 +603,7 @@ final class RecoveryScriptTests: XCTestCase {
                 "defaults read com.aone.keka NSAppSleepDisabled",
             ], wording)
             XCTAssertEqual((try fx.stateJSON()["appNapOverrides"] as? [Any])?.count, 0, wording)
-            XCTAssertTrue(fx.log().contains("com.aone.keka NSAppSleepDisabled: the key is already absent"), "\(wording): " + fx.log())
+            XCTAssertTrue(fx.log().contains("[private] NSAppSleepDisabled: the key is already absent"), "\(wording): " + fx.log())
             XCTAssertFalse(fx.log().contains("could not tell whether the key is still set"), "\(wording): " + fx.log())
         }
     }
@@ -2293,7 +2294,7 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    func testUninstallPurgeRemovesHotspotKeychainItemAndNotesAssociation() throws {
+    func testUninstallPurgeIgnoresLegacyHotspot() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
         try #"{"hotspotSSID":"Test Hotspot"}"#.write(to: fx.config, atomically: true, encoding: .utf8)
@@ -2301,8 +2302,8 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.uninstall, ["--purge"])
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertTrue(fx.calls().contains("security delete-generic-password -s insomnia-hotspot -a Test Hotspot"), "\(fx.calls())")
-        XCTAssertTrue(r.stdout.contains("Wi-Fi association is not journaled or undone"), r.stdout)
+        XCTAssertFalse(try String(contentsOf: fx.uninstall, encoding: .utf8).contains("/usr/bin/security"))
+        XCTAssertFalse((r.stdout + r.stderr).contains("Test Hotspot"))
         XCTAssertFalse(fx.exists(fx.config))
     }
 
@@ -7250,7 +7251,6 @@ private final class ScriptFixture {
             "QUIT_WAIT_SECONDS": "1",
             "CALL_TIMEOUT_SECONDS": "5",
             "TOTAL_RECOVERY_TIMEOUT_SECONDS": "10",
-            "SECURITY": bin.appendingPathComponent("security").path,
         ]).write(to: uninstall, atomically: true, encoding: .utf8)
 
         // build-app.sh (run by install.sh from $ROOT/scripts): build and
@@ -7545,11 +7545,6 @@ private final class ScriptFixture {
             exec \(real) "$@"
             """)
         }
-        // security: only the hotspot password deletion on --purge.
-        try writeFake("security", """
-        printf 'security%s\\n' "${*:+ $*}" >> "\(calls)"
-        exit 0
-        """)
         try writeFake("csrutil", """
         mode="$(cat "\(r)/csrutil.mode" 2>/dev/null || echo enabled)"
         case "$mode" in

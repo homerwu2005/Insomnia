@@ -171,6 +171,15 @@ final class WorkdayRaceTests: XCTestCase {
         XCTAssertFalse(h.guardFake.sleepDisabled)
         XCTAssertNil(try h.store.loadSession())
         XCTAssertEqual(scheduler.scheduledDates.first, monday.addingTimeInterval(SessionManager.workdayStartRetryDelay))
+        XCTAssertEqual(m.commandStatus, "workday start failed; retry at 2026-12-21 10:00:30")
+        withLanguage(.chinese) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: monday),
+                           "工作日启动失败 · 将于 2026-12-21 10:00:30 重试")
+        }
+        withLanguage(.english) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: monday),
+                           "Workday start failed · retry at 2026-12-21 10:00:30")
+        }
         XCTAssertNotEqual(
             scheduler.scheduledDates.first,
             SessionMath.nextWorkdayStart(after: monday, timeZone: Self.workdayZone))
@@ -181,6 +190,12 @@ final class WorkdayRaceTests: XCTestCase {
         let next = SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: Self.workdayZone)
         let settled = await waitUntil { m.isActive && scheduler.scheduledDates.first == next }
         XCTAssertTrue(settled, "the retry must start a session and arm the next 07:00")
+        XCTAssertEqual(m.workdayCheck, .start(next))
+        XCTAssertTrue(m.commandStatus.hasPrefix("running until"))
+        withLanguage(.english) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now),
+                           "Workday on · next 2026-12-22 07:00")
+        }
     }
 
     /// Exhausting the short-retry budget gives up on today's window, but the

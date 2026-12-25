@@ -24,11 +24,6 @@ final class StatusItemController: NSObject {
     let manager: SessionManager
     let status: any StatusSource
     let reminder = ReminderScheduler()
-    /// Whether the hotspot password is readable; checked on each open
-    /// (`recheckHotspotPassword`) without a keychain prompt.
-    let hotspotPassword = HotspotPasswordCheck()
-    /// Where that check reads; nil skips it.
-    private let secrets: (any HotspotSecretStore)?
     /// Opens the settings window. Injected because the window is owned by the
     /// app delegate, which outlives any one status item.
     private let showSettings: () -> Void
@@ -77,7 +72,6 @@ final class StatusItemController: NSObject {
         showSettings: @escaping () -> Void,
         confirmRelaunch: (@MainActor (String) -> Bool)? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
-        secrets: (any HotspotSecretStore)? = nil,
         heldModifiers: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
         readLid: @escaping @MainActor () -> Bool? = { LidObserver.readClamshellState() },
         playSessionSound: @escaping @MainActor (SessionSoundCue) -> Void = { _ in },
@@ -91,7 +85,6 @@ final class StatusItemController: NSObject {
         presentation: Presentation = Presentation()
     ) {
         self.manager = manager
-        self.secrets = secrets
         self.heldModifiers = heldModifiers
         self.status = status
         self.showSettings = showSettings
@@ -110,15 +103,6 @@ final class StatusItemController: NSObject {
         }
         installHostingView()
         observeManager()
-        recheckHotspotPassword()
-    }
-
-    /// Peeks at the hotspot password for the status warning, without a
-    /// keychain prompt.
-    private func recheckHotspotPassword() {
-        guard let secrets else { return }
-        let ssid = manager.config.hotspotSSID
-        Task { [hotspotPassword] in await hotspotPassword.refresh(ssid: ssid, peek: secrets.peek) }
     }
 
     // MARK: Status item
@@ -306,10 +290,7 @@ final class StatusItemController: NSObject {
 
     func showMenu(from button: NSView, event: NSEvent) {
         // The lid, the battery and the watts are read right here, so the menu
-        // opens on what the machine is doing now. The SSID and the throttled
-        // browser list are whatever the last scan found: both have to be
-        // awaited, and an open NSMenu blocks the main actor, so there is no
-        // moment at which they could be filled into a menu that is already up.
+        // opens on current readings. Browser results come from the last scan.
         refreshMenuStatus()
         let menu = StatusMenu.menu(
             Self.menuItems(manager: manager, status: status, now: clock()),
@@ -345,22 +326,20 @@ final class StatusItemController: NSObject {
         Self.menuItems(manager: manager, status: status, now: clock())
     }
 
-    /// The Workday line under the session: the configured next start in
-    /// `yyyy-MM-dd HH:mm`, in the OS time zone.
+    /// Show the scheduled Workday check in local time, including seconds for short retries.
     static func workdayStatus(manager: SessionManager, now: Date) -> String? {
         guard manager.workdayModeEnabled else { return nil }
         let zone = manager.workdayTimeZone()
-        let next = SessionMath.nextWorkdayStart(after: now, timeZone: zone)
-        return L10n.tr("Workday on · next %@", SessionMath.formatLocalDateTime(next, timeZone: zone))
-    }
-
-    /// Whether Location is authorized, from whichever status source is live.
-    private static func locationAuthorized(_ status: any StatusSource) -> Bool {
-        if let live = status as? LiveStatusSource { return live.locationPermission.isAuthorized }
-        if let placeholder = status as? PlaceholderStatus {
-            return placeholder.locationPermission?.isAuthorized ?? true
+        let next: Date
+        switch manager.workdayCheck {
+        case let .retry(date):
+            return L10n.tr("Workday start failed · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))
+        case let .start(date):
+            next = date
+        case nil:
+            next = SessionMath.nextWorkdayStart(after: now, timeZone: zone)
         }
-        return true
+        return L10n.tr("Workday on · next %@", SessionMath.formatLocalDateTime(next, timeZone: zone))
     }
 
     /// The menu's lines from what the session and the status source report
@@ -384,12 +363,7 @@ final class StatusItemController: NSObject {
                 isCharging: status.isCharging,
                 thermal: status.thermalState
             ),
-            network: StatusLines.network(
-                wifiSSID: WiFiStatusName.display(
-                    ssid: status.wifiSSID,
-                    locationAuthorized: Self.locationAuthorized(status)
-                )
-            ),
+            network: StatusLines.network(available: status.networkAvailable),
             actions: StatusLines.actions(
                 frozenCount: status.frozenCount,
                 dockerPaused: status.dockerPaused,
@@ -398,8 +372,6 @@ final class StatusItemController: NSObject {
             ),
             throttledBrowsers: status.throttledBrowsers,
             relaunchProblems: status.relaunchProblems,
-            // A report about an SSID edited away since is not shown.
-            hotspotWarning: status.hotspotPasswordReport?.problem(for: manager.config.hotspotSSID)?.menuLine,
             error: manager.lastError,
             commandRunning: manager.commandWarning,
             foreignSleep: manager.foreignSleepWarning,

@@ -12,7 +12,7 @@ protocol StatusSource: AnyObject, Observable {
     var isCharging: Bool { get }
     /// The thermal state, read again when the menu opens.
     var thermalState: ProcessInfo.ThermalState { get }
-    var wifiSSID: String? { get }
+    var networkAvailable: Bool? { get }
     /// Length of the most recent network outage, nil if none this session.
     var lastGap: TimeInterval? { get }
     var frozenCount: Int { get }
@@ -22,9 +22,6 @@ protocol StatusSource: AnyObject, Observable {
     /// Why each browser's last relaunch did not happen, ordered by
     /// bundle id; one warning line each in the menu and the popover.
     var relaunchProblems: [String] { get }
-    /// Why a hotspot join was skipped this session, if one was, and for
-    /// which SSID.
-    var hotspotPasswordReport: HotspotPasswordReport? { get }
 
     /// Called when the menu or the popover opens; observers refresh
     /// anything not pushed.
@@ -58,20 +55,12 @@ final class PlaceholderStatus: StatusSource {
     var batteryPercent: Int? = nil
     var isCharging: Bool = false
     var thermalState: ProcessInfo.ThermalState = .nominal
-    var wifiSSID: String? = nil
+    var networkAvailable: Bool? = nil
     var lastGap: TimeInterval? = nil
     var frozenCount: Int = 0
     var dockerPaused: Bool = false
     var throttledBrowsers: [ThrottledBrowser] = []
     var relaunchProblems: [String] = []
-    var hotspotPasswordReport: HotspotPasswordReport? = nil
-    /// The Location authorization Settings uses, shared so a grant in the
-    /// hotspot sheet is seen by the menu too.
-    let locationPermission: LocationPermission?
-
-    init(locationPermission: LocationPermission? = nil) {
-        self.locationPermission = locationPermission
-    }
 
     func refreshOnDemand() {}
     func refreshInstant() {}
@@ -100,11 +89,9 @@ enum StatusLines {
         return parts.joined(separator: " \u{00B7} ")
     }
 
-    /// Wi-Fi gets its own row so a long network or permission status doesn't
-    /// widen the machine status line. Preserve the supplied display name.
-    static func network(wifiSSID: String?) -> String? {
-        guard let ssid = wifiSSID, !ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return L10n.tr("Wi-Fi: %@", ssid)
+    static func network(available: Bool?) -> String? {
+        guard let available else { return nil }
+        return L10n.tr(available ? "Network available" : "Network unavailable")
     }
 
     /// "Low Power Mode set by Insomnia · 3 apps frozen · Docker paused",
@@ -128,12 +115,7 @@ enum StatusLines {
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 
-    /// Lid, power, thermal state, an optional failover row and Wi-Fi rows,
-    /// in that order. The lid is always known; the power row is left out when
-    /// neither the draw nor the charge is known, the thermal row at nominal,
-    /// as on the menu line, and the Wi-Fi row when there is no network to
-    /// name.
-    static func machine(lidClosed: Bool, watts: Double?, wifi: WiFiStatusName.Display?, batteryPercent: Int?, isCharging: Bool, timeRemaining: BatteryTimeRemaining? = nil, thermal: ProcessInfo.ThermalState = .nominal, failover: StatusMenu.Item? = nil) -> [StatusMenu.Item] {
+    static func machine(lidClosed: Bool, watts: Double?, batteryPercent: Int?, isCharging: Bool, timeRemaining: BatteryTimeRemaining? = nil, thermal: ProcessInfo.ThermalState = .nominal) -> [StatusMenu.Item] {
         var rows = [StatusMenu.Item(title: L10n.tr(lidClosed ? "Lid closed" : "Lid open"), kind: .info, symbol: "laptopcomputer")]
         // Plugged in at the charge limit the battery reports charging but
         // draws nothing: "80% · Charging 0.0 W" says the wrong thing. Under
@@ -152,12 +134,6 @@ enum StatusLines {
         }
         if thermal != .nominal {
             rows.append(StatusMenu.Item(title: L10n.tr("Thermal: %@", PowerMonitor.name(thermal)), kind: .info, symbol: thermal == .fair ? "thermometer.medium" : "thermometer.high"))
-        }
-        if let failover {
-            rows.append(failover)
-        }
-        if let wifi, !wifi.text.isEmpty {
-            rows.append(StatusMenu.Item(title: wifi.text, kind: .info, symbol: "wifi", help: wifi.help))
         }
         return rows
     }
@@ -252,29 +228,5 @@ enum SleepHeldLine {
         case (true, true), (false, false):
             nil
         }
-    }
-}
-
-/// macOS hides Wi-Fi network names until Location is allowed; say so rather
-/// than reporting no network at all. The menu says it in the line; the
-/// popover says the Wi-Fi is on, with the reason as a tooltip.
-enum WiFiStatusName {
-    struct Display: Equatable {
-        let text: String
-        let help: String?
-    }
-
-    static var hiddenHelp: String { L10n.tr("macOS hides the network name until Insomnia is allowed to use Location (System Settings › Privacy & Security › Location Services).") }
-
-    static func display(ssid: String?, locationAuthorized: Bool) -> String? {
-        if let ssid, !ssid.isEmpty { return ssid }
-        return locationAuthorized ? nil : L10n.tr("on (name hidden until Location is allowed)")
-    }
-
-    /// The popover's Wi-Fi row: the name, or "On" with the reason as a
-    /// tooltip. The menu's line is `display`.
-    static func row(ssid: String?, locationAuthorized: Bool) -> Display? {
-        if let ssid, !ssid.isEmpty { return Display(text: ssid, help: nil) }
-        return locationAuthorized ? nil : Display(text: L10n.tr("On"), help: hiddenHelp)
     }
 }

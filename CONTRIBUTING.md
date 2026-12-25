@@ -10,10 +10,8 @@ bash -n scripts/*.sh
 ```
 
 There are no hosted CI jobs. Run the checks yourself before sharing a change,
-and add regression tests for changed behavior. The tmux integration cases
-need tmux at one of the executable paths probed by the app; inspect the skip
-count so a missing tmux is not mistaken for integration coverage. Tests use
-private servers, not an existing tmux session.
+and add regression tests for changed behavior. Simulate network path changes
+with synthetic events. Tests must never access Keychain passwords.
 
 Use injected system dependencies and temporary journals for automated tests.
 The test bundle links the InsomniaTestHome target (Tests/InsomniaTestHome),
@@ -24,7 +22,7 @@ Support. TestIsolationTests fails if INSOMNIA_HOME is unset or missing, or
 if any path the app resolves, such as the log a default-argument line goes
 to, falls outside it or inside the real ~/Library.
 Do not execute installation, uninstallation, power-setting changes, process
-freezing, or hotspot switching against a working machine as part of the test
+freezing, or network switching against a working machine as part of the test
 suite. Never embed credentials or personal SSIDs in fixtures or logs.
 
 For lifecycle changes, test suspension at asynchronous boundaries, shutdown

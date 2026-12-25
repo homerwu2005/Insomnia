@@ -25,7 +25,6 @@ final class LidSimulationGateTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             lidSimulation: watcher,
             lidSimulationEnabled: enabled
         )

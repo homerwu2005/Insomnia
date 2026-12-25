@@ -75,7 +75,6 @@ MKDIR=/bin/mkdir
 RM=/bin/rm
 RMDIR=/bin/rmdir
 MKTEMP=/usr/bin/mktemp
-SECURITY=/usr/bin/security
 DIRNAME=/usr/bin/dirname
 CAT=/bin/cat
 BASENAME=/usr/bin/basename
@@ -1199,7 +1198,6 @@ fi
 # current one went with the bundle.
 if (( PURGE == 1 )); then
   step "Purging Insomnia's files in $APP_SUPPORT and $LOG_DIR"
-  hotspot_ssid="$(extract "$APP_SUPPORT/config.json" hotspotSSID 2>/dev/null || true)"
   remove_owned "$SESSION" "$APP_SUPPORT/config.json" "$APP_SUPPORT/backstop.sh" \
         "$APP_SUPPORT/unfinished-command.json" \
         "$LOG_DIR/insomnia.log" "$LOG_DIR/insomnia.log.1" \
@@ -1246,15 +1244,6 @@ if (( PURGE == 1 )); then
       remove_owned "$f"
     fi
   done
-  if [[ -n "$hotspot_ssid" ]]; then
-    hotspot_label="$(printf '%q' "$hotspot_ssid")"
-    if "$SECURITY" delete-generic-password -s insomnia-hotspot -a "$hotspot_ssid" >/dev/null 2>&1; then
-      echo "Removed the hotspot password for $hotspot_label from the login Keychain."
-    else
-      echo "Could not remove the hotspot password for $hotspot_label; check Keychain Access if it remains."
-    fi
-    echo "Wi-Fi association is not journaled or undone: if this Mac is still on $hotspot_label, choose another network yourself."
-  fi
   # The lock file itself is kept, even on purge: this process still holds
   # it, and anything that opened it a moment ago (a queued agent run, an app
   # launched after the check above) waits on this inode. Unlinking it would

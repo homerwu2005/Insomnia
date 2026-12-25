@@ -2,75 +2,33 @@
 
 The [README](../README.md#optional-extras) has a summary of each.
 
-## iPhone hotspot handoff
+## Network monitoring
 
-Set **System Settings → Wi-Fi → Ask to join hotspots → Automatically**, then
-open Insomnia Settings and choose **Set Up…** under If Wi-Fi drops. Pick the
-hotspot from the networks this Mac has joined, or type its name; a straight
-apostrophe still finds an iPhone's curly one. Then enter the password and
-click Save. The password is
-stored in the login Keychain under service `insomnia-hotspot`. Insomnia uses
-CoreWLAN to find and join that network without putting the password in process
-arguments. An iPhone names its hotspot with a typographic apostrophe
-(`Name’s iPhone`), and a Mac keyboard types a straight one; when the name as
-typed finds nothing, Insomnia looks for it with the other apostrophe too.
+During a session, Insomnia watches the default network path reported by
+macOS. If the session starts offline or the path becomes unavailable, it
+posts one notification. When a path becomes available, it posts the outage
+duration and records the start, end and duration in `handoffs.log`. The
+menu shows availability and the last gap. Allow notifications for Insomnia
+in System Settings to see the alerts.
 
-The Keychain item's access list names only the build of Insomnia that saved
-it, and Insomnia reads it with Keychain prompts switched off, so a join during
-an outage never raises a dialog. The installer signs each build ad hoc, which
-gives every install a new identity: after a reinstall the saved password is
-unreadable by the new build. Insomnia then skips the join, shows "Hotspot
-password unreadable by this build" in the right-click menu and in Settings,
-and sends one notification per outage. The warning belongs to the SSID it was
-read for. Change the SSID and it goes, and Settings checks the new SSID's
-saved password instead. Enter the password again in Settings and save; the
-save writes the new password before it removes the old item,
-and macOS may ask you to allow Insomnia to delete the old one, or to unlock
-the login keychain. If that save is cut off after the old item is gone,
-the password reads as missing and you enter it once more: Insomnia never
-reads a half-finished save's copy. The Save button reads "Saving…" until
-macOS answers, and "Saved" only while the SSID and password fields still
-hold what was saved. A join that was waiting while you changed the SSID is
-dropped, and the next retry uses the new SSID. A Settings read that was
-waiting is dropped too, and Settings reads the new SSID's password instead.
-Anything you type in the password field while Settings is still loading the
-saved one stays, even if you delete it again. The rest of Insomnia,
-including the battery floor and End, keeps running while the dialog is open.
-A build signed with a stable identity would keep the item readable across
-upgrades.
+A switch from Wi-Fi to Ethernet or a hotspot can keep the path available
+throughout. Insomnia sends no test traffic, so it cannot detect every
+Internet, captive portal or service failure. It never selects a network,
+retries a connection or types commands into a terminal. To allow automatic
+hotspot connections, review **System Settings → Wi-Fi → Ask to join hotspots**
+and choose **Automatically** if available. macOS decides when to connect.
 
-macOS requires Location Services permission to reveal network names. Insomnia
-requests it when you click **Allow…** next to Location access in the hotspot
-sheet, on the first hotspot save, or when starting a session with a
-configured hotspot, never at launch. If denied, the same row opens
-**Privacy & Security → Location Services**. Mac apps have no
-when-in-use grant, so System Settings records it as Location Services access
-for Insomnia. Insomnia uses it only to read Wi-Fi network names through
-CoreWLAN and never requests your location.
+Insomnia does not request location permission, collect network names or
+access Keychain passwords. Insomnia ignores settings for retired features
+and drops them the next time it saves the configuration. Existing log files
+and backups can still contain old names.
 
-## tmux nudge
-
-After a long outage (90 seconds by default) Insomnia types `continue` into
-each configured tmux target. The default target list is empty, and a listed
-pane is only nudged if you have marked it yourself, with a pane option that
-is read again before every send:
-
-```bash
-tmux set-option -p -t <session:window.pane> @insomnia-nudge on
-```
-
-Mark a dedicated, disposable agent pane, not one you type in, because pending
-text is opaque to Insomnia. A marked pane whose agent has exited and left a
-shell prompt is skipped, because the keys would go to the shell. tmux also
-shows the shell while a shell runs the agent without `exec`, as in
-`tmux new 'agent; exec zsh'` or a launcher script, so such a pane is skipped
-too. Start the agent from an interactive shell or as the pane's command. Enter
-is off by default, so the word is typed and nothing submits it. Turn on "Press
-Enter after continue" in Settings, under If Wi-Fi drops, to submit it, knowing
-that Enter also submits anything already typed in that pane. The
-option must be on the pane itself (`-p`). One set on the session or window
-does not count. Pane options need tmux 3.0 or later. Ending a session cancels
-pending automation but cannot retract keystrokes already sent.
+If an older release saved a hotspot password, upgrading or uninstalling
+(even with `--purge`) leaves it untouched. To remove it yourself, open
+**Keychain Access**, search the login keychain for `insomnia-hotspot`
+and review any items with that service or `insomnia-hotspot.replacing`.
+Delete only the old Insomnia entries you recognize. Leave macOS Wi-Fi
+credentials in place if you want the system to reconnect.
 
 ## Chrome, Chromium, Arc and Comet throttling
 
@@ -102,8 +60,9 @@ Use Settings for the app's controls; [Config.swift](../Sources/Insomnia/Model/Co
 defines the full configuration and defaults. If the file cannot be decoded,
 Insomnia moves it to `config.json.unreadable-<local time>`, tells you where it
 went, and uses defaults; if that move fails, the original is left untouched.
-Local logs can contain SSIDs,
-process metadata, and tmux targets. Check them before sharing publicly.
+New outage records contain only times and duration. Logs omit audio device names.
+Process IDs, paths and times can still appear. Older logs remain unchanged.
+Review current and rotated files before sharing publicly.
 Lines the app writes to `insomnia.log` also go to the unified log with their
 bodies marked private, so `log show` and other local programs see `<private>`
 in place of the text unless private data logging is enabled on the Mac. The

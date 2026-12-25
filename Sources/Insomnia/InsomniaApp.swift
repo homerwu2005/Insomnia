@@ -24,8 +24,6 @@ struct InsomniaApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let manager: SessionManager
     let status: any StatusSource
-    let secrets: any HotspotSecretStore
-    let locationPermission: LocationPermission
     let loginItem = LoginItem()
     private var statusItem: StatusItemController?
     private var settingsWindow: SettingsWindow?
@@ -56,17 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         let manager = SessionManager.live()
         self.manager = manager
-        secrets = KeychainHotspotSecretStore(keychain: KeychainStore()) {
-            manager.config.hotspotSSID
-        }
         if let services = manager.services {
             status = LiveStatusSource(services: services)
-            locationPermission = services.locationPermission
         } else {
             Log.error("live SessionManager has no AppServices; using placeholder status")
-            let permission = LocationPermission()
-            status = PlaceholderStatus(locationPermission: permission)
-            locationPermission = permission
+            status = PlaceholderStatus()
         }
         super.init()
     }
@@ -97,11 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.error("could not save config after the launch at login check: \(error.localizedDescription)")
             }
         }
-        let settings = SettingsWindow { [manager, secrets, locationPermission, loginItem] in
+        let settings = SettingsWindow { [manager, loginItem] in
             SettingsView(
                 manager: manager,
-                secrets: secrets,
-                locationPermission: locationPermission,
                 loginItem: loginItem
             )
         }
@@ -110,7 +100,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             manager: manager,
             status: status,
             showSettings: { [weak settings] in settings?.show() },
-            secrets: secrets,
             playSessionSound: { SessionSounds.shared.play($0) }
         )
         displaySleep = DisplaySleepObserver { [manager] asleep in manager.displaysAsleepChanged(asleep) }

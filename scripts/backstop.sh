@@ -301,7 +301,9 @@ local_stamp() {
 
 log() { # level message
   "$MKDIR" -p "$LOG_DIR"
-  printf '%s [%s] backstop: %s\n' "$(log_timestamp)" "$1" "$2" >> "$LOG"
+  local message="$2" short_home='~/'
+  if [[ -n "${HOME:-}" ]]; then message="${message//"$HOME"\//$short_home}"; fi
+  printf '%s [%s] backstop: %s\n' "$(log_timestamp)" "$1" "$message" >> "$LOG"
 }
 
 # --- Idle ---------------------------------------------------------------------
@@ -445,6 +447,9 @@ command_alive=0
 bounded_output=""   # file for the next bounded command's output; empty: discarded
 run_bounded() { # command args...
   local base status="" rc cpid="" supervisor answer_within
+  # The supervisor inherits the label. Only defaults receives the domain.
+  local log_command="$*"
+  if [[ "$1" == "$DEFAULTS" ]]; then log_command="defaults $2 [private] NSAppSleepDisabled"; fi
   bounded_calls=$((bounded_calls + 1))
   base="$APP_SUPPORT/.backstop.$$.$bounded_calls"
   if (( bounded_calls == 1 && ! lock_shared )); then
@@ -453,12 +458,12 @@ run_bounded() { # command args...
   # O_EXCL through noclobber, owner-only permissions, and no symlink: the
   # supervisor writes its status only into files this run created.
   if [[ -L "$base.pid" || -L "$base.rc" ]]; then
-    log error "the bounded call's status path for '$*' is a symlink; refusing to write it"
+    log error "the bounded call's status path for '$log_command' is a symlink; refusing to write it"
     return 1
   fi
   if ! ( set -C; umask 077; : > "$base.pid"; : > "$base.rc" ); then
     "$RM" -f "$base.pid" "$base.rc" 2>/dev/null || true
-    log error "could not create owner-only status files for '$*'; refusing to run it"
+    log error "could not create owner-only status files for '$log_command'; refusing to run it"
     return 1
   fi
   supervise_command "$base" "$@" </dev/null >/dev/null 2>&1 &
@@ -480,14 +485,14 @@ run_bounded() { # command args...
   case "$status" in
     "exit "*) rc="${status#exit }" ;;
     term)
-      log error "'$*' did not finish within ${COMMAND_TIMEOUT_SECONDS}s; terminated with SIGTERM (pid ${cpid:-?})"
+      log error "'$log_command' did not finish within ${COMMAND_TIMEOUT_SECONDS}s; terminated with SIGTERM (pid ${cpid:-?})"
       rc=124 ;;
     alive)
-      log error "'$*' (pid ${cpid:-?}) did not finish within ${COMMAND_TIMEOUT_SECONDS}s and did not stop on SIGTERM. It is not killed, because that could leave a root pmset running outside the transaction. It keeps the recovery lock until it ends, so Insomnia cannot start and recovery cannot run until then; stop it by hand (sudo kill ${cpid:-<pid>}, after 'ps -p ${cpid:-<pid>}' shows that pid is still this command) and the next run will retry"
+      log error "'$log_command' (pid ${cpid:-?}) did not finish within ${COMMAND_TIMEOUT_SECONDS}s and did not stop on SIGTERM. It is not killed, because that could leave a root pmset running outside the transaction. It keeps the recovery lock until it ends, so Insomnia cannot start and recovery cannot run until then; stop it by hand (sudo kill ${cpid:-<pid>}, after 'ps -p ${cpid:-<pid>}' shows that pid is still this command) and the next run will retry"
       command_alive=1
       return 125 ;;
     *)
-      log error "'$*' (pid ${cpid:-?}): its supervisor reported no result within ${answer_within}s, so the command may still be running. Nothing is signaled from here; while the supervisor waits for the command it keeps the recovery lock. The journal is kept and the next run will retry"
+      log error "'$log_command' (pid ${cpid:-?}): its supervisor reported no result within ${answer_within}s, so the command may still be running. Nothing is signaled from here; while the supervisor waits for the command it keeps the recovery lock. The journal is kept and the next run will retry"
       command_alive=1
       return 125 ;;
   esac
@@ -547,7 +552,7 @@ supervise_command() { # base command args...
   echo alive > "$base.rc"
   wait "$cpid"
   rc=$?
-  log info "'$*' (pid $cpid), left running after SIGTERM, has exited (wait status $rc); its supervisor now lets go of the recovery lock, and the next run will retry"
+  log info "'$log_command' (pid $cpid), left running after SIGTERM, has exited (wait status $rc); its supervisor now lets go of the recovery lock, and the next run will retry"
 }
 
 # Run the app binary's --resume-frozen check (see resume_via_app) with the
@@ -1548,17 +1553,17 @@ if (( app_nap_count > 0 )); then
     bundle="$(extract "$STATE" "appNapOverrides.$i.bundleId" || true)"
     previous="$(extract "$STATE" "appNapOverrides.$i.previous" || true)"
     if [[ -z "$bundle" || "$bundle" == -* ]]; then
-      log error "App Nap entry $i has no usable bundle id (${bundle:-?}); kept, nothing written"
+      log error "App Nap entry $i has no usable bundle id; kept, nothing written"
       failures+=("App Nap entry $i has no usable bundle id")
       keep_app_nap_entry "$i"
     elif [[ "$previous" == true || "$previous" == false ]]; then
       if run_bounded "$DEFAULTS" write "$bundle" NSAppSleepDisabled -bool "$previous"; then
-        log info "defaults write $bundle NSAppSleepDisabled -bool $previous ok"
+        log info "defaults write [private] NSAppSleepDisabled -bool $previous ok"
         changed=1
       else
-        if (( command_alive )); then stop_transaction "defaults write $bundle NSAppSleepDisabled"; fi
-        log error "defaults write $bundle NSAppSleepDisabled -bool $previous failed; keeping journal entry for retry"
-        failures+=("App Nap is still off for $bundle: defaults write failed")
+        if (( command_alive )); then stop_transaction "defaults write [private] NSAppSleepDisabled"; fi
+        log error "defaults write [private] NSAppSleepDisabled -bool $previous failed; keeping journal entry for retry"
+        failures+=("App Nap is still off for entry $i: defaults write failed")
         keep_app_nap_entry "$i"
       fi
     else
@@ -1572,26 +1577,26 @@ if (( app_nap_count > 0 )); then
       # answering, a timeout) proves nothing, so the entry stays for the
       # next run.
       if run_bounded "$DEFAULTS" delete "$bundle" NSAppSleepDisabled; then
-        log info "defaults delete $bundle NSAppSleepDisabled ok"
+        log info "defaults delete [private] NSAppSleepDisabled ok"
         changed=1
       else
-        if (( command_alive )); then stop_transaction "defaults delete $bundle NSAppSleepDisabled"; fi
-        probe="$(private_tmp "$APP_SUPPORT/.backstop.XXXXXX")" || stop_transaction "defaults read $bundle NSAppSleepDisabled"
+        if (( command_alive )); then stop_transaction "defaults delete [private] NSAppSleepDisabled"; fi
+        probe="$(private_tmp "$APP_SUPPORT/.backstop.XXXXXX")" || stop_transaction "defaults read [private] NSAppSleepDisabled"
         bounded_output="$probe"
         read_rc=0
         run_bounded "$DEFAULTS" read "$bundle" NSAppSleepDisabled || read_rc=$?
         bounded_output=""
-        if (( command_alive )); then "$RM" -f "$probe"; stop_transaction "defaults read $bundle NSAppSleepDisabled"; fi
+        if (( command_alive )); then "$RM" -f "$probe"; stop_transaction "defaults read [private] NSAppSleepDisabled"; fi
         if (( read_rc == 0 )); then
-          log error "defaults delete $bundle NSAppSleepDisabled failed and the key is still set; keeping journal entry for retry"
-          failures+=("App Nap is still off for $bundle: defaults delete failed")
+          log error "defaults delete [private] NSAppSleepDisabled failed and the key is still set; keeping journal entry for retry"
+          failures+=("App Nap is still off for entry $i: defaults delete failed")
           keep_app_nap_entry "$i"
         elif "$GREP" -qE "does not exist|Could not find key 'NSAppSleepDisabled' in domain '|Domain '[^']*' not found\." "$probe" 2>/dev/null; then
-          log info "defaults delete $bundle NSAppSleepDisabled: the key is already absent"
+          log info "defaults delete [private] NSAppSleepDisabled: the key is already absent"
           changed=1
         else
-          log error "defaults delete $bundle NSAppSleepDisabled failed and defaults read could not tell whether the key is still set (exit $read_rc); keeping journal entry for retry"
-          failures+=("App Nap may still be off for $bundle: defaults delete failed and the key could not be read")
+          log error "defaults delete [private] NSAppSleepDisabled failed and defaults read could not tell whether the key is still set (exit $read_rc); keeping journal entry for retry"
+          failures+=("App Nap may still be off for entry $i: defaults delete failed and the key could not be read")
           keep_app_nap_entry "$i"
         fi
         "$RM" -f "$probe"

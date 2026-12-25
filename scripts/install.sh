@@ -100,7 +100,7 @@ fi
 # and silently leaves that user without a recovery agent. `su` can leave the
 # real uid alone while the effective uid is root, so reject either.
 if (( UID_NUM == 0 || EUID == 0 )); then
-  echo "Run install.sh as the user who owns Insomnia, not as root and not through sudo. The script asks for a password itself when it needs root for sudoers. Nothing was changed." >&2
+  echo "Run install.sh as the user who owns Insomnia, not as root and not through sudo. sudo handles administrator authentication for the sudoers rule. Nothing was changed." >&2
   exit 1
 fi
 # Where the new bundle is assembled and signed (step 3) and where the previous
@@ -420,7 +420,7 @@ SOURCE_APP="$BUILD_DIR/Insomnia.app"
 #    The password prompt comes first: until the rule is installed and proven
 #    effective, the running app is not asked to quit and neither the bundle
 #    (backstop.sh included) nor the LaunchAgent are touched.
-step "Writing $SUDOERS (requires your password once)"
+step "Writing $SUDOERS (sudo may ask for your macOS administrator password)"
 # Root validates and installs the exact bytes root received on stdin. The
 # temporary file lives in a root-owned directory, is created under root's
 # umask, and is removed in the same shell: no user-writable path crosses the
@@ -1298,7 +1298,7 @@ UNINSTALL="$SCRIPT_DIR/uninstall.sh"
 "$CAT" <<NEXT
 Next steps:
   1. Launch:            $(command_line open "$APP")
-  2. Optional:          System Settings > Wi-Fi > Ask to join hotspots: Automatically
+  2. Optional:          Manage hotspot Auto-Join in macOS System Settings > Wi-Fi
   3. Config lives at:   $APP_SUPPORT/config.json
   4. Logs:              $LOG_DIR/insomnia.log
   5. Uninstall:         $(command_line "$UNINSTALL")

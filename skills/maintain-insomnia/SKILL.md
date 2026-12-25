@@ -1,6 +1,6 @@
 ---
 name: maintain-insomnia
-description: Check on, troubleshoot, or uninstall an installed Insomnia (the macOS menu bar app that keeps a Mac awake for a timed session). Use when the user asks why Insomnia shows a warning, whether a session cleaned up after itself, why the hotspot password stopped working, or how to remove it.
+description: Check on, troubleshoot, or uninstall an installed Insomnia (the macOS menu bar app that keeps a Mac awake for a timed session). Use when the user asks why Insomnia shows a warning, whether a session cleaned up after itself, why the network is unavailable, or how to remove it.
 ---
 
 # Maintain Insomnia
@@ -58,8 +58,9 @@ Match the warning to docs/recovery.md, "Recovery limits and manual attention".
 - **Sleep disabled by something else.** Insomnia did not set it and leaves it
   alone. Whoever set it turns sleep back on with
   `sudo pmset -a disablesleep 0`.
-- **Hotspot password unreadable by this build.** A reinstall changes the app's
-  signature. Enter the password again in Settings.
+- **Network unavailable.** macOS manages Wi-Fi and hotspots. Check System
+  Settings → Wi-Fi. Insomnia observes availability only. Never request a
+  password or access the Keychain for troubleshooting.
 
 ## Uninstall
 

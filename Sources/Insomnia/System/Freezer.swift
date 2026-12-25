@@ -241,8 +241,7 @@ enum FreezePlanner {
         }
         let automatic = automaticCandidates(config: config, apps: apps, selfBundleId: selfBundleId)
         if config.freezeAllApps {
-            let names = automatic.map(\.name)
-            Log.info("freeze-all: automatic candidates: \(names.isEmpty ? "none" : names.joined(separator: ", "))")
+            Log.info("freeze-all: automatic candidates: \(automatic.count)")
         }
         for app in automatic {
             guard let id = app.bundleId, !seen.contains(id) else { continue }
@@ -301,7 +300,7 @@ enum FreezePlanner {
         for id in bundleIds where !done.contains(id) {
             done.insert(id)
             if applyDenylist, isDenied(id, config: config, selfBundleId: selfBundleId) {
-                Log.info("freeze: \(id) is on the denylist, skipped")
+                Log.info("freeze: app is on the denylist, skipped")
                 continue
             }
             let instances = apps.filter { $0.bundleId == id }
@@ -310,7 +309,7 @@ enum FreezePlanner {
             for app in instances {
                 for pid in tree(root: app.pid, in: processes) where !pids.contains(pid) {
                     if byPid[pid]?.stopped == true {
-                        Log.info("freeze: pid \(pid) of \(instances[0].name) is already stopped, not ours; skipped")
+                        Log.info("freeze: process is already stopped, not ours; skipped")
                         continue
                     }
                     pids.append(pid)

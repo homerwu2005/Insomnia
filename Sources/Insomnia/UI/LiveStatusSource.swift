@@ -15,7 +15,7 @@ final class LiveStatusSource: StatusSource {
     var batteryPercent: Int? { services.status.batteryPercent }
     var isCharging: Bool { services.status.isCharging }
     var thermalState: ProcessInfo.ThermalState { services.status.thermalState }
-    var wifiSSID: String? { services.status.wifiSSID }
+    var networkAvailable: Bool? { services.status.networkAvailable }
     var lastGap: TimeInterval? { services.status.lastGap }
     var frozenCount: Int { services.status.frozenCount }
     var dockerPaused: Bool { services.status.dockerPaused }
@@ -23,8 +23,6 @@ final class LiveStatusSource: StatusSource {
     var relaunchProblems: [String] {
         services.status.relaunchProblems.sorted { $0.key < $1.key }.map(\.value)
     }
-    var hotspotPasswordReport: HotspotPasswordReport? { services.status.hotspotPasswordReport }
-    var locationPermission: LocationPermission { services.locationPermission }
 
     func refreshOnDemand() {
         Task { @MainActor [services] in

@@ -117,19 +117,6 @@ struct Config: Codable, Equatable, Sendable {
     /// up again. On by default, and for a config.json without the key.
     var thermalHoldUntilNominal: Bool = true
 
-    // Network failover
-    var hotspotSSID: String = ""
-    /// Seconds of outage after which tmux panes are nudged. The UI offers
-    /// 10...900; a hand-edited config.json is clamped to that range on load.
-    var nudgeThreshold: TimeInterval = 90
-    /// tmux targets as `session:window.pane`. Only a pane carrying the
-    /// `@insomnia-nudge` pane option is nudged (TmuxNudge).
-    var tmuxTargets: [String] = []
-    /// Press Enter after typing `continue`. Off: the word is typed and left
-    /// for the user or the program; on: Enter also submits anything already
-    /// typed in that pane.
-    var tmuxNudgePressesEnter: Bool = false
-
     // App
     /// A short sound when the user starts or ends a session from the menu
     /// bar. Never for an end the user did not ask for, nor while the
@@ -158,11 +145,9 @@ struct Config: Codable, Equatable, Sendable {
     /// after dismissal.
     var lidCloseDefaultsNotice: LidCloseDefaultsChange?
 
-    static let nudgeThresholdMin: TimeInterval = 10
-    static let nudgeThresholdMax: TimeInterval = 900
     /// A hand-edited config.json must not be able to make a session never
     /// end, grow a preset list without bound, or put terminal/control
-    /// characters into an SSID, bundle id, tmux target or log line. The UI
+    /// characters into a bundle id or log line. The UI
     /// only produces values inside these bounds; decoding clamps the rest.
     static let maxDurationMin: TimeInterval = 60
     static let maxDurationMax: TimeInterval = 365 * 24 * 3600
@@ -335,20 +320,6 @@ struct Config: Codable, Equatable, Sendable {
         endFloor = decode(.endFloor, fallback: d.endFloor)
         thermalRules = decode(.thermalRules, fallback: d.thermalRules)
         thermalHoldUntilNominal = decode(.thermalHoldUntilNominal, fallback: d.thermalHoldUntilNominal)
-        hotspotSSID = Config.boundedText(
-            decode(.hotspotSSID, fallback: d.hotspotSSID),
-            fallback: d.hotspotSSID,
-            limit: Config.maxTextLength
-        ) ?? d.hotspotSSID
-        let decodedNudge = decode(.nudgeThreshold, fallback: d.nudgeThreshold)
-        nudgeThreshold = decodedNudge.isFinite
-          ? min(max(decodedNudge, Config.nudgeThresholdMin), Config.nudgeThresholdMax)
-          : d.nudgeThreshold
-        tmuxTargets = Config.boundedIdentifiers(
-            decode(.tmuxTargets, fallback: d.tmuxTargets),
-            fallback: d.tmuxTargets
-        )
-        tmuxNudgePressesEnter = decode(.tmuxNudgePressesEnter, fallback: d.tmuxNudgePressesEnter)
         sessionSounds = decode(.sessionSounds, fallback: d.sessionSounds)
         launchAtLogin = decode(.launchAtLogin, fallback: d.launchAtLogin)
         launchAtLoginInstall = Config.boundedText(

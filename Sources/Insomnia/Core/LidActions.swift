@@ -417,7 +417,7 @@ final class LidActions {
         do {
             let current = try audio.read()
             guard let wasMuted = current.muted else {
-                Log.info("output \(current.name ?? current.deviceUID) has no mute control it can set; not muted")
+                Log.info("output has no mute control it can set; not muted")
                 return
             }
             try manager.journal { s in
@@ -439,9 +439,9 @@ final class LidActions {
             // The device just read and journaled, even if the default output
             // has changed since.
             try audio.mute(deviceUID: current.deviceUID)
-            Log.info("muted \(current.deviceUID) (was volume \(volumeText(current.volume)), muted \(wasMuted))")
+            Log.info("muted output (was volume \(volumeText(current.volume)), muted \(wasMuted))")
         } catch {
-            Log.error("mute on lid close failed: \(error.localizedDescription)")
+            Log.error("mute on lid close failed")
         }
     }
 
@@ -453,7 +453,7 @@ final class LidActions {
         var candidates: [FrozenProcess] = []
         for pid in group.pids where !already.contains(pid) {
             guard let identity = group.identities[pid] else {
-                Log.error("freeze: no start identity for pid \(pid) of \(group.name); left running")
+                Log.error("freeze: no start identity for process; left running")
                 continue
             }
             candidates.append(FrozenProcess(pid: pid, identity: identity))
@@ -476,7 +476,8 @@ final class LidActions {
                 if docker { s.dockerFrozen = true }
             }
         } catch {
-            manager.fail("lid close: could not journal the freeze of \(group.name) (\(group.bundleId)): \(error.localizedDescription); its \(candidates.count) pid(s) were left running")
+            manager.fail("lid close: could not journal the freeze of \(group.name) (\(group.bundleId)): \(error.localizedDescription); its \(candidates.count) pid(s) were left running",
+                         logMessage: "lid close: could not journal the freeze; its \(candidates.count) pid(s) were left running")
             return
         }
         if let beforeSignal, await !beforeSignal() {
@@ -488,9 +489,9 @@ final class LidActions {
             } catch {
                 // Entries without identity are never signaled, and a running
                 // pid is cleared as gone on the next resume.
-                Log.error("could not drop the unsignaled entries of \(group.bundleId) from the journal: \(error.localizedDescription); \(candidates.count) pid(s) stay journaled without identity")
+                Log.error("could not drop the unsignaled entries from the journal: \(error.localizedDescription); \(candidates.count) pid(s) stay journaled without identity")
             }
-            Log.info("\(group.name) left running: the check before the signal said no")
+            Log.info("app left running: the check before the signal said no")
             return
         }
         let report = freezer.suspend(candidates, expectedParents: group.expectedParents)
@@ -532,10 +533,11 @@ final class LidActions {
             let outcome = stuck.isEmpty
                 ? "so this freeze of \(group.name) is undone"
                 : "and pid(s) \(stuck.map(String.init).joined(separator: ", ")) may still be stopped; they stay journaled without identity, so Insomnia will not resume them, and lid open reports the ones still stopped"
-            manager.fail("lid close: could not confirm the freeze of \(group.name) (\(group.bundleId)) in the journal: \(error.localizedDescription); resumed \(undo.resumed.count) of the \(confirmed.count) pid(s) it had just stopped, \(outcome)")
+            manager.fail("lid close: could not confirm the freeze of \(group.name) (\(group.bundleId)) in the journal: \(error.localizedDescription); resumed \(undo.resumed.count) of the \(confirmed.count) pid(s) it had just stopped, \(outcome)",
+                         logMessage: "lid close: could not confirm the freeze; resumed \(undo.resumed.count) of the \(confirmed.count) pid(s) it had just stopped; \(stuck.count) unresolved")
             return
         }
-        Log.info("froze \(group.name) (\(report.suspended.count) pid(s), \(report.skipped.count) skipped)")
+        Log.info("froze app (\(report.suspended.count) pid(s), \(report.skipped.count) skipped)")
     }
 }
 

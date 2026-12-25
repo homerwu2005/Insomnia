@@ -100,7 +100,8 @@ final class AppNapTests: XCTestCase {
         XCTAssertEqual(try h.store.loadState()?.appNapOverrides, [AppNapOverride(bundleId: chrome, previous: nil)])
         XCTAssertNil(m.lastError)
         let log = (try? String(contentsOf: h.home.paths.logFile, encoding: .utf8)) ?? ""
-        XCTAssertTrue(log.contains("\"-g\" is not a bundle id the recovery agent can restore"), log)
+        XCTAssertFalse(log.contains("\"-g\""), log)
+        XCTAssertTrue(log.contains("entry is not a bundle id the recovery agent can restore"), log)
     }
 
     func testRestorableIdsAreTheOnesDefaultsNamesTheSameWay() {

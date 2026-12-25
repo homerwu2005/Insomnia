@@ -660,7 +660,6 @@ final class FloorRuleDriverTests: XCTestCase {
         m.config.lowPowerOnLidClose = false
         XCTAssertEqual(asked, 5)
 
-        m.config.hotspotSSID = "iPhone"
         m.config.presets = [600]
         m.config.muteOnLidClose = false
         m.config.setLowPowerFloor(50)

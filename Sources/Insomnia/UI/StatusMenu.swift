@@ -12,7 +12,7 @@ import AppKit
 /// tested without a menu bar; the menu builder is the only part that
 /// touches AppKit.
 enum StatusMenu {
-    /// Status text can contain an SSID, browser name or an error reason from
+    /// Status text can contain a browser name or an error reason from
     /// a user-writable config/journal. Drop control and direction marks and
     /// cap its length before it becomes a menu row.
     static let maxTitleLength = 512
@@ -90,8 +90,6 @@ enum StatusMenu {
     /// Disabled status lines, a separator, then session and app actions. Empty
     /// lines are dropped, and the separator only appears when something
     /// precedes it, so the menu never opens with a stray rule at the top.
-    /// `hotspotWarning` is the line about a hotspot password the failover
-    /// could not use (`HotspotPasswordProblem.menuLine`).
     /// `lidSimulationBuild` adds the line that marks a build with the
     /// scripts/simulate-lid.sh watcher compiled in (`LidSimulationBuild`),
     /// so such a build is never mistaken for a normal one.
@@ -115,7 +113,6 @@ enum StatusMenu {
         actions: String?,
         throttledBrowsers: [ThrottledBrowser],
         relaunchProblems: [String] = [],
-        hotspotWarning: String? = nil,
         error: String?,
         commandRunning: String? = nil,
         foreignSleep: String? = nil,
@@ -157,9 +154,6 @@ enum StatusMenu {
         for problem in relaunchProblems.compactMap(present) {
             out.append(Item(title: "\u{26A0} \(problem)", kind: .warning))
         }
-        if let hotspot = present(hotspotWarning) {
-            out.append(Item(title: "\u{26A0} \(hotspot)", kind: .warning))
-        }
         // The sudo pmset left running comes before the session error: it
         // holds every change and quit until it exits, and the line goes
         // away then.
@@ -193,8 +187,6 @@ enum StatusMenu {
 
     /// The detail list's status rows, then warnings. Empty lines are dropped.
     /// `machine` and `actions` are the rows from `StatusLines`.
-    /// `hotspotWarning` is the line about a hotspot password the failover
-    /// could not use (`HotspotPasswordProblem.menuLine`).
     /// `shownStartError` is a refusal already shown in the Compact panel;
     /// the session error is left out when it is that same text, so one
     /// failure is never said twice. (The lid simulation marker is a menu

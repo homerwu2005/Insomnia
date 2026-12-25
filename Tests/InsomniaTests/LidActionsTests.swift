@@ -1427,7 +1427,7 @@ final class LidActionsTests: XCTestCase {
         XCTAssertFalse(h.audio.muted)
         XCTAssertNotNil(m.lastError)
         // The later lid-close entries fail to clear too and take lastError.
-        XCTAssertTrue(logText().contains("audio restored on MacBook Pro Speakers but the journal entry could not be cleared"), logText())
+        XCTAssertTrue(logText().contains("audio restored on saved output but the journal entry could not be cleared"), logText())
         XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs.map(\.withoutSaveID), [Self.speakersSaved])
 
         h.audio.onApply = nil
@@ -1459,7 +1459,7 @@ final class LidActionsTests: XCTestCase {
         let post = try XCTUnwrap(h.notifier.posts.last)
         XCTAssertEqual(post.title, SessionManager.incompleteTitle)
         XCTAssertFalse(post.body.contains("not connected"), post.body)
-        XCTAssertTrue(logText().contains("could not restore audio on USB Headset: apply failed"), logText())
+        XCTAssertTrue(logText().contains("could not restore audio; kept in the journal to retry"), logText())
     }
 
     /// A restore that fails on a connected device is retried by Insomnia
@@ -1682,7 +1682,7 @@ final class LidActionsTests: XCTestCase {
         await first.stopWaitingForOutput(stale)
 
         XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs, [later])
-        XCTAssertTrue(logText().contains("stop waiting for USB Headset not done: the menu item was for an earlier save"), logText())
+        XCTAssertTrue(logText().contains("stop waiting for saved output not done: the menu item was for an earlier save"), logText())
         XCTAssertEqual(first.outputsWaitingForRestore, [later], "the menu now shows the later save")
 
         await first.stopWaitingForOutput(later)
@@ -2058,7 +2058,7 @@ final class LidActionsTests: XCTestCase {
         let log = logText()
         XCTAssertTrue(log.contains("docker rule: first check found no running container"), log)
         XCTAssertTrue(log.contains("second check found containers running, Docker left alone"), log)
-        XCTAssertTrue(log.contains("Docker left running: the check before the signal said no"), log)
+        XCTAssertTrue(log.contains("app left running: the check before the signal said no"), log)
 
         await actions.onOpen()
         XCTAssertEqual(h.procs.resumed, [[100, 101, 102]])
@@ -2647,7 +2647,8 @@ final class LidActionsTests: XCTestCase {
         XCTAssertFalse(s.dockerFrozen)
         XCTAssertEqual(m.state, s)
         let log = logText()
-        XCTAssertTrue(log.contains("could not journal the freeze of Slack (com.tinyspeck.slackmacgap)"), log)
+        XCTAssertTrue(log.contains("could not journal the freeze"), log)
+        XCTAssertFalse(log.contains("Slack") || log.contains("com.tinyspeck.slackmacgap"), log)
         XCTAssertTrue(log.contains("its 3 pid(s) were left running"), log)
         // The status menu shows it, not only the log; Docker failed last.
         let warning = try XCTUnwrap(m.lastError)

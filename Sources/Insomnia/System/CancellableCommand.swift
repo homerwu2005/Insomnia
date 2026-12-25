@@ -4,7 +4,7 @@ import Foundation
 /// task cancellation.
 enum StopPolicy: Sendable, Equatable {
     /// SIGTERM, then SIGKILL one second later if it is still running. The
-    /// default, for children that leave nothing behind when killed (tmux,
+    /// default, for children that leave nothing behind when killed (e.g.
     /// docker, launchctl).
     case terminateThenKill
     /// SIGTERM only. A child still running `grace` seconds later is left
@@ -102,8 +102,8 @@ final class UnfinishedCommand: @unchecked Sendable, CustomStringConvertible {
 /// Cancellation and launch are decided under one lock: a task cancelled
 /// before the child is launched never reaches `Process.run`; a task
 /// cancelled while the child runs has it stopped under the `StopPolicy`
-/// and the call throws `CancellationError`. Output the child already
-/// produced, or keystrokes it already delivered, are not undone.
+/// and the call throws `CancellationError`. Cancellation cannot undo changes
+/// the child has already made.
 ///
 /// Only the direct child is signalled. A grandchild that keeps the output
 /// pipe open delays completion until it exits.

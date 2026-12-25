@@ -49,8 +49,8 @@ cd Insomnia
 open "$HOME/Applications/Insomnia.app"
 ```
 
-Run the installer as the desktop user, not with `sudo`. It asks for the
-administrator password itself, only for the sudoers step. Read
+Run the installer as the desktop user. During the sudoers step, `sudo` may
+prompt for your macOS administrator password. Insomnia never receives it. Read
 [docs/install.md](docs/install.md) for the full steps and the files it changes.
 To update, pull the new source and run `./scripts/install.sh` again. To remove
 the app, run `./scripts/uninstall.sh` from the checkout.
@@ -58,9 +58,9 @@ the app, run `./scripts/uninstall.sh` from the checkout.
 <details>
 <summary><strong>What the installer changes on your Mac</strong></summary>
 
-The installer needs your password, because the sudoers rule is a system
-file. Run it as the desktop user, not with `sudo`: it asks for the password
-itself, and installs for the account that owns the app. It installs:
+The installer uses `sudo` to write the system sudoers rule. Run the script
+from the desktop account that owns the app, without a `sudo` prefix.
+The installer sets up the following components.
 
 - The app, at `~/Applications/Insomnia.app`.
 - A **recovery agent**, a `launchd` job that runs every minute. If the app is
@@ -136,7 +136,10 @@ file and explains how upgrades replace them.
    `status` prints one line. A running session shows its deadline and time
    remaining. Between sessions, Workday mode reports `workday waiting` and
    includes the next scheduled check when available, for example
-   `workday waiting until 2026-12-21 07:00`. With both off, the result is
+   `workday waiting until 2026-12-21 07:00`. If an automatic start fails,
+   the menu and CLI show the same local retry time down to the second,
+   for example `workday start failed; retry at 2026-12-21 10:00:30`.
+   With both off, the result is
    `no session is running`. When no compatible app is running, the command
    reads the saved session only. Workday mode ends when the app quits.
 
@@ -233,25 +236,17 @@ alone. [docs/recovery.md](docs/recovery.md) explains each case.
 ## Optional extras
 
 <details>
-<summary><strong>iPhone hotspot handoff and tmux</strong></summary>
+<summary><strong>Network outage notifications</strong></summary>
 
-If the Wi-Fi drops during a session, Insomnia can join your iPhone's hotspot.
-Set System Settings > Wi-Fi > Ask to join hotspots to Automatically, then enter
-the hotspot's name and password in Insomnia's Settings. The password stays in
-your login Keychain. Insomnia asks for Location Services access, because
-macOS requires it to read Wi-Fi network names. It never reads your location.
-After you reinstall Insomnia, enter the password again.
+During a session Insomnia shows network availability in the menu and sends
+a notification when connectivity is lost or restored. It observes the
+default macOS network path without contacting a test server. A usable path
+does not guarantee that a particular website or agent is reachable.
 
-After 90 seconds without a network, Insomnia can also type `continue` into a
-tmux pane running a coding agent. It only types into panes you list in
-Settings and mark yourself:
-
-```bash
-tmux set-option -p -t <session:window.pane> @insomnia-nudge on
-```
-
-It doesn't press Enter unless you turn that on. Mark a pane you don't type in.
-[docs/extras.md](docs/extras.md) has the details.
+Manage Wi-Fi and hotspot Auto-Join in **System Settings → Wi-Fi**. Insomnia
+does not read, save or delete Keychain passwords, request Location Services,
+or type into terminals. See [network monitoring and upgrades](docs/extras.md#network-monitoring)
+for details about older versions.
 
 </details>
 
@@ -278,8 +273,9 @@ Settings live in `~/Library/Application Support/Insomnia/config.json` and logs
 in `~/Library/Logs/Insomnia/`. Insomnia sets both folders and their files to
 owner-only permissions. It leaves symlinks and access control lists (ACLs,
 extra per-account permission entries) as they are, so another account can
-still have access through one. Logs can contain Wi-Fi names, process details
-and tmux targets, so check them before you share one. If `config.json`
+still have access through one. New log entries omit network names and audio
+device names. Check logs before sharing them. They can
+still include process IDs, paths and timestamps. Older entries are unchanged. If `config.json`
 cannot be decoded, Insomnia keeps the original as
 `config.json.unreadable-<time>` and starts with defaults.
 [docs/extras.md](docs/extras.md#configuration-and-privacy) has the details.

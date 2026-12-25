@@ -16,6 +16,12 @@ final class PackagingTests: XCTestCase {
     }
     private var resources: URL { Self.repoRoot.appendingPathComponent("Resources", isDirectory: true) }
 
+    func testNetworkMonitoringNeedsNoLocationPermission() throws {
+        let data = try Data(contentsOf: resources.appendingPathComponent("Info.plist"))
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertFalse(plist.keys.contains { $0.hasPrefix("NSLocation") })
+    }
+
     func testInfoPlistNamesAnIconThatResolvesToAnIcnsInResources() throws {
         let data = try Data(contentsOf: resources.appendingPathComponent("Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])

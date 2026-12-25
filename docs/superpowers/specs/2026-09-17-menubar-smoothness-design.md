@@ -85,8 +85,7 @@ causes are structural, not tunable with different spring values:
 
 - On Enter in start mode, `run(mode: .start, …)` sets `model.pendingCountdown`
   to the countdown text of `SessionMath.newSession(now:duration:maxDuration:)`
-  (remaining at `now`, in that session's `countdownShape`), exactly as extend
-  already projects. Phase stays `.starting`, so no hold-to-end ring is drawn.
+  (remaining at `now`, in that session's `countdownShape`). The phase stays `.starting`, so no hold-to-end ring is drawn.
 - `StatusRootView.starting` shows `countdownText` (which already falls back to
   `pendingCountdown`) in the running countdown's style, with accessibility
   label "Starting session". `MenuBarModel.startingText` is used only when
@@ -288,7 +287,7 @@ the trailing edge: a wipe. The content need not move to look smooth.
   at that moment (`widthWithoutSlots`), and the slots leave in one relayout in the width
   completion. At landing the controller resolves the current phase before removing the
   slots. The landing width is the one measured when the close began (re-measured on a session
-  change or when the start/extend call resolves, below); a projected countdown that changes
+  change or when the start call resolves, below); a projected countdown that changes
   shape from a tick during the close (`10:00:00` to `9:59:59`) is not re-measured, so the
   layout's report after the slots leave can differ by a few points and the bar takes one paced
   correction. Otherwise the layout reports the landed width and no further write happens.
@@ -316,7 +315,7 @@ the trailing edge: a wipe. The content need not move to look smooth.
   changes) and fade the pills back in. Clicking the eye during a close is a reopen too: the
   phase is still `entering` at that point, so the controller routes the click through the
   reopen path rather than the ordinary entering-state handling.
-- **Start/extend resolving during a close.** When the manager call returns and the projection
+- **Session start during a close.** When the manager call returns and the projection
   clears, the controller re-aims the close at the layout that leaves behind (the manager does
   not always notify: a session that was already live never changes).
 - **One-write mode** (slower display, Reduce Motion, or no link): the bar snaps to the entering
@@ -435,7 +434,7 @@ fade wait, `pillsFading`) are removed. Everything that moves does so inside the 
   flagged. A refused start does the same at once, with the value and the error label. During an
   Enter fold the pending start owns the bar: an eye click does nothing until the manager
   answers.
-- **Session end, extend confirmation, reconcile:** the phase changes outside any animation, one
+- **Session end and reconciliation.** the phase changes outside any animation, one
   relayout, one write; the countdown and the ring run their own transitions.
 - **Reduce Motion:** the fold is opacity only, in place, 0.2 s, and the settle is 0.24 s; every
   spring is a 0.15 s crossfade (the blink 0.3 s); the stagger is zero. The setting is read once
@@ -449,8 +448,8 @@ fade wait, `pillsFading`) are removed. Everything that moves does so inside the 
 session; the slots stay for the whole fold and the width is unchanged until they leave; the fold
 flag ends in the same step as the slots; Enter folds then shows the projection; the landing is
 read when the slots leave (a session ending mid-fold lands idle); reopening during a fold drops
-it and never takes the slots out (eye click, with and without a value, and over a session in
-extend mode); a refused start restores the pills and drops the landing; the collapse curve is
+it and keeps the slots visible for eye clicks with or without a value. A refused start
+restores the pills and drops the landing. The collapse curve is
 covered by the settle. The paced tests and `WidthPacedMotionTests` are gone with the code. The
 temporary diagnostics (`Diag`, `MainThreadWatchdog`, the `diagOneWrite` and `diagWidthMaxStep`
 defaults) are removed.

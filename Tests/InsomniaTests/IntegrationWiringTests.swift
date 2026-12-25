@@ -1,4 +1,3 @@
-import CoreLocation
 import XCTest
 @testable import Insomnia
 
@@ -7,19 +6,20 @@ final class IntegrationWiringTests: XCTestCase {
     func testLiveStatusSourceReadsEveryValueFromSystemStatus() {
         let home = TempHome()
         defer { home.destroy() }
+        let monitor = NetworkMonitor(paths: home.paths, notifier: RecordingNotifier())
         let services = AppServices(
             paths: home.paths,
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
-            processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .authorizedAlways)
+            processControl: FakeProcessControl(), network: monitor
         )
         services.status.lidClosed = true
         services.status.batteryPercent = 41
         services.status.isCharging = true
         services.status.thermalState = .serious
-        services.status.wifiSSID = "iPhone"
-        services.status.lastGap = 12
+        monitor.update(available: false, at: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(services.status.networkAvailable, false)
+        monitor.update(available: true, at: Date(timeIntervalSince1970: 12))
         services.status.frozenCount = 3
         services.status.dockerPaused = true
         services.status.throttledBrowsers = [ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")]
@@ -30,12 +30,11 @@ final class IntegrationWiringTests: XCTestCase {
         XCTAssertEqual(source.batteryPercent, 41)
         XCTAssertTrue(source.isCharging)
         XCTAssertEqual(source.thermalState, .serious)
-        XCTAssertEqual(source.wifiSSID, "iPhone")
+        XCTAssertEqual(source.networkAvailable, true)
         XCTAssertEqual(source.lastGap, 12)
         XCTAssertEqual(source.frozenCount, 3)
         XCTAssertTrue(source.dockerPaused)
         XCTAssertEqual(source.throttledBrowsers, [ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")])
-        XCTAssertEqual(source.locationPermission.authorizationStatus, .authorizedAlways)
     }
 
     /// `reevaluateFloors()` is what `SessionManager.floorInputsChanged`
@@ -53,8 +52,7 @@ final class IntegrationWiringTests: XCTestCase {
             paths: home.paths,
             notifier: notifier,
             audio: FakeAudioControl(),
-            processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined)
+            processControl: FakeProcessControl()
         )
         services.status.lidClosed = true
 
@@ -81,7 +79,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         services.status.browsers = []
@@ -110,7 +107,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         services.status.browsers = []
@@ -143,7 +139,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         let source = LiveStatusSource(services: services)
@@ -156,39 +151,6 @@ final class IntegrationWiringTests: XCTestCase {
         // The scan after the relaunch lists whatever browsers this Mac is
         // running, so only the line itself is checked.
         XCTAssertTrue(items.contains(StatusMenu.Item(title: "\u{26A0} \(reason)", kind: .warning)), "\(items.map(\.title))")
-    }
-
-    /// The failover's report about the hotspot password is a menu line
-    /// while that hotspot is the one configured. After an SSID edit it is
-    /// about an item no join reads, and the line goes; editing the SSID
-    /// back brings it back, since nothing has changed that item.
-    @MainActor
-    func testTheMenuShowsTheHotspotReportOnlyForTheConfiguredSSID() {
-        let h = Harness()
-        defer { h.home.destroy() }
-        let services = AppServices(
-            paths: h.home.paths,
-            notifier: RecordingNotifier(),
-            audio: FakeAudioControl(),
-            processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined)
-        )
-        let source = LiveStatusSource(services: services)
-        let manager = h.makeManager()
-        manager.config.hotspotSSID = "Phone"
-        services.status.hotspotPasswordReport = HotspotPasswordReport(ssid: "Phone", problem: .unreadable)
-        // A debug build also has the lid simulation line.
-        func warnings() -> [String] {
-            StatusItemController.menuItems(manager: manager, status: source).map(\.title).filter { $0.contains("Hotspot") }
-        }
-
-        // The menu puts the warning sign on the line; the popover draws one.
-        let line = "\u{26A0} \(HotspotPasswordProblem.unreadable.menuLine)"
-        XCTAssertEqual(warnings(), [line])
-        manager.config.hotspotSSID = "Other Phone"
-        XCTAssertEqual(warnings(), [])
-        manager.config.hotspotSSID = " Phone "
-        XCTAssertEqual(warnings(), [line])
     }
 
     /// The line belongs to the last relaunch. Starting another clears it
@@ -205,7 +167,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         await services.relaunchUnthrottled(Self.chrome)
@@ -318,7 +279,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
     }
@@ -349,7 +309,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         services.status.browsers = [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false)]
@@ -378,7 +337,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         services.status.browsers = [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false)]
@@ -410,7 +368,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         services.status.browsers = [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false)]
@@ -420,98 +377,6 @@ final class IntegrationWiringTests: XCTestCase {
 
         XCTAssertEqual(processes.quitRequests.count, 1, "the list was cleared during the quit wait")
         XCTAssertEqual(notifier.posts.map(\.body), ["Chrome did not quit within 10 s, so nothing was relaunched. It may still quit later. If it does, open it again yourself."])
-    }
-
-    @MainActor
-    func testKeychainSecretStoreUsesFailoverServiceAndCurrentSSID() async throws {
-        let keychain = FakeKeychainStore()
-        let ssid = Locked("Phone")
-        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue()) { ssid.value }
-
-        try await store.save("secret")
-
-        XCTAssertEqual(try keychain.get(service: KeychainStore.service, account: "Phone"), "secret")
-        let loaded = try await store.load()
-        XCTAssertEqual(loaded, "secret")
-
-        ssid.value = "Other Phone"
-        let other = try await store.load()
-        XCTAssertNil(other)
-    }
-
-    @MainActor
-    func testKeychainSecretStoreMovesPasswordWhenSSIDChanges() async throws {
-        let keychain = FakeKeychainStore()
-        let ssid = Locked("Old Phone")
-        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue()) { ssid.value }
-        let first = try await store.save("first")
-        XCTAssertEqual(first, HotspotPasswordChange(ssid: "Old Phone"))
-
-        ssid.value = "New Phone"
-        let moved = try await store.save("replacement")
-
-        XCTAssertEqual(moved, HotspotPasswordChange(ssid: "New Phone", removed: "Old Phone"), "the save says which item it removed")
-        XCTAssertNil(try keychain.get(service: KeychainStore.service, account: "Old Phone"))
-        XCTAssertEqual(try keychain.get(service: KeychainStore.service, account: "New Phone"), "replacement")
-        let again = try await store.save("again")
-        XCTAssertEqual(again, HotspotPasswordChange(ssid: "New Phone"))
-
-        ssid.value = "Third Phone"
-        let cleared = try await store.delete()
-        XCTAssertEqual(cleared, HotspotPasswordChange(ssid: "Third Phone", removed: "New Phone"), "a clear says which item it removed too")
-        XCTAssertNil(try keychain.get(service: KeychainStore.service, account: "New Phone"))
-    }
-
-    /// Settings rereads the password when the failover's report clears.
-    /// That check must not change which account a save moves the password
-    /// from, or an SSID typed meanwhile leaves the old item behind.
-    @MainActor
-    func testAPeekAfterAnSSIDChangeStillLetsASaveMoveThePassword() async throws {
-        let keychain = FakeKeychainStore()
-        let ssid = Locked("Old Phone")
-        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue()) { ssid.value }
-        try await store.save("first")
-        let loaded = try await store.load()
-        XCTAssertEqual(loaded, "first")
-
-        ssid.value = "New Phone"
-        let peeked = try await store.peek()
-        XCTAssertNil(peeked)
-        try await store.save("replacement")
-
-        XCTAssertNil(try keychain.get(service: KeychainStore.service, account: "Old Phone"))
-        XCTAssertEqual(try keychain.get(service: KeychainStore.service, account: "New Phone"), "replacement")
-    }
-
-    func testWiFiStatusNameExplainsLocationRedaction() {
-        XCTAssertEqual(
-            WiFiStatusName.display(ssid: nil, locationAuthorized: false),
-            "on (name hidden until Location is allowed)"
-        )
-        XCTAssertEqual(WiFiStatusName.display(ssid: "Office", locationAuthorized: false), "Office")
-        XCTAssertNil(WiFiStatusName.display(ssid: nil, locationAuthorized: true))
-    }
-
-    /// macOS has no `.authorizedWhenInUse`; a granted when-in-use request
-    /// reports `.authorizedAlways`, which is the only grant we can observe.
-    @MainActor
-    func testGrantedLocationCountsAsAuthorized() {
-        let permission = LocationPermission(authorizationStatus: .authorizedAlways)
-        XCTAssertTrue(permission.isAuthorized)
-        XCTAssertFalse(permission.isDenied)
-        XCTAssertEqual(permission.statusDescription, "Allowed")
-    }
-
-    @MainActor
-    func testUngrantedLocationStatusesAreNotAuthorized() {
-        let denied = LocationPermission(authorizationStatus: .denied)
-        XCTAssertFalse(denied.isAuthorized)
-        XCTAssertTrue(denied.isDenied)
-        XCTAssertEqual(denied.statusDescription, "Denied")
-
-        let undetermined = LocationPermission(authorizationStatus: .notDetermined)
-        XCTAssertFalse(undetermined.isAuthorized)
-        XCTAssertEqual(undetermined.statusDescription, "Not requested")
     }
 
     /// Notifications can be off for Insomnia, so the reason a relaunch
@@ -529,7 +394,6 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined),
             browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
         )
         let source = LiveStatusSource(services: services)
@@ -542,50 +406,6 @@ final class IntegrationWiringTests: XCTestCase {
         // The scan after the relaunch lists whatever browsers this Mac is
         // running, so only the line itself is checked.
         XCTAssertTrue(items.contains(StatusMenu.Item(title: "\u{26A0} \(reason)", kind: .warning)), "\(items.map(\.title))")
-    }
-
-    /// The failover's report about the hotspot password is a menu line
-    /// while that hotspot is the one configured. After an SSID edit it is
-    /// about an item no join reads, and the line goes; editing the SSID
-    /// back brings it back, since nothing has changed that item.
-    @MainActor
-    func testThePopoverShowsTheHotspotReportOnlyForTheConfiguredSSID() {
-        let h = Harness()
-        defer { h.home.destroy() }
-        let services = AppServices(
-            paths: h.home.paths,
-            notifier: RecordingNotifier(),
-            audio: FakeAudioControl(),
-            processControl: FakeProcessControl(),
-            locationPermission: LocationPermission(authorizationStatus: .notDetermined)
-        )
-        let source = LiveStatusSource(services: services)
-        let manager = h.makeManager()
-        manager.config.hotspotSSID = "Phone"
-        services.status.hotspotPasswordReport = HotspotPasswordReport(ssid: "Phone", problem: .unreadable)
-        // A debug build also has the lid simulation line.
-        func warnings() -> [String] {
-            StatusItemController.menuItems(manager: manager, status: source).map(\.title)
-                .filter { $0.contains("Hotspot password") }
-                .map { $0.hasPrefix("\u{26A0} ") ? String($0.dropFirst(2)) : $0 }
-        }
-
-        XCTAssertEqual(warnings(), [HotspotPasswordProblem.unreadable.menuLine])
-        manager.config.hotspotSSID = "Other Phone"
-        XCTAssertEqual(warnings(), [])
-        manager.config.hotspotSSID = " Phone "
-        XCTAssertEqual(warnings(), [HotspotPasswordProblem.unreadable.menuLine])
-    }
-
-    /// With the name hidden the row just says the Wi-Fi is on, and the
-    /// reason is its tooltip, so the popover row stays short.
-    func testTheWiFiRowExplainsLocationRedactionInThePopover() {
-        let hidden = WiFiStatusName.row(ssid: nil, locationAuthorized: false)
-        XCTAssertEqual(hidden?.text, "On")
-        XCTAssertEqual(hidden?.help, WiFiStatusName.hiddenHelp)
-        XCTAssertTrue(WiFiStatusName.hiddenHelp.contains("Location"))
-        XCTAssertEqual(WiFiStatusName.row(ssid: "Office", locationAuthorized: false), WiFiStatusName.Display(text: "Office", help: nil))
-        XCTAssertNil(WiFiStatusName.row(ssid: nil, locationAuthorized: true))
     }
 }
 

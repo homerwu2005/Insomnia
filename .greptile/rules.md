@@ -212,14 +212,14 @@ Flag a change that breaks one of these; do not flag the behavior itself.
   best effort and is ignored while any process holds a display assertion,
   which agents routinely do. The keyboard backlight is left alone when no
   trusted reading exists, because restoring a suppressed 0 would leave it
-  off. Bluetooth stays on for Instant Hotspot (spec section 4).
+  off. Bluetooth settings stay unchanged (spec section 4).
 - `SleepGuard.swift`, `install.sh`. `pmset -a` (all power sources) for
   `disablesleep`, `pmset -b` for `lowpowermode`, so the guard behaves the
   same with and without a charger (spec open decisions).
 - `Log.swift`. Every log line is also appended as plain text to
   `insomnia.log`, a local file shared with `backstop.sh` so one file tells
-  the whole story. That file may contain SSIDs, process metadata and tmux
-  target names (SECURITY.md). The privacy rule applies to the unified log.
+  the whole story. Logs may contain process metadata. Network records
+  contain only outage times and duration (SECURITY.md).
 - `LidActions.swift`. Lid events do nothing when no session is active
   (spec section 3).
 - `simulate-lid.sh`, `LidSimulation.swift`. The trigger file is the same

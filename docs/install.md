@@ -23,12 +23,11 @@ open "$HOME/Applications/Insomnia.app"
 folder, with `Package.swift` one level up. It then runs the `build-app.sh`
 beside it. Read the installer before running it.
 
-Run the installer as the desktop user, not with `sudo` or `su`: it installs
-into that user's home and GUI launch domain, and asks for a password itself
-only for the sudoers step. It checks the bundle's signature, identifier and
-version before it asks for anything, then installs the app and a background
-recovery agent, and asks for administrator access to install a narrowly
-scoped sudoers rule. It grants **your user account**, not just Insomnia,
+Run the installer as the desktop user without a `sudo` or `su` prefix.
+It checks the bundle's signature, identifier and version. The system
+`sudo` command may then prompt for the macOS administrator password to
+install a narrowly scoped sudoers rule. The installer then sets up the app
+and recovery agent. The rule grants **your user account**
 passwordless access to four power-setting commands. Review that permission
 before installing.
 
@@ -59,8 +58,10 @@ the Command Line Tools or Xcode removes them too.
 ```
 
 The grant is available to other processes running as your user. Insomnia is not
-sandboxed. The app, scripts, and journals are local; hotspot passwords use the
-login Keychain, not the configuration file.
+sandboxed. The installer uses sudo for administrator authorization. Insomnia
+does not store the administrator password or access Keychain passwords.
+Even `--purge` leaves credentials saved by older releases untouched.
+See [network monitoring and manual cleanup](extras.md#network-monitoring).
 
 The recovery agent runs at login and every 60 seconds. Its command line pins
 the installed bundle's code requirement (for an ad-hoc build, the cdhash of

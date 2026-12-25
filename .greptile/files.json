@@ -5,11 +5,11 @@
   },
   {
     "path": "SECURITY.md",
-    "description": "Trust boundary: the sudoers grant is not exclusive to the app, the app is not sandboxed, local logs may hold SSIDs and tmux targets, and hotspot passwords live in the login Keychain."
+    "description": "Trust boundary: the sudoers grant is not exclusive to the app, the app is not sandboxed, logs can contain sensitive diagnostics, and Insomnia never accesses Keychain passwords."
   },
   {
     "path": "CONTRIBUTING.md",
-    "description": "What a pull request must include: regression tests through injected dependencies and temporary journals, never live power, process, install or hotspot changes on a contributor's machine, and what counts as review evidence."
+    "description": "What a pull request must include: regression tests through injected dependencies and temporary journals, never live power, process, install or network changes on a contributor's machine, and what counts as review evidence."
   },
   {
     "path": "scripts/backstop.sh",

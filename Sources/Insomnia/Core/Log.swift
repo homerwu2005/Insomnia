@@ -6,25 +6,31 @@ import os
 ///
 /// The unified log is readable by every program running as the user (and
 /// by anyone with a sysdiagnose), so message bodies go there as private
-/// data: `log show` prints `<private>` in their place. The bodies name
-/// SSIDs, tmux targets, process names and bundle ids. insomnia.log keeps
-/// the full text for the user; its permissions are its own protection.
+/// data. Omit sensitive fields at the call site before either sink sees
+/// them. File errors may still include the user's home directory.
 enum Log {
     static let logger = Logger(subsystem: Paths.bundleIdentifier, category: "core")
     private static let lock = NSLock()
+    private static let homePrefix = NSHomeDirectory() + "/"
+
+    private static func removingHomePath(_ message: String) -> String {
+        message.replacingOccurrences(of: homePrefix, with: "~/")
+    }
 
     static func info(_ message: String) {
+        let message = removingHomePath(message)
         logger.info("\(message, privacy: .private)")
         append(level: "info", message)
     }
 
     static func error(_ message: String) {
+        let message = removingHomePath(message)
         logger.error("\(message, privacy: .private)")
         append(level: "error", message)
     }
 
-    /// A hand-edited config can put control characters in an SSID, tmux
-    /// target or app id. Keep each message on one line in the plain-text
+    /// An external error can contain control characters.
+    /// Keep each message on one line in the plain-text
     /// file and make ANSI, bidi and other control characters visible, so a
     /// message cannot repaint a terminal or spoof a line. The unified log
     /// still receives the original private message above.
@@ -61,7 +67,7 @@ enum Log {
             try OwnerOnly.appendToLog(line, at: paths.logFile)
         } catch {
             // The description carries a path under the home directory.
-            logger.error("insomnia.log: \(error.localizedDescription, privacy: .private)")
+            logger.error("insomnia.log: \(removingHomePath(error.localizedDescription), privacy: .private)")
         }
     }
 }

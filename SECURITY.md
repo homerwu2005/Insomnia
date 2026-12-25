@@ -14,40 +14,33 @@ the sensitive details, and wait for the maintainer to arrange one.
 The installer grants the user account passwordless access to four exact pmset
 commands listed in the README. This grant is not exclusive to the Insomnia app:
 other processes running as that user can invoke them too. The app is not
-sandboxed; local logs can contain SSIDs, process metadata, and tmux target names.
-The lines the app writes to `insomnia.log` also reach the unified log with the
-body marked private, so programs reading `log show` see `<private>` instead of
-those names unless private data logging is enabled on the Mac. The files
+sandboxed. Network outage records contain only times and duration.
+Freeze, browser, audio and App Nap logs omit configured
+app and device names. Recovery diagnostics can still include PIDs, paths,
+system error messages and timestamps. Review logs before sharing, including
+rotated copies that may contain older unredacted entries. Configuration and
+recovery records retain identifiers needed for operation.
+The app also marks message bodies private in the unified log, so `log show`
+shows `<private>` unless private data logging is enabled on the Mac. The files
 Insomnia creates (logs, journal, session, config, recovery lock) are mode 0600
 and its directories 0700; the backstop runs with `umask 077`. Insomnia sets
 only these modes and leaves any access control list (ACL) on these files as it
 is, so an ACL someone added can still give another account access. Logs are capped at
-1 MiB with one older copy kept. A log the user replaced with a symlink is not
-rotated: the file it points to is the user's to manage. Location
-Services access is requested only when a hotspot is saved or a session starts
-with one configured; it is used to read Wi-Fi network names and the app never
-requests location updates. With the App Nap setting on (off by default), the
+1 MiB with one older copy kept. Insomnia skips rotation for symlinks.
+With the App Nap setting on (off by default), the
 app writes `NSAppSleepDisabled` into the preferences of each app on the agent
 list, after recording the previous value in its journal, and puts it back at
 session end.
 
-The hotspot password is a generic-password item in the login Keychain
-(service `insomnia-hotspot`). Its access list names only the Insomnia build
-that saved it, so any other program asking for it gets the system Keychain
-prompt, which you can refuse. Insomnia itself reads the item with prompts
-switched off: an item it may not read is reported in the menu and in Settings
-instead of being prompted for or silently ignored. Two limits remain. Ad-hoc
-signing gives every install a new code identity, so the access list pins one
-build and the password must be entered again after a reinstall; a stable
-signing identity (Developer ID) would let the access list name every build
-signed with it. And the item lives in the file-based login Keychain, which
-ignores the data-protection accessibility classes (this device only, when
-unlocked); using that Keychain needs an access-group entitlement, which needs
-a team id. Builds are ad-hoc signed, so both limits stay. `uninstall.sh --purge`
-best-effort deletes the `insomnia-hotspot` item for the configured SSID; a
-failed deletion is reported, so it can be removed in Keychain Access. Insomnia
-does not journal or undo a CoreWLAN hotspot association: after a crash or
-uninstall, choose another network yourself if the Mac is still associated.
+Insomnia and its installation, recovery and removal scripts do not query,
+read, write or delete Keychain passwords. macOS handles Wi-Fi and hotspot
+selection. Insomnia observes default path availability without collecting
+network names, requesting location access, probing a remote host or sending
+terminal input. The installer uses sudo for administrator authorization.
+The app does not receive that password.
+
+Upgrading and purging leave credentials from older releases untouched.
+See [manual cleanup](docs/extras.md#network-monitoring).
 
 In builds of the current source, the recovery LaunchAgent runs only the
 `backstop.sh` sealed inside the
@@ -100,8 +93,7 @@ before anyone installs a build they did not compile:
   commit signature (`git verify-commit`) before running `install.sh`; do not
   install from a mutable branch head.
 - Sign with a Developer ID Application identity, enable the hardened runtime,
-  notarize and staple the ticket. Recheck that the Keychain access list can
-  trust every build from that identity.
+  notarize and staple the ticket.
 - Publish immutable checksums and build provenance for each artifact, and
   require the installer to verify them rather than relying on a user
   declaration by the person installing it.

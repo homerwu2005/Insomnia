@@ -55,7 +55,8 @@ final class Notifier: Notifying, @unchecked Sendable {
     }
 
     func post(title: String, body: String) {
-        Log.info("notify: \(title) - \(body)")
+        // Titles and bodies can include user-assigned names and external errors.
+        Log.info("notification requested")
         guard available else { return }
         requestAuthorizationIfNeeded()
         let content = UNMutableNotificationContent()

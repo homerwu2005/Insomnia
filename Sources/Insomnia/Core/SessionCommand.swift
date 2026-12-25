@@ -115,7 +115,7 @@ extension SessionManager {
     func serve(_ request: SessionRequest) async {
         let error = await run(request.command)
         if request.command != .status {
-            Log.info("session command \(request.command.text) (\(request.id)): \(error ?? "done")")
+            Log.info("session command \(request.command.text) (\(request.id)): \(error == nil ? "done" : "failed")")
         }
         do {
             let reply = SessionCommandReply(error: error, status: request.command == .status ? commandStatus : nil)
@@ -189,11 +189,11 @@ final class SessionCommandWatcher {
         removeAnswers(olderThan: SessionCommandLine.replyTimeout)
         for item in claimed.sorted(by: { ($0.written, $0.id) < ($1.written, $1.id) }) {
             guard now().timeIntervalSince(item.written) <= SessionCommandLine.staleAfter else {
-                Log.info("session command: ignored stale \"\(item.text)\" (\(item.id))")
+                Log.info("session command: ignored stale request (\(item.id))")
                 continue
             }
             guard let command = SessionCommand(text: item.text) else {
-                Log.error("session command: ignoring \"\(item.text)\" (\(item.id)); expected start <seconds>, status or end")
+                Log.error("session command: ignoring malformed request (\(item.id)); expected start <seconds>, status or end")
                 continue
             }
             onRequest?(SessionRequest(command: command, id: item.id))

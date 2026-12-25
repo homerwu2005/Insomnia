@@ -3,7 +3,7 @@ import Observation
 
 /// Everything the menu shows about the machine. Updated by AppServices on
 /// each OS event; `refreshOnDemand()` fills the on-demand fields (watts,
-/// SSID, browser flags) when the popover opens.
+/// browser flags) when the popover opens.
 @MainActor
 @Observable
 final class SystemStatus {
@@ -11,8 +11,8 @@ final class SystemStatus {
     var batteryPercent: Int?
     var isCharging: Bool = false
     var thermalState: ProcessInfo.ThermalState = .nominal
-    var wifiSSID: String?
-    /// Length of the last Wi-Fi outage this session, in seconds.
+    var networkAvailable: Bool?
+    /// Length of the last network outage this session, in seconds.
     var lastGap: TimeInterval?
     var frozenCount: Int = 0
     var dockerPaused: Bool = false
@@ -28,14 +28,10 @@ final class SystemStatus {
     /// line when a session starts; the end of a session leaves them, since
     /// the browsers they name may still be closed.
     var relaunchProblems: [String: String] = [:]
-    /// Why the failover could not join the hotspot this session, if a join
-    /// was skipped for want of a readable password, and for which SSID.
-    /// The menu shows it while that SSID is the one configured.
-    var hotspotPasswordReport: HotspotPasswordReport?
 
     @ObservationIgnored var refresher: (@MainActor () async -> Void)?
 
-    /// Fire-and-forget refresh of watts, SSID, battery and browser flags.
+    /// Fire-and-forget refresh of watts, battery and browser flags.
     func refreshOnDemand() {
         guard let refresher else { return }
         Task { @MainActor in await refresher() }
@@ -49,7 +45,6 @@ final class SystemStatus {
 final class AppServices {
     let status = SystemStatus()
     let notifier: any Notifying
-    let locationPermission: LocationPermission
 
     private let paths: Paths
     private let audio: any AudioControlling
@@ -57,7 +52,6 @@ final class AppServices {
     private let keyboard: any KeyboardBacklighting
     private let freezer: any Freezing
     private let docker: DockerRule
-    private let keychain: any KeychainStoring
     private let lid = LidObserver()
     /// The file trigger behind scripts/simulate-lid.sh. Compiled into debug
     /// builds and INSOMNIA_LID_SIMULATION release builds only
@@ -80,8 +74,7 @@ final class AppServices {
     private weak var manager: SessionManager?
     private var lidActions: LidActions?
     private var floors: FloorRuleDriver?
-    private var network: NetworkFailover?
-    private var networkTask: Task<Void, Never>?
+    private let network: NetworkMonitor?
     /// Queues of in-flight tasks only. Each task removes itself when it
     /// finishes, so a long session does not accumulate completed tasks;
     /// `stop()` can still cancel every task running or waiting its turn.
@@ -113,13 +106,12 @@ final class AppServices {
         processControl: any ProcessSignaling,
         display: any DisplayDimming = NoopDisplayDimmer(),
         keyboard: any KeyboardBacklighting = NoopKeyboardBacklight(),
-        keychain: any KeychainStoring = KeychainStore(),
-        locationPermission: LocationPermission = LocationPermission(),
         browser: BrowserThrottle? = nil,
         idleSeconds: @escaping @Sendable () -> Double = { UserInput.secondsSinceLastInput() },
         lidSimulation: (any LidSimulating)? = LidSimulationBuild.makeWatcher(),
         lidSimulationEnabled: Bool = LidSimulationBuild.isCompiledIn,
-        powerMonitor: PowerMonitor? = nil
+        powerMonitor: PowerMonitor? = nil,
+        network: NetworkMonitor? = nil
     ) {
         self.paths = paths
         self.notifier = notifier
@@ -131,10 +123,11 @@ final class AppServices {
         self.sampler = BrightnessSampler(display: display, keyboard: keyboard, idleSeconds: idleSeconds)
         self.freezer = Freezer(control: processControl)
         self.docker = DockerRule(freezer: freezer)
-        self.keychain = keychain
-        self.locationPermission = locationPermission
         self.browser = browser ?? BrowserThrottle()
         self.power = powerMonitor ?? PowerMonitor()
+        self.network = network
+        network?.onRecovered = { [weak self] in self?.status.lastGap = $0 }
+        network?.onAvailability = { [weak self] in self?.status.networkAvailable = $0 }
         status.refresher = { [weak self] in await self?.refreshOnDemand() }
     }
 
@@ -143,14 +136,8 @@ final class AppServices {
         guard !running else { return }
         running = true
         self.manager = manager
-        let config = manager.config
         status.lastGap = nil
-        status.hotspotPasswordReport = nil
         status.relaunchProblems = [:]
-
-        if !config.hotspotSSID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            locationPermission.requestWhenInUse()
-        }
 
         (notifier as? Notifier)?.requestAuthorizationIfNeeded()
 
@@ -192,19 +179,7 @@ final class AppServices {
         // Apply the floors once: the battery may already be below one.
         powerChanged()
 
-        let net = NetworkFailover(paths: paths, keychain: keychain, notifier: notifier) { [weak manager] in
-            manager?.config ?? Config()
-        }
-        net.onRecovered = { [weak self] gap in self?.status.lastGap = gap }
-        net.onPasswordReport = { [weak self] report in self?.status.hotspotPasswordReport = report }
-        network = net
-        networkTask = Task { [weak self, weak net] in
-            guard let self, let net else { return }
-            await net.start()
-            if Task.isCancelled || !self.running || self.network !== net {
-                net.stop()
-            }
-        }
+        network?.start()
 
         enqueueTask(in: \.browserTasks, waitForPrevious: false, requiresRunning: false) {
             await self.refreshBrowsers()
@@ -225,14 +200,12 @@ final class AppServices {
         sampleTimer = nil
         postOpenSampleTask?.cancel()
         postOpenSampleTask = nil
-        networkTask?.cancel()
-        networkTask = nil
         cancelTrackedTasks(in: \.lidTasks)
         cancelTrackedTasks(in: \.floorTasks)
         cancelBrowserTasks()
         network?.stop()
-        network = nil
-        status.hotspotPasswordReport = nil
+        status.networkAvailable = nil
+        status.lastGap = nil
         lidActions = nil
         floors = nil
         syncState()
@@ -252,11 +225,6 @@ final class AppServices {
         syncPower()
         Log.info("startup battery \(PowerMonitor.describe(power.battery))")
         Log.info("startup thermal state \(PowerMonitor.name(status.thermalState))")
-
-        Task { [weak self] in
-            guard let self else { return }
-            self.status.wifiSSID = await self.currentSSID()
-        }
     }
 
     /// The part of the refresh that reads straight out of the system: battery,
@@ -293,11 +261,10 @@ final class AppServices {
         syncState()
     }
 
-    /// Battery + lid + SSID + browser flags. The menu kicks this off for the
-    /// next opening, since the last two have to be awaited.
+    /// Battery + lid + browser flags. The menu kicks this off for the
+    /// next opening, since browser flags have to be awaited.
     func refreshOnDemand() async {
         refreshInstant()
-        status.wifiSSID = await currentSSID()
         await refreshBrowsers()
     }
 
@@ -337,7 +304,7 @@ final class AppServices {
             self.status.relaunchProblems[target.bundleId] = nil
             let outcome = await self.browser.relaunchUnthrottled(bundleId: target.bundleId)
             guard !Task.isCancelled, self.newestRelaunch[target.bundleId] == relaunch else {
-                Log.info("relaunch of \(target.bundleId) outlived its session or a newer relaunch; its outcome is dropped")
+                Log.info("browser relaunch outlived its session or a newer relaunch; its outcome is dropped")
                 return
             }
             if let body = outcome.explanation(browser: target.name) {
@@ -350,18 +317,6 @@ final class AppServices {
             await self.refreshBrowsers()
         }
         await task.value
-    }
-
-    /// Settings saved or cleared the hotspot password and made `change`:
-    /// the menu line about the old one no longer applies, unless it is
-    /// about the hotspot configured now and the save touched neither of
-    /// its items (`HotspotPasswordReport.stands`), and the next outage
-    /// reports afresh.
-    func hotspotPasswordChanged(_ change: HotspotPasswordChange, configuredSSID: String) {
-        if status.hotspotPasswordReport?.stands(after: change, configuredSSID: configuredSSID) != true {
-            status.hotspotPasswordReport = nil
-        }
-        network?.passwordChanged(change, configuredSSID: configuredSSID)
     }
 
     /// Re-run the floors with the current inputs. A change to a floor input
@@ -524,12 +479,6 @@ final class AppServices {
         let statuses = await browser.scan(config: config)
         status.browsers = statuses
         status.throttledBrowsers = browser.throttledBrowsers
-    }
-
-    private func currentSSID() async -> String? {
-        if let network { return await network.currentSSID() }
-        let probe = NetworkFailover(paths: paths, keychain: keychain, notifier: notifier) { Config() }
-        return await probe.currentSSID()
     }
 }
 

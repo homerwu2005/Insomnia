@@ -81,13 +81,13 @@
       "id": "tests-never-touch-the-live-machine",
       "severity": "high",
       "scope": ["Tests/**"],
-      "rule": "A test never runs pmset with arguments that change a setting, never signals a process it did not start itself, never reads, adds or deletes login Keychain items, never writes another app's preferences (CFPreferences or defaults), never runs install.sh, uninstall.sh, backstop.sh or simulate-lid.sh unpatched against the real home, and never touches ~/Library/Application Support/Insomnia, ~/Library/LaunchAgents or /etc. tmux cases use a private server socket, not the contributor's panes."
+      "rule": "A test never runs pmset with arguments that change a setting, never signals a process it did not start itself, never reads, adds or deletes login Keychain items, never writes another app's preferences (CFPreferences or defaults), never runs install.sh, uninstall.sh, backstop.sh or simulate-lid.sh unpatched against the real home, and never touches ~/Library/Application Support/Insomnia, ~/Library/LaunchAgents or /etc. Simulate network availability changes."
     },
     {
       "id": "unified-log-keeps-identifying-data-private",
       "severity": "high",
       "scope": ["Sources/**"],
-      "rule": "Nothing user-identifying reaches the unified log (os.Logger) as public: no SSID or hotspot name, tmux target or pane id, process name, bundle id, app name, path under the home directory, or pane content. Such values keep the default private privacy; only fixed phrases, counts, numbers and error kinds may be marked privacy: .public. The plain-text insomnia.log file is a separate local file and may hold them (SECURITY.md)."
+      "rule": "Nothing user-identifying reaches the unified log (os.Logger) as public: no SSID or hotspot name, process name, bundle id, app name, or path under the home directory. Such values keep the default private privacy; only fixed phrases, counts, numbers and error kinds may be marked privacy: .public. Network monitoring must never collect network names, access Keychain passwords or send terminal input (SECURITY.md)."
     },
     {
       "id": "real-mac-checks-need-hardware-evidence",

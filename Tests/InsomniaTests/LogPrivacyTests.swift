@@ -3,19 +3,26 @@ import XCTest
 @testable import Insomnia
 
 /// What reaches the unified log is readable by every program running as
-/// the user. The message bodies (SSIDs, tmux targets, process names) must
-/// arrive there as private data; the file log keeps the full text.
+/// the user. Omit sensitive fields at the source, and also mark the
+/// remaining diagnostic text private in the unified log.
 final class LogPrivacyTests: XCTestCase {
     var home: TempHome!
 
     override func setUp() { home = TempHome() }
     override func tearDown() { home.destroy() }
 
+    func testLogAbbreviatesHomeDirectoryInErrors() throws {
+        Log.error("could not read \(NSHomeDirectory())/Library/example")
+        let file = try String(contentsOf: home.paths.logFile, encoding: .utf8)
+        XCTAssertTrue(file.contains("~/Library/example"))
+        XCTAssertFalse(file.contains(NSHomeDirectory() + "/"))
+    }
+
     func testUnifiedLogRedactsMessageBodiesWhileTheFileKeepsThem() throws {
-        let token = "ssid-\(UUID().uuidString)"
+        let token = "probe-\(UUID().uuidString)"
         let since = Date()
-        Log.info("joining hotspot \(token) on en0 (attempt 1)")
-        Log.error("tmux nudge to \(token) rejected")
+        Log.info("diagnostic \(token)")
+        Log.error("failure \(token)")
         // A line that is private by construction shows whether this Mac has
         // private data logging enabled: then the store returns every body
         // in clear and the redaction cannot be observed, whatever Log does.
@@ -48,8 +55,8 @@ final class LogPrivacyTests: XCTestCase {
         XCTAssertTrue(messages.contains("<private>"), "no entry was redacted: \(messages)")
 
         let file = try String(contentsOf: home.paths.logFile, encoding: .utf8)
-        XCTAssertTrue(file.contains("[info] insomnia: joining hotspot \(token) on en0 (attempt 1)"), file)
-        XCTAssertTrue(file.contains("[error] insomnia: tmux nudge to \(token) rejected"), file)
+        XCTAssertTrue(file.contains("[info] insomnia: diagnostic \(token)"), file)
+        XCTAssertTrue(file.contains("[error] insomnia: failure \(token)"), file)
     }
 
     /// Plain-text log lines use the OS current time zone in a short
