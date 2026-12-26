@@ -225,8 +225,10 @@ STAT=/usr/bin/stat
 # run: an older build has no such mode and would open the menu bar app
 # instead. Fixed paths like the tools, never PATH. install.sh puts the
 # bundle here, copying the binary before Info.plist.
-INSOMNIA_BIN="${HOME:-}/Applications/Insomnia.app/Contents/MacOS/Insomnia"
-INSOMNIA_INFO="${HOME:-}/Applications/Insomnia.app/Contents/Info.plist"
+RELOCATED_APP=""
+if [[ "${INSOMNIA_RELOCATED_HOME:-}" == 1 && -n "${INSOMNIA_HOME:-}" ]]; then RELOCATED_APP="${INSOMNIA_HOME%/}/Insomnia.app"; fi
+INSOMNIA_BIN="${RELOCATED_APP:-${HOME:-}/Applications/Insomnia.app}/Contents/MacOS/Insomnia"
+INSOMNIA_INFO="${RELOCATED_APP:-${HOME:-}/Applications/Insomnia.app}/Contents/Info.plist"
 # The same real uid install.sh grants. From PATH or effective uid here, a
 # wrong value could misjudge a frozen process and leave it stopped.
 UID_NUM="$("$ID" -ru)"

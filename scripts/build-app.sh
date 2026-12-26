@@ -109,10 +109,19 @@ fi
 # Never rm -rf a bundle that is currently launched from this output path:
 # replacing the executable under a running app breaks its signature/resume
 # check and can leave the app's backstop pinning a different build.
-if (( ! FORCE )) && [[ -x "$APP/Contents/MacOS/Insomnia" ]] && \
-   "$PGREP" -f "$APP/Contents/MacOS/Insomnia" >/dev/null 2>&1; then
-  echo "Refusing to replace $APP: an Insomnia process is running from this bundle. Quit it first, or pass --force to build-app.sh." >&2
-  exit 1
+if (( ! FORCE )) && [[ -x "$APP/Contents/MacOS/Insomnia" ]]; then
+  # pgrep -f takes an extended regular expression, so a path with regex
+  # metacharacters must be escaped. An error exit (2) is not "not running".
+  app_pattern="$("$SED" -e 's/[.[\*^$()+?{|\\]/\\&/g' -e 's/]/\\]/g' <<< "$APP/Contents/MacOS/Insomnia")"
+  pgrep_rc=0
+  "$PGREP" -f "$app_pattern" >/dev/null 2>&1 || pgrep_rc=$?
+  if (( pgrep_rc == 0 )); then
+    echo "Refusing to replace $APP: an Insomnia process is running from this bundle. Quit it first, or pass --force to build-app.sh." >&2
+    exit 1
+  elif (( pgrep_rc != 1 )); then
+    echo "Could not determine whether Insomnia is running from $APP (pgrep exit $pgrep_rc); refusing to replace it. Quit it first, or pass --force." >&2
+    exit 1
+  fi
 fi
 
 # The Swift that wrote a .swiftinterface, from its first header line.

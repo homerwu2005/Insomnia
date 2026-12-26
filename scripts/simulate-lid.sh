@@ -32,10 +32,11 @@ TRIGGER="$APP_SUPPORT/simulate-lid"
 MKTEMP=/usr/bin/mktemp
 MV=/bin/mv
 CAT=/bin/cat
+RM=/bin/rm
 
 usage() {
   "$CAT" >&2 <<USAGE
-usage: $(basename "$0") closed|open
+usage: $(/usr/bin/basename "$0") closed|open
 
 Writes the lid event to "$TRIGGER" for a running Insomnia
 session to act on. Only a marked test harness (INSOMNIA_RELOCATED_HOME=1) may
@@ -68,6 +69,21 @@ if [[ ! -f "$tmp" || -L "$tmp" ]]; then
   exit 1
 fi
 printf '%s\n' "$event" > "$tmp"
-"$MV" -f "$tmp" "$TRIGGER"
+if [[ -e "$TRIGGER" || -L "$TRIGGER" ]] && { [[ -L "$TRIGGER" ]] || [[ ! -f "$TRIGGER" ]]; }; then
+  "$RM" -f "$tmp"
+  echo "the trigger path $TRIGGER is not a regular file; refusing to overwrite it" >&2
+  exit 1
+fi
+if ! "$MV" -f "$tmp" "$TRIGGER"; then
+  "$RM" -f "$tmp"
+  echo "could not write the trigger to $TRIGGER" >&2
+  exit 1
+fi
+written=""
+IFS= read -r written < "$TRIGGER" || true
+if [[ -L "$TRIGGER" || ! -f "$TRIGGER" || "$written" != "$event" ]]; then
+  echo "the trigger at $TRIGGER did not stay a regular file with '$event'" >&2
+  exit 1
+fi
 echo "lid $event: trigger written to $TRIGGER"
 echo "note: only a build with the watcher compiled in acts on it (INSOMNIA_LID_SIMULATION=1 install, or a debug build); a normal install ignores the file"

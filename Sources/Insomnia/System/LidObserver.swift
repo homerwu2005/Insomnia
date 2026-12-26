@@ -138,10 +138,8 @@ final class LidObserver {
     /// nothing plugged in, macOS keeps a stand-in display online, of vendor
     /// `kDisplayVendorIDUnknown` (`unkn`): it is not one.
     nonisolated static func readExternalDisplay() -> Bool? {
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return nil }
-        return ids.prefix(Int(count)).contains { isExternal(builtIn: CGDisplayIsBuiltin($0) != 0, vendor: CGDisplayVendorNumber($0)) }
+        guard let ids = DisplayPower.onlineDisplayIDs() else { return nil }
+        return ids.contains { isExternal(builtIn: CGDisplayIsBuiltin($0) != 0, vendor: CGDisplayVendorNumber($0)) }
     }
 
     nonisolated static func isExternal(builtIn: Bool, vendor: UInt32) -> Bool {

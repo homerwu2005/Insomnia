@@ -32,10 +32,8 @@ final class DisplaySleepObserver {
     /// Every online display reads asleep. False when none is online or the
     /// list cannot be read.
     nonisolated static func displaysAsleepNow() -> Bool {
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success, count > 0 else { return false }
-        return ids.prefix(Int(count)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+        guard let ids = DisplayPower.onlineDisplayIDs(), !ids.isEmpty else { return false }
+        return ids.allSatisfy { CGDisplayIsAsleep($0) != 0 }
     }
 
     /// Not `isolated deinit`: on macOS 26.2 the Swift runtime frees a

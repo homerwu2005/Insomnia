@@ -113,7 +113,9 @@ CALL_TIMEOUT_SECONDS=30
 # The whole --force recovery step gets its own ceiling, independent of how
 # many journal entries it has to examine.
 TOTAL_RECOVERY_TIMEOUT_SECONDS=120
-APP="$HOME/Applications/Insomnia.app"
+RELOCATED_APP=""
+if [[ "${INSOMNIA_RELOCATED_HOME:-}" == 1 && -n "${INSOMNIA_HOME:-}" ]]; then RELOCATED_APP="${INSOMNIA_HOME%/}/Insomnia.app"; fi
+APP="${RELOCATED_APP:-$HOME/Applications/Insomnia.app}"
 SUDOERS=/etc/sudoers.d/insomnia
 # The --resume-frozen interface version this checkout's backstop.sh speaks
 # (see step 3).
@@ -981,7 +983,12 @@ app_running() {
 # recovery work, and that refusal must stand: no pkill, no force.
 step "Quitting Insomnia"
 if app_running; then
-  "$OSASCRIPT" -e 'tell application id "com.kgarg.insomnia" to quit' >/dev/null 2>&1 || true
+  osascript_rc=0
+  bounded "$OSASCRIPT" -e 'tell application id "com.kgarg.insomnia" to quit' >/dev/null 2>&1 || osascript_rc=$?
+  if (( osascript_rc == 124 || osascript_rc == 125 )); then
+    echo "'osascript' quit did not finish within ${CALL_TIMEOUT_SECONDS}s (exit $osascript_rc); whether Insomnia exited is unknown. Nothing was removed; quit it from its menu and rerun." >&2
+    exit 1
+  fi
   for (( i = 0; i < QUIT_WAIT_SECONDS; i++ )); do
     app_running || break
     "$SLEEP" 1
@@ -1251,7 +1258,11 @@ if (( PURGE == 1 )); then
   # Only the exact prefixes this project writes; remove_owned refuses
   # directories and symlinks, as it does for every other owned file.
   for f in "$APP_SUPPORT"/simulate-lid "$APP_SUPPORT"/.simulate-lid.tmp.* \
+           "$APP_SUPPORT"/simulate-lid.claimed.* \
            "$APP_SUPPORT"/session-command.*.request "$APP_SUPPORT"/session-command.*.reply \
+           "$APP_SUPPORT"/session-command.*.request.claimed.* \
+           "$APP_SUPPORT"/session-command.*.request.tmp-* \
+           "$APP_SUPPORT"/session-command.*.request.taken \
            "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc \
            "$APP_SUPPORT"/.backstop.*.read \
            "$APP_SUPPORT"/.backstop.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]] \

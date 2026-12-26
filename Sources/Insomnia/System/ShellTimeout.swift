@@ -14,7 +14,30 @@ enum ShellTimeoutError: Error, LocalizedError {
 extension Shell {
     private final class ProcessBox: @unchecked Sendable {
         let process: Process
+        private let lock = NSLock()
+        private var didTimeOut = false
+
         init(_ p: Process) { process = p }
+
+        /// Only a deadline that found a still-running child counts as a
+        /// timeout. Cancellation after the child exited is not one.
+        func deadline() -> Bool {
+            lock.withLock {
+                guard process.isRunning, !didTimeOut else { return false }
+                didTimeOut = true
+                process.terminate()
+                return true
+            }
+        }
+
+        func killIfStillRunning() {
+            lock.withLock {
+                guard process.isRunning else { return }
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
+
+        var wasTimedOut: Bool { lock.withLock { didTimeOut } }
     }
 
     /// `Shell.run` with a wall-clock limit. On timeout the child is killed
@@ -41,10 +64,9 @@ extension Shell {
 
                 let box = ProcessBox(process)
                 let killer = DispatchWorkItem {
-                    guard box.process.isRunning else { return }
-                    box.process.terminate()
+                    guard box.deadline() else { return }
                     DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-                        if box.process.isRunning { kill(box.process.processIdentifier, SIGKILL) }
+                        box.killIfStillRunning()
                     }
                 }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
@@ -60,7 +82,7 @@ extension Shell {
                 let outData = out.fileHandleForReading.readDataToEndOfFile()
                 group.wait()
                 childExit.wait()
-                let timedOut = !killer.isCancelled && process.terminationReason == .uncaughtSignal
+                let timedOut = box.wasTimedOut
                 killer.cancel()
 
                 if timedOut {
