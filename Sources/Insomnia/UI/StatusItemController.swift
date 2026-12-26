@@ -333,6 +333,8 @@ final class StatusItemController: NSObject {
         case .off: return nil
         case .starting: return L10n.tr("Workday starting")
         case .waiting: return L10n.tr("Workday waiting")
+        case let .lidRetry(date):
+            return L10n.tr("Workday lid state unknown · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))
         case let .retry(date):
             return L10n.tr("Workday start failed · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))
         case let .next(date):

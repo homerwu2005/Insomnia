@@ -895,3 +895,35 @@ final class ConfigLoadTests: XCTestCase {
         XCTAssertEqual(c.endFloor, 15, "one bad value must not throw the whole config away")
     }
 }
+
+extension ConfigTests {
+    func testFullAppListsRejectMovesAndKeepExistingRulesAfterReload() throws {
+        var config = Config()
+        config.agentList = []
+        config.freezeList = []
+        for index in 0..<Config.maxListCount {
+            XCTAssertTrue(config.addApp("keep.\(index)"))
+            XCTAssertTrue(config.setRule(.freeze, for: "freeze.\(index)"))
+        }
+        let full = config
+        XCTAssertFalse(config.addApp("example.extra"))
+        XCTAssertFalse(config.setRule(.freeze, for: "keep.0"))
+        XCTAssertFalse(config.setRule(.keepRunning, for: "freeze.0"))
+        XCTAssertTrue(config.addApp("freeze.0"))
+        XCTAssertTrue(config.setRule(.keepRunning, for: "keep.0"))
+        XCTAssertEqual(config, full)
+        let home = TempHome()
+        defer { home.destroy() }
+        let store = Store(paths: home.paths)
+        try store.saveConfig(config)
+        var oversized = config
+        oversized.agentList.append("example.extra")
+        XCTAssertThrowsError(try store.saveConfig(oversized))
+        XCTAssertEqual(try store.loadConfig(), full)
+        XCTAssertTrue(config.setRule(nil, for: "keep.1"))
+        XCTAssertTrue(config.setRule(.keepRunning, for: "freeze.0"))
+        XCTAssertTrue(config.setRule(.freeze, for: "keep.0"))
+        try store.saveConfig(config)
+        XCTAssertEqual(try store.loadConfig(), config)
+    }
+}

@@ -102,6 +102,10 @@ The defaults are worth knowing:
   Insomnia by selecting its parent. The same protection covers their
   helpers. In automatic mode it also applies to built-in protected apps
   unless you explicitly select them for freezing.
+- **App list limits** apply separately to Keep running and Freeze when
+  lid closes. Each holds 128 entries, including saved apps that are not
+  currently installed. If a list is full, remove an entry or move one to
+  the other list before adding another. A refused move keeps the old rule.
 - **Recovery capacity** is 256 process entries across all selected apps,
   including helpers. Insomnia skips a group that would exceed the limit
   before sending any stop signals to it. Smaller groups can still fit.

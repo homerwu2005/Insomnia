@@ -107,6 +107,13 @@ recovery; newly written journals use `frozenProcesses`.
   sleep, it checks the open lid, current Workday mode, local window and
   deadline including the duration cap. A stale attempt rolls back before
   the power change or runs normal recovery if power already changed.
+  An unreadable lid state during the window schedules another check.
+  Failed starts and unknown lid readings share up to 20 short retries
+  spaced 30 seconds apart. After exhaustion the next timed check is the
+  next workday at 07:00. A confirmed closed lid waits for an open event
+  or the next scheduled check. Only changes to Workday mode, its end
+  hour or the duration cap re-evaluate the schedule from Settings. Lid,
+  wake and clock events can still trigger a check.
   There is no duration entry panel in the menu bar.
 - The menu bar shows the eye alone (section 11). The right-click menu leads
   with the countdown while a session runs: minute-granularity time left, or
@@ -173,7 +180,9 @@ recovery; newly written journals use `frozenProcesses`.
   the active session, Workday waiting, startup in progress, a failed start
   awaiting retry, or idle. The menu and CLI share one status calculation.
   During a pending automatic start they show “Workday starting” and
-  `workday starting`, respectively. Retry timestamps include seconds. Without a compatible running app it reads only
+  `workday starting`, respectively. An unavailable lid reading has a
+  distinct CLI status of `workday lid state unknown; retry at …`.
+  Retry timestamps include seconds. Without a compatible running app it reads only
   session.json. Workday mode is never persisted. The
   file is the same trust boundary as config.json: only this user can write
   the directory, and anyone who can write it already controls the app. The
@@ -1283,6 +1292,10 @@ older build is tightened when the app reads it:
   config.json names on both lists keeps running, as the freeze planner
   treats it: Edit Apps and the summary lines on the page show it once, as
   Keep running, and picking either rule for it takes it off the other list.
+  Each list accepts up to 128 entries. Edit Apps checks capacity before
+  moving an entry, identifies the full list and leaves both lists intact
+  on refusal. Removing or keeping an existing entry works at capacity.
+  Config saves reject oversized lists before replacing the previous file.
   An Apple app or Insomnia on the freeze list alone shows as
   Keep running too, since the planner never freezes it from the list, and
   its row's Remove button clears the entry.

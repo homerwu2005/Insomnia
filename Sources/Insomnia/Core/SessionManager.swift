@@ -575,13 +575,14 @@ final class SessionManager {
     enum WorkdayCheck: Equatable {
         case start(Date)
         case retry(Date)
+        case lidRetry(Date)
     }
     private(set) var workdayCheck: WorkdayCheck?
 
     private var workdayStartPending = false
 
     enum WorkdayStatus: Equatable {
-        case off, starting, waiting, next(Date), retry(Date)
+        case off, starting, waiting, next(Date), retry(Date), lidRetry(Date)
     }
 
     func workdayStatus(at now: Date) -> WorkdayStatus {
@@ -589,6 +590,7 @@ final class SessionManager {
         if workdayStartPending && session == nil { return .starting }
         switch workdayCheck {
         case let .retry(date): return .retry(date)
+        case let .lidRetry(date): return .lidRetry(date)
         case let .start(date) where date > now: return .next(date)
         default: return .waiting
         }
@@ -1543,6 +1545,8 @@ final class SessionManager {
         switch workdayStatus(at: now) {
         case .off: return "no session is running"
         case .starting: return "workday starting"
+        case let .lidRetry(date):
+            return "workday lid state unknown; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))"
         case let .retry(date):
             return "workday start failed; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))"
         case let .next(date):
@@ -1599,12 +1603,16 @@ final class SessionManager {
             || pendingEnd != nil
     }
 
-    /// Remaining duration for an eligible automatic start with the lid open.
-    private func workdayDuration(at now: Date) -> TimeInterval? {
+    private enum WorkdayEligibility {
+        case wait, unknownLid, ready(TimeInterval)
+    }
+
+    private func workdayEligibility(at now: Date) -> WorkdayEligibility {
         guard let remaining = SessionMath.workdayRemaining(
             now: now, endHour: config.workdayEndHour, timeZone: workdayTimeZone()
-        ), remaining >= SessionMath.minimumDuration, clamshell() == false else { return nil }
-        return remaining
+        ), remaining >= SessionMath.minimumDuration else { return .wait }
+        guard let closed = clamshell() else { return .unknownLid }
+        return closed ? .wait : .ready(remaining)
     }
 
     /// Do not publish a stale deadline after waiting on launchd or pmset.
@@ -1625,7 +1633,13 @@ final class SessionManager {
         guard workdayModeEnabled, config.defaultEndsWorkday, !quitRequested else { return }
         guard session == nil, pendingEnd == nil, !isEnding, !workdayStartPending else { return }
         let now = clock()
-        guard let remaining = workdayDuration(at: now) else {
+        let remaining: TimeInterval
+        switch workdayEligibility(at: now) {
+        case .ready(let duration): remaining = duration
+        case .unknownLid:
+            scheduleWorkdayStartRetry(after: now, unknownLid: true)
+            return
+        case .wait:
             scheduleNextWorkdayStart(after: now)
             return
         }
@@ -1644,23 +1658,14 @@ final class SessionManager {
                   self.pendingEnd == nil,
                   !self.isEnding else { return }
             let after = self.clock()
-            if started || self.workdayDuration(at: after) == nil {
+            switch started ? WorkdayEligibility.wait : self.workdayEligibility(at: after) {
+            case .wait:
                 self.workdayRetryCount = 0
                 self.scheduleNextWorkdayStart(after: after)
-                return
-            }
-            // A failed start while today's window is still open gets a short
-            // retry instead of waiting for the next workday 07:00. Bounded so
-            // a persistent failure cannot spin.
-            self.workdayRetryCount += 1
-            if self.workdayRetryCount <= Self.workdayStartRetryLimit {
-                self.scheduleWorkdayStartRetry(after: after)
-            } else {
-                // Today's window is exhausted; hand off to the next workday
-                // with a fresh retry budget instead of carrying the count
-                // forward (which would allow only one attempt per day).
-                self.workdayRetryCount = 0
-                self.scheduleNextWorkdayStart(after: after)
+            case .unknownLid:
+                self.scheduleWorkdayStartRetry(after: after, unknownLid: true)
+            case .ready:
+                self.scheduleWorkdayStartRetry(after: after, unknownLid: false)
             }
         }
     }
@@ -1674,22 +1679,35 @@ final class SessionManager {
         workdayScheduler.cancel()
         workdayCheck = .start(next)
         workdayScheduler.schedule(at: next) { [weak self] in
+            guard let self, self.workdayCheck == .start(next) else { return }
             // Entering a new workday 07:00 starts a fresh retry budget.
-            self?.workdayRetryCount = 0
-            self?.evaluateWorkdayMode()
+            self.workdayRetryCount = 0
+            self.evaluateWorkdayMode()
         }
     }
 
-    /// Retry a failed automatic start shortly while today's window is open.
-    /// `workdayCheck` holds the single pending action, so a retry
-    /// replaces the 07:00 timer and is deduplicated against itself.
-    private func scheduleWorkdayStartRetry(after now: Date) {
+    /// Failed starts and unavailable lid readings share one bounded retry budget.
+    private func scheduleWorkdayStartRetry(after now: Date, unknownLid: Bool) {
         guard workdayModeEnabled else { return }
         let retry = now.addingTimeInterval(Self.workdayStartRetryDelay)
-        if workdayCheck == .retry(retry) { return }
-        workdayCheck = .retry(retry)
+        // Duplicate wake events must not postpone a pending lid check or
+        // consume extra attempts. A clock change can move the check earlier.
+        if unknownLid, case let .lidRetry(due) = workdayCheck, due > now, due <= retry { return }
+        guard workdayRetryCount < Self.workdayStartRetryLimit else {
+            workdayRetryCount = 0
+            scheduleNextWorkdayStart(after: now)
+            return
+        }
+        workdayRetryCount += 1
+        workdayScheduler.cancel()
+        let check: WorkdayCheck = unknownLid ? .lidRetry(retry) : .retry(retry)
+        workdayCheck = check
         workdayScheduler.schedule(at: retry) { [weak self] in
-            self?.evaluateWorkdayMode()
+            // A timer callback already dispatched to the main actor may
+            // arrive after a schedule change cancelled its timer.
+            guard let self, self.workdayCheck == check else { return }
+            self.workdayCheck = nil
+            self.evaluateWorkdayMode()
         }
     }
 
@@ -1754,7 +1772,7 @@ final class SessionManager {
         // A queued automatic start may have waited for the recovery lock.
         let requested: TimeInterval
         if workdayGeneration != nil {
-            guard let remaining = workdayDuration(at: now) else { return false }
+            guard case let .ready(remaining) = workdayEligibility(at: now) else { return false }
             requested = remaining
         } else {
             requested = duration

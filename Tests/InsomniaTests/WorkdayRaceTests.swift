@@ -348,3 +348,140 @@ extension WorkdayRaceTests {
         await m.end(reason: .user)
     }
 }
+
+extension WorkdayRaceTests {
+    func testUnknownLidRetriesWithoutAnOpenEvent() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        h.clamshell.closed = nil
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        let retry = h.clock.now.addingTimeInterval(SessionManager.workdayStartRetryDelay)
+        XCTAssertEqual(scheduler.scheduledDates, [retry])
+        XCTAssertEqual(m.commandStatus, "workday lid state unknown; retry at 2026-12-21 10:00:30")
+        withLanguage(.chinese) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now),
+                           "无法读取开合盖状态 · 将于 2026-12-21 10:00:30 重试")
+        }
+        h.clock.advance(5)
+        m.displaysAsleepChanged(false)
+        XCTAssertEqual(scheduler.scheduledDates, [retry])
+        XCTAssertTrue(h.guardFake.calls.isEmpty)
+        XCTAssertNil(try h.store.loadSession())
+
+        h.clamshell.closed = false
+        h.clock.now = retry
+        XCTAssertTrue(scheduler.fireFirst())
+        let started = await waitUntil { m.isActive && scheduler.isScheduled }
+        XCTAssertTrue(started)
+        XCTAssertEqual(m.session?.endsAt, Self.monday(19))
+        await m.end(reason: .user)
+    }
+
+    func testUnknownLidRetriesAreBoundedAndCanBeCancelled() {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        h.clamshell.closed = nil
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        for _ in 1...SessionManager.workdayStartRetryLimit {
+            h.clock.advance(SessionManager.workdayStartRetryDelay)
+            XCTAssertEqual(scheduler.scheduledDates, [h.clock.now])
+            XCTAssertTrue(scheduler.fireFirst())
+        }
+        XCTAssertEqual(scheduler.scheduledDates, [SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: Self.workdayZone)])
+        XCTAssertTrue(h.guardFake.calls.isEmpty)
+        m.stopWorkdayMode()
+        m.startWorkdayMode()
+        XCTAssertEqual(scheduler.scheduledDates, [h.clock.now.addingTimeInterval(30)])
+        m.updateConfig { $0.defaultEndsWorkday = false }
+        XCTAssertTrue(scheduler.scheduledDates.isEmpty)
+        XCTAssertFalse(m.workdayModeEnabled)
+    }
+
+    func testScheduleEditReplacesPendingLidCheckAndIgnoresOldCallback() throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        h.clamshell.closed = nil
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        let stale = try XCTUnwrap(scheduler.scheduled.first?.body)
+        m.updateConfig { $0.workdayEndHour = 9 }
+        let next = SessionMath.nextWorkdayStart(after: h.clock.now, timeZone: Self.workdayZone)
+        XCTAssertEqual(scheduler.scheduledDates, [next])
+        let cancellations = scheduler.cancelCount
+        stale()
+        XCTAssertEqual(scheduler.cancelCount, cancellations)
+        XCTAssertEqual(m.workdayCheck, .start(next))
+        XCTAssertTrue(h.guardFake.calls.isEmpty)
+        m.stopWorkdayMode()
+    }
+
+    func testUnknownLidWhileStartingRollsBackThenRetries() async throws {
+        for changingSleep in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            h.clock.now = Self.monday(10)
+            let scheduler = RecordingWorkdayScheduler()
+            let m = makeManager(h: h, scheduler: scheduler)
+            m.updateConfig { $0.defaultEndsWorkday = true }
+            let gate = AsyncGate()
+            if changingSleep { h.guardFake.sleepGate = gate } else { h.backstop.armGate = gate }
+            m.startWorkdayMode()
+            await gate.waitUntilStarted()
+            h.clamshell.closed = nil
+            await gate.open()
+            let retry = h.clock.now.addingTimeInterval(30)
+            let settled = await waitUntil { m.workdayCheck == .lidRetry(retry) }
+            XCTAssertTrue(settled)
+            XCTAssertEqual(scheduler.scheduledDates, [retry])
+            XCTAssertFalse(h.guardFake.sleepDisabled)
+            XCTAssertNil(try h.store.loadSession())
+            h.clock.now = retry
+            h.clamshell.closed = true
+            XCTAssertTrue(scheduler.fireFirst())
+            XCTAssertEqual(scheduler.scheduledDates, [SessionMath.nextWorkdayStart(after: retry, timeZone: Self.workdayZone)])
+            m.stopWorkdayMode()
+        }
+    }
+
+    func testUnrelatedSettingsPreserveFailedStartRetry() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        h.backstop.failArm = true
+        m.startWorkdayMode()
+        let retried = await waitUntil { scheduler.isScheduled }
+        XCTAssertTrue(retried)
+        let cancellations = scheduler.cancelCount
+        let retry = h.clock.now.addingTimeInterval(30)
+        h.backstop.failArm = false
+        h.clock.advance(10)
+        m.updateConfig { $0.muteOnLidClose.toggle() }
+        m.updateConfig { $0.darkenDisplayOnLidClose.toggle() }
+        m.updateConfig { $0.addApp("example.app") }
+        await m.waitForQueuedWork()
+        XCTAssertFalse(m.isActive)
+        XCTAssertEqual(m.workdayCheck, .retry(retry))
+        XCTAssertEqual(scheduler.cancelCount, cancellations)
+        XCTAssertEqual(scheduler.scheduledDates, [retry])
+        XCTAssertEqual(try h.store.loadConfig()?.rule(for: "example.app"), .keepRunning)
+        h.clock.now = retry
+        XCTAssertTrue(scheduler.fireFirst())
+        let started = await waitUntil { m.isActive }
+        XCTAssertTrue(started)
+        await m.end(reason: .user)
+    }
+}

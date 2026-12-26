@@ -511,11 +511,19 @@ extension Config {
     /// list the user didn't pick. An app already on the list for `rule`
     /// keeps its place there, and still comes off the other list, where an
     /// older config.json can also have it.
-    mutating func setRule(_ rule: AppRule?, for id: String) {
+    /// Check the destination before removing the current rule. Reapplying
+    /// an existing rule or removing an entry is always allowed.
+    @discardableResult
+    mutating func setRule(_ rule: AppRule?, for id: String) -> Bool {
+        if let rule {
+            let target = rule == .keepRunning ? agentList : freezeList
+            guard target.count < Self.maxListCount || target.contains(id) else { return false }
+        }
         if rule != .keepRunning { agentList.removeAll { $0 == id } }
         if rule != .freeze { freezeList.removeAll { $0 == id } }
         if rule == .keepRunning, !agentList.contains(id) { agentList.append(id) }
         if rule == .freeze, !freezeList.contains(id) { freezeList.append(id) }
+        return true
     }
 
     /// Edit Apps adds `id` as Keep running, so adding an app never freezes
@@ -523,7 +531,8 @@ extension Config {
     /// Apple apps are added too: the agent list is also the App Nap list
     /// (`disableAppNapForAgents`), and Terminal, on it by default, has to
     /// be able to come back after a Remove.
-    mutating func addApp(_ id: String) {
-        if rule(for: id) == nil { setRule(.keepRunning, for: id) }
+    @discardableResult
+    mutating func addApp(_ id: String) -> Bool {
+        rule(for: id) != nil || setRule(.keepRunning, for: id)
     }
 }

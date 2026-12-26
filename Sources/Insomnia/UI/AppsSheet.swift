@@ -9,6 +9,7 @@ struct AppsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var choosingApp = false
+    @State private var fullList: AppRule?
     /// Names of the apps the automatic lid-close scope would freeze right
     /// now (the freeze list excluded).
     @State private var wouldFreeze: [String] = []
@@ -59,6 +60,15 @@ struct AppsSheet: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button(L10n.tr("Done")) { dismiss() }
             }
+        }
+        .alert(L10n.tr("App list full"), isPresented: Binding(
+            get: { fullList != nil },
+            set: { if !$0 { fullList = nil } }
+        ), presenting: fullList) { _ in
+            Button(L10n.tr("Done"), role: .cancel) {}
+        } message: { rule in
+            let list = rule == .keepRunning ? L10n.tr("Keep running") : L10n.tr("Freeze when lid closes")
+            Text(L10n.tr("“%@” holds up to %@ apps. Remove an app from this list first. No rules were changed.", list, String(Config.maxListCount)))
         }
         .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.application]) { result in
             guard case .success(let url) = result else { return }
@@ -134,7 +144,11 @@ struct AppsSheet: View {
     private func rule(for id: String) -> Binding<AppRule> {
         Binding(
             get: { manager.config.rule(for: id) ?? .keepRunning },
-            set: { rule in manager.updateConfig { $0.setRule(rule, for: id) } })
+            set: { rule in
+                manager.updateConfig {
+                    if !$0.setRule(rule, for: id) { fullList = rule }
+                }
+            })
     }
 
     private var addMenu: some View {
@@ -151,7 +165,9 @@ struct AppsSheet: View {
 
     /// The menu leaves Apple apps out; Choose… adds them (`Config.addApp`).
     private func add(_ id: String) {
-        manager.updateConfig { $0.addApp(id) }
+        manager.updateConfig {
+            if !$0.addApp(id) { fullList = .keepRunning }
+        }
     }
 
     /// Whether the freeze list can freeze `id` at all: Apple apps and

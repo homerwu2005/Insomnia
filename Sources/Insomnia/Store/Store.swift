@@ -273,7 +273,13 @@ struct Store: Sendable {
             throw StoreError.corruptConfig(file: paths.configFile.path, detail: Self.brief(error))
         }
     }
-    func saveConfig(_ c: Config) throws { try write(c, to: paths.configFile) }
+    func saveConfig(_ c: Config) throws {
+        // Refuse an edit that would be silently truncated on the next load.
+        guard c.agentList.count <= Config.maxListCount, c.freezeList.count <= Config.maxListCount else {
+            throw StoreError.appListCapacity
+        }
+        try write(c, to: paths.configFile)
+    }
 
     /// nil when there is none, or it cannot be read: it only names the
     /// command in a message.
@@ -309,6 +315,7 @@ enum StoreError: Error, LocalizedError {
     case symlink(file: String)
     case tooLarge(file: String)
     case journalCapacity
+    case appListCapacity
 
     var errorDescription: String? {
         switch self {
@@ -326,6 +333,8 @@ enum StoreError: Error, LocalizedError {
             return "\(file) is not a regular file; it was not opened"
         case let .tooLarge(file):
             return "\(file) exceeds the \(Store.maxFileBytes)-byte limit"
+        case .appListCapacity:
+            return "An app list exceeds the limit of \(Config.maxListCount) entries"
         case .journalCapacity:
             return "Recovery journal exceeds \(Store.maxJournalEntries) entries in one list"
         case let .symlink(file):

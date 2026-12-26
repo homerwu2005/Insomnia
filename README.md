@@ -95,7 +95,9 @@ file and explains how upgrades replace them.
    OS time zone. It stays on until you stop it or quit;
    automatic starts require an open lid. If you open the lid during the
    window, the session can start for the remaining time. Insomnia rechecks
-   the lid and schedule while starting.
+   the lid and schedule while starting. If macOS cannot report the lid
+   state, Insomnia waits 30 seconds before checking again. It only starts
+   once the lid is confirmed open.
 2. **End early.** Double-click the eye or right-click the menu bar item and
    choose **End session**. Ending also closes Workday mode. The eye opens
    while a session runs and closes when it ends; Workday waiting is shown as
@@ -143,6 +145,9 @@ file and explains how upgrades replace them.
    **Workday starting**. If an automatic start fails,
    the menu and CLI show the same local retry time down to the second,
    for example `workday start failed; retry at 2026-12-21 10:00:30`.
+   A failed lid reading shows `workday lid state unknown; retry at …`
+   with the same local retry time as the menu. Unrelated settings changes
+   leave the retry time unchanged.
    With both off, the result is
    `no session is running`. When no compatible app is running, the command
    reads the saved session only. Workday mode ends when the app quits.
@@ -196,6 +201,8 @@ to undo them. The timer keeps counting down while the lid is closed.
   Teams, Webex, FaceTime, Wispr Flow, Granola, Otter, OBS and Loom.
   If a selected app launched an Apple app, a configured agent or Insomnia,
   freezing stops at that protected app and skips its helpers.
+  Each list in Edit Apps holds up to 128 apps. If a list is full, adding
+  or moving an app into it leaves the original rules unchanged.
   Insomnia can record up to 256 frozen processes. If the next app and
   its helpers cannot all fit, that group keeps running.
 - **The screen can lock.** Off by default. With "Lock the screen" on in
