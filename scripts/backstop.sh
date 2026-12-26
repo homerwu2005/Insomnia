@@ -168,8 +168,8 @@
 # --force: treat the session as expired even if endsAt is in the future
 # (used by install.sh / uninstall.sh to end a stale session deliberately).
 #
-# Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift),
-# but only for an explicitly marked test harness.
+# Production scripts reject relocated homes. Only private test copies
+# with substituted system commands may operate on a fixture.
 set -euo pipefail
 # Preserve the caller/OS time zone for human-readable log lines, logged endsAt
 # and unreadable stamps. Internal date parsing and process start stamps below
@@ -178,9 +178,14 @@ LOG_TZ="${TZ-}"
 LOG_TZ_WAS_SET=0
 if [[ -n "${TZ+x}" ]]; then LOG_TZ_WAS_SET=1; fi
 export LC_ALL=C TZ=UTC
-if [[ -n "${INSOMNIA_HOME:-}" && "${INSOMNIA_RELOCATED_HOME:-}" != 1 ]]; then
-  echo "backstop.sh: INSOMNIA_HOME is set ($INSOMNIA_HOME) without INSOMNIA_RELOCATED_HOME=1; refusing to recover a relocated tree. Nothing was changed." >&2
-  exit 1
+# This constant is patched in the same private copy as the fake tools.
+# Environment variables alone must never enable real system operations.
+FIXTURE_SCRIPT=0
+if [[ -n "${INSOMNIA_HOME:-}" || "${INSOMNIA_RELOCATED_HOME:-}" == 1 ]]; then
+  if [[ "$FIXTURE_SCRIPT" != 1 || "${INSOMNIA_RELOCATED_HOME:-}" != 1 || -z "${INSOMNIA_HOME:-}" ]]; then
+    echo "Refusing INSOMNIA_HOME outside an isolated test copy. Nothing was changed." >&2
+    exit 1
+  fi
 fi
 # Everything this run creates (log lines, the lock file, the published
 # journal, the directories) is owner-only, like the files the app writes.

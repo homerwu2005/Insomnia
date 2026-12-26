@@ -128,7 +128,7 @@ final class TestFilterHygieneTests: XCTestCase {
             XCTAssertFalse(try filterNames(key, in: script).contains("TestIsolationTests"),
                            "\(key) must not tier TestIsolationTests: isolation must not depend on a --filter")
         }
-        XCTAssertTrue(script.contains("\"$SWIFT\" test --disable-sandbox\n"),
+        XCTAssertTrue(script.contains("\"$SWIFT\" test --disable-sandbox || test_rc=$?\n"),
                       "full must run an unfiltered swift test so untiered isolation tests still run")
     }
 }

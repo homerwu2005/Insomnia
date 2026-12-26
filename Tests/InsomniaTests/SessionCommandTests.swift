@@ -241,6 +241,44 @@ final class SessionCommandTests: XCTestCase {
 
     // MARK: The watcher
 
+    func testUnsafeMessagesAreNotServedOrRecursivelyRemoved() throws {
+        let paths = h.home.paths
+        let fm = FileManager.default
+        let watcher = SessionCommandWatcher()
+        var requests: [SessionRequest] = []
+        watcher.onRequest = { requests.append($0) }
+        let target = paths.appSupport.appendingPathComponent("other")
+        try Data("end".utf8).write(to: target)
+        try fm.createSymbolicLink(at: paths.sessionCommandRequest("1"), withDestinationURL: target)
+        try fm.linkItem(at: target, to: paths.sessionCommandRequest("2"))
+        XCTAssertEqual(mkfifo(paths.sessionCommandRequest("3").path, 0o600), 0)
+        let directories = [paths.sessionCommandRequest("4"), paths.sessionCommandReply("5")]
+        for dir in directories {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            try Data().write(to: dir.appendingPathComponent("keep"))
+        }
+        try drop("end" + String(repeating: " ", count: Store.messageLimit), id: "6")
+        try drop("status", id: "7")
+        watcher.start(paths: paths)
+        defer { watcher.stop() }
+        XCTAssertEqual(requests, [SessionRequest(command: .status, id: "7")])
+        for dir in directories { XCTAssertTrue(exists(dir.appendingPathComponent("keep"))) }
+        for id in ["1", "2", "3"] { XCTAssertTrue(exists(paths.sessionCommandRequest(id))) }
+        XCTAssertFalse(exists(paths.sessionCommandRequest("6")))
+    }
+
+    func testLinkedReplyIsNotAcceptedOrRemoved() throws {
+        let app = FakeRunningApp()
+        app.answer = nil
+        let paths = h.home.paths
+        let file = paths.sessionCommandReply(app.id)
+        let target = paths.appSupport.appendingPathComponent("other")
+        try Data("{}".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        XCTAssertEqual(commandLine(["end"], app: app)?.status, 1)
+        XCTAssertTrue(OwnerOnly.isSymlink(file.path))
+    }
+
     func testTheWatcherServesFreshRequestsOldestFirstAndRemovesThem() throws {
         let watcher = SessionCommandWatcher()
         var got: [SessionRequest] = []

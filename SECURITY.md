@@ -39,6 +39,11 @@ and malformed numeric diagnostics omit the offending values. Original bytes
 in local backups may still contain sensitive information.
 The recovery scripts reject links at the journal
 and lock. A linked session cannot postpone an otherwise valid recovery.
+Session requests and lid simulation triggers use the same file checks and
+a 4 KiB limit. Command replies use the 1 MiB JSON limit. Browser helper
+commands share a 1 MiB budget across standard output and error. Their
+deadline covers both child exit and pipe reads, including pipes inherited
+by descendants. Only the direct child is targeted for termination.
 The fallback verifier skips rotation while another writer holds the log lock.
 With the App Nap setting on (off by default), the
 app writes `NSAppSleepDisabled` into the preferences of each app on the agent

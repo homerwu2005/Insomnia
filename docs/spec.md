@@ -185,8 +185,12 @@ recovery; newly written journals use `frozenProcesses`.
   Retry timestamps use the same short local format (`yyyy-MM-dd HH:mm`) as
   the rest of the UI, and are shown only while no session runs and the retry
   is still in the future. Without a compatible running app it reads only
-  session.json. Workday mode is never persisted. The
-  file is the same trust boundary as config.json: only this user can write
+  session.json. Workday mode is never persisted.
+  Requests are limited to 4 KiB and JSON replies to 1 MiB. The app checks
+  for a regular file owned by the current user with one link before
+  opening it, verifies the opened file and bounds the actual read.
+  Cleanup skips directories. Command files share the trust boundary of
+  config.json. Only this user can write
   the directory, and anyone who can write it already controls the app. The
   bundle declares the interface as `InsomniaSessionCommandVersion` in its
   Info.plist, because an older build opens the menu bar app instead.

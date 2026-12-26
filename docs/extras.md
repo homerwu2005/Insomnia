@@ -103,8 +103,9 @@ downloaded or installed; an upgrade is the installer run again
 
 `INSOMNIA_HOME` relocates app support files, logs, and LaunchAgents for testing,
 but only when `INSOMNIA_RELOCATED_HOME=1` marks the process as a test harness.
-It is **not an installation sandbox**: installation/removal also involves the
-app bundle and sudoers rule. Production code ignores a lone `INSOMNIA_HOME`;
-install.sh refuses it, and uninstall.sh and backstop.sh refuse it unless the
-harness marker is set. See [Paths.swift](../Sources/Insomnia/Store/Paths.swift)
+The app ignores a lone `INSOMNIA_HOME`. The shipped install, uninstall and
+recovery scripts refuse a relocated home or an active harness marker before
+changing the system. Unset both variables for a normal installation.
+The test suite uses private script copies with simulated system commands
+and temporary paths for the app, agent and sudoers rule. See [Paths.swift](../Sources/Insomnia/Store/Paths.swift)
 for the layout.

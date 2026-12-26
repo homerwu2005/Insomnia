@@ -124,35 +124,16 @@ final class LidSimulation: LidSimulating {
 
     // MARK: Private
 
-    /// Claims the trigger before reading it: `rename(2)` to a per-process
-    /// path is atomic, so two readers cannot both act on one write, and it
-    /// replaces a claim file a crash left behind. ENOENT means there is no
-    /// trigger (or another reader claimed it first). The claimed file is
-    /// read with a size cap and unlinked. nil when nothing usable was
-    /// claimed, including an oversized or unreadable trigger; its text is
-    /// never echoed into the log.
-    private static let maxTriggerBytes = 4096
-
     private func claim() -> String? {
         guard let file else { return nil }
-        let claimed = file.appendingPathExtension("claimed.\(getpid())")
-        guard rename(file.path, claimed.path) == 0 else {
-            let code = errno
-            if code != ENOENT {
-                Log.error("lid simulation: cannot claim \(file.path): \(String(cString: strerror(code)))")
-            }
-            return nil
+        do {
+            return try Store.claimMessage(file)?.text
+        } catch StoreError.tooLarge {
+            Log.error("lid simulation: ignoring trigger larger than \(Store.messageLimit) bytes")
+        } catch {
+            Log.error("lid simulation: ignoring unsafe or unreadable trigger")
         }
-        defer { try? FileManager.default.removeItem(at: claimed) }
-        guard let handle = FileHandle(forReadingAtPath: claimed.path) else { return nil }
-        defer { try? handle.close() }
-        let data = (try? handle.read(upToCount: Self.maxTriggerBytes + 1)) ?? Data()
-        guard data.count <= Self.maxTriggerBytes,
-              let text = String(data: data, encoding: .utf8) else {
-            Log.error("lid simulation: ignoring trigger larger than \(Self.maxTriggerBytes) bytes or not UTF-8")
-            return nil
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nil
     }
 }
 #endif

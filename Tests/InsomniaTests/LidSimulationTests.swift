@@ -234,6 +234,29 @@ final class LidSimulationTests: XCTestCase {
         XCTAssertFalse(log().contains("xxxx"), log())
     }
 
+    func testUnsafeTriggerCannotFireOrDeleteDirectoryContents() throws {
+        let fm = FileManager.default
+        let target = home.paths.appSupport.appendingPathComponent("other")
+        try Data("closed".utf8).write(to: target)
+        sim.start(directory: home.paths.appSupport, file: trigger)
+        try fm.createSymbolicLink(at: trigger, withDestinationURL: target)
+        sim.consume()
+        XCTAssertTrue(OwnerOnly.isSymlink(trigger.path))
+        try fm.removeItem(at: trigger)
+        try fm.linkItem(at: target, to: trigger)
+        sim.consume()
+        try fm.removeItem(at: trigger)
+        XCTAssertEqual(mkfifo(trigger.path, 0o600), 0)
+        sim.consume()
+        try fm.removeItem(at: trigger)
+        try fm.createDirectory(at: trigger, withIntermediateDirectories: false)
+        let keep = trigger.appendingPathComponent("keep")
+        try Data().write(to: keep)
+        sim.consume()
+        XCTAssertTrue(fm.fileExists(atPath: keep.path))
+        XCTAssertEqual(events.value, [])
+    }
+
     func testNoTriggerIsANoOp() throws {
         sim.start(directory: home.paths.appSupport, file: trigger)
         sim.consume()

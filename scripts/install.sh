@@ -18,9 +18,9 @@ set -euo pipefail
 # Installation always uses the standard per-user layout. A relocated
 # INSOMNIA_HOME would make the backstop run here act on one tree while the
 # app is installed against another, so refuse rather than guess.
-if [[ -n "${INSOMNIA_HOME:-}" ]]; then
-  echo "INSOMNIA_HOME is set ($INSOMNIA_HOME). install.sh only supports the standard layout under ~/Library;" >&2
-  echo "unset INSOMNIA_HOME and rerun. Nothing was changed." >&2
+if [[ -n "${INSOMNIA_HOME:-}" || "${INSOMNIA_RELOCATED_HOME:-}" == 1 ]]; then
+  echo "INSOMNIA_HOME or its relocation marker is set. install.sh only supports the standard layout under ~/Library;" >&2
+  echo "unset INSOMNIA_HOME and INSOMNIA_RELOCATED_HOME and rerun. Nothing was changed." >&2
   exit 1
 fi
 

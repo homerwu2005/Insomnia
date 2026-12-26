@@ -44,8 +44,8 @@
 # matched by the exact names install.sh gives them, and the agent plist goes
 # with the candidate plists install.sh and the app stage it from.
 #
-# Honours INSOMNIA_HOME with the same layout as the app (see Paths.swift),
-# but only for an explicitly marked test harness.
+# Production scripts reject relocated homes. Only private test copies
+# with substituted system commands may operate on a fixture.
 set -euo pipefail
 
 PURGE=0
@@ -124,10 +124,14 @@ RESUME_FROZEN_VERSION=1
 # A lone INSOMNIA_HOME must not make recovery check one tree while this
 # script removes the real app and sudoers rule. Only the test harness, which
 # sets the explicit marker, uses a fully relocated layout.
-if [[ -n "${INSOMNIA_HOME:-}" && "${INSOMNIA_RELOCATED_HOME:-}" != 1 ]]; then
-  echo "INSOMNIA_HOME is set ($INSOMNIA_HOME). uninstall.sh only supports the standard layout under ~/Library;" >&2
-  echo "unset INSOMNIA_HOME and rerun. Nothing was changed." >&2
-  exit 1
+# This constant is patched in the same private copy as the fake tools.
+# Environment variables alone must never enable real system operations.
+FIXTURE_SCRIPT=0
+if [[ -n "${INSOMNIA_HOME:-}" || "${INSOMNIA_RELOCATED_HOME:-}" == 1 ]]; then
+  if [[ "$FIXTURE_SCRIPT" != 1 || "${INSOMNIA_RELOCATED_HOME:-}" != 1 || -z "${INSOMNIA_HOME:-}" ]]; then
+    echo "Refusing INSOMNIA_HOME outside an isolated test copy. Nothing was changed." >&2
+    exit 1
+  fi
 fi
 if [[ -n "${INSOMNIA_HOME:-}" ]]; then
   APP_SUPPORT="$INSOMNIA_HOME"

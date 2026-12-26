@@ -6499,6 +6499,65 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(r.stdout.contains("==>"), "no step ran: \(r.stdout)")
     }
 
+    func testProductionModeRejectsRelocatedHomesBeforeSystemCalls() throws {
+        // Keep fake tools even on a regression. Only restore the production guard.
+        for script in [fx.backstop, fx.uninstall] {
+            let text = try String(contentsOf: script, encoding: .utf8)
+            let copy = fx.root.appendingPathComponent("guard.sh")
+            try text.replacingOccurrences(of: "FIXTURE_SCRIPT='1'", with: "FIXTURE_SCRIPT=0")
+                .write(to: copy, atomically: true, encoding: .utf8)
+            let result = try fx.run(copy, extraEnvironment: ["FIXTURE_SCRIPT": "1"])
+            XCTAssertEqual(result.status, 1)
+            XCTAssertTrue(result.stderr.contains("Nothing was changed"), result.stderr)
+            XCTAssertEqual(fx.calls(), [])
+        }
+    }
+
+    func testLidScriptSucceedsWhenWatcherClaimsBeforeMoveReturns() throws {
+        let mover = fx.root.appendingPathComponent("move")
+        try TestScripts.write("#!/bin/bash\n/bin/mv \"$@\" && /bin/mv \"$3\" \"$3.claimed\"\n", to: mover)
+        let source = ScriptFixture.productionScripts.appendingPathComponent("simulate-lid.sh")
+        let copy = fx.root.appendingPathComponent("simulate.sh")
+        try ScriptFixture.patch(String(contentsOf: source, encoding: .utf8), ["MV": mover.path])
+            .write(to: copy, atomically: true, encoding: .utf8)
+        let result = try fx.run(copy, ["open"])
+        XCTAssertEqual(result.status, 0, result.stderr)
+        let claimed = fx.home.appendingPathComponent("simulate-lid.claimed")
+        XCTAssertEqual(try String(contentsOf: claimed, encoding: .utf8), "open\n")
+    }
+
+    func testFullGateChecksBatteryModeIndependentlyOfSessionOwnership() throws {
+        let source = ScriptFixture.productionScripts.appendingPathComponent("run-tests.sh")
+        let copy = fx.root.appendingPathComponent("gate.sh")
+        let pmset = fx.root.appendingPathComponent("power")
+        let swift = fx.root.appendingPathComponent("suite")
+        try TestScripts.write(#"""
+        #!/bin/bash
+        [[ "$2" == custom ]] || { echo "SleepDisabled 0"; exit 0; }
+        value="$BEFORE"
+        if [[ -e "$HOME/finished" ]]; then value="$AFTER"; fi
+        [[ "$value" != fail ]] || exit 1
+        printf 'Battery Power:\n powermode 0\n lowpowermode %s\nAC Power:\n lowpowermode 1\n' "$value"
+        """#, to: pmset)
+        try TestScripts.write("#!/bin/bash\n/usr/bin/touch \"$HOME/finished\"\n", to: swift)
+        let text = try String(contentsOf: source, encoding: .utf8)
+            .replacingOccurrences(of: "/usr/bin/pmset", with: "\"\(pmset.path)\"")
+        try ScriptFixture.patch(text, ["SWIFT": swift.path]).write(to: copy, atomically: true, encoding: .utf8)
+        for (index, pair) in [("0","0"), ("1","1"), ("0","1"), ("1","0"), ("fail","0"), ("0","fail"), ("2","2"), ("1","1")].enumerated() {
+            let home = fx.root.appendingPathComponent("user\(index)")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            if index == 7 {
+                let support = home.appendingPathComponent("Library/Application Support/Insomnia")
+                try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+                try Data().write(to: support.appendingPathComponent("session.json"))
+            }
+            let result = try fx.run(copy, ["full"], extraEnvironment: [
+                "HOME": home.path, "INSOMNIA_HOME": "", "BEFORE": pair.0, "AFTER": pair.1,
+            ])
+            XCTAssertEqual(result.status, index < 2 ? 0 : 1, "\(pair) \(result.stderr)")
+        }
+    }
+
     func testUninstallRefusesRelocatedHomeWithoutHarnessMarker() throws {
         try fx.installMachinery()
         let r = try fx.run(fx.uninstall, [], extraEnvironment: ["INSOMNIA_HOME": fx.home.path, "INSOMNIA_RELOCATED_HOME": ""])
@@ -7195,6 +7254,7 @@ private final class ScriptFixture {
         let src = Self.productionScripts
         let backstopText = try String(contentsOf: src.appendingPathComponent("backstop.sh"), encoding: .utf8)
         try Self.patch(backstopText, [
+            "FIXTURE_SCRIPT": "1",
             "PMSET": fakePmset,
             "SUDO": bin.appendingPathComponent("sudo").path,
             "PS": bin.appendingPathComponent("ps").path,
@@ -7213,6 +7273,7 @@ private final class ScriptFixture {
 
         let uninstallText = try String(contentsOf: src.appendingPathComponent("uninstall.sh"), encoding: .utf8)
         try Self.patch(uninstallText, [
+            "FIXTURE_SCRIPT": "1",
             "PGREP": bin.appendingPathComponent("pgrep").path,
             "PS": bin.appendingPathComponent("ps").path,
             "OSASCRIPT": bin.appendingPathComponent("osascript").path,
@@ -7285,7 +7346,7 @@ private final class ScriptFixture {
         // The redirected copy runs past the INSOMNIA_HOME refusal: that
         // variable is what makes the backstop copy it installs act on the
         // fixture instead of ~/Library. The plain copy keeps the refusal.
-        let redirected = try Self.replaceOnce(patchedInstall, #"if [[ -n "${INSOMNIA_HOME:-}" ]]; then"#, with: "if false; then")
+        let redirected = try Self.replaceOnce(patchedInstall, #"if [[ -n "${INSOMNIA_HOME:-}" || "${INSOMNIA_RELOCATED_HOME:-}" == 1 ]]; then"#, with: "if false; then")
         try redirected.write(to: installRedirected, atomically: true, encoding: .utf8)
     }
 

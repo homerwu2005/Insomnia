@@ -55,7 +55,7 @@ case "$1" in
   *) usage ;;
 esac
 
-[[ -d "$APP_SUPPORT" ]] || { echo "no support directory at $APP_SUPPORT; is Insomnia installed?" >&2; exit 1; }
+[[ -d "$APP_SUPPORT" && ! -L "$APP_SUPPORT" && -O "$APP_SUPPORT" ]] || { echo "no support directory at $APP_SUPPORT; is Insomnia installed?" >&2; exit 1; }
 
 # Write next to the target and rename, so the watcher never reads a
 # half-written or empty file. mktemp creates the private path with O_EXCL and
@@ -64,12 +64,21 @@ tmp="$("$MKTEMP" "$APP_SUPPORT/.simulate-lid.tmp.XXXXXX")" || {
   echo "could not make a private trigger file in $APP_SUPPORT" >&2
   exit 1
 }
-if [[ ! -f "$tmp" || -L "$tmp" ]]; then
+safe_file() {
+  [[ ! -L "$1" && -f "$1" && -O "$1" && "$(/usr/bin/stat -f %l "$1")" == 1 ]]
+}
+if ! safe_file "$tmp"; then
   echo "the private trigger path $tmp is not a regular file" >&2
   exit 1
 fi
 printf '%s\n' "$event" > "$tmp"
-if [[ -e "$TRIGGER" || -L "$TRIGGER" ]] && { [[ -L "$TRIGGER" ]] || [[ ! -f "$TRIGGER" ]]; }; then
+# Validate before publishing. The watcher can claim the name immediately.
+if ! safe_file "$tmp" || ! IFS= read -r written < "$tmp" || [[ "$written" != "$event" ]]; then
+  "$RM" -f "$tmp"
+  echo "could not verify the private trigger" >&2
+  exit 1
+fi
+if [[ -e "$TRIGGER" || -L "$TRIGGER" ]] && ! safe_file "$TRIGGER"; then
   "$RM" -f "$tmp"
   echo "the trigger path $TRIGGER is not a regular file; refusing to overwrite it" >&2
   exit 1
@@ -77,12 +86,6 @@ fi
 if ! "$MV" -f "$tmp" "$TRIGGER"; then
   "$RM" -f "$tmp"
   echo "could not write the trigger to $TRIGGER" >&2
-  exit 1
-fi
-written=""
-IFS= read -r written < "$TRIGGER" || true
-if [[ -L "$TRIGGER" || ! -f "$TRIGGER" || "$written" != "$event" ]]; then
-  echo "the trigger at $TRIGGER did not stay a regular file with '$event'" >&2
   exit 1
 fi
 echo "lid $event: trigger written to $TRIGGER"

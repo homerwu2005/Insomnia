@@ -208,19 +208,8 @@ final class SessionCommandWatcher {
     /// which the rename keeps (a file whose time cannot be read counts as
     /// stale). nil when the command line took it back first.
     private func claim(_ id: String, paths: Paths) -> (id: String, text: String, written: Date)? {
-        let file = paths.sessionCommandRequest(id)
-        let claimed = file.appendingPathExtension("claimed.\(getpid())")
-        guard rename(file.path, claimed.path) == 0 else {
-            let code = errno
-            if code != ENOENT {
-                Log.error("session command: cannot claim \(file.path): \(String(cString: strerror(code)))")
-            }
-            return nil
-        }
-        defer { try? FileManager.default.removeItem(at: claimed) }
-        let written = (try? FileManager.default.attributesOfItem(atPath: claimed.path))?[.modificationDate] as? Date
-        let text = (try? String(contentsOf: claimed, encoding: .utf8)) ?? ""
-        return (id, text.trimmingCharacters(in: .whitespacesAndNewlines), written ?? .distantPast)
+        guard let message = try? Store.claimMessage(paths.sessionCommandRequest(id)) else { return nil }
+        return (id, message.text, message.written)
     }
 
     private func removeAnswers(olderThan age: TimeInterval) {
@@ -228,9 +217,9 @@ final class SessionCommandWatcher {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.appSupport.path)) ?? []
         for id in names.compactMap(Paths.sessionCommandReplyID) {
             let url = paths.sessionCommandReply(id)
-            let written = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-            if now().timeIntervalSince(written ?? .distantPast) >= age {
-                try? FileManager.default.removeItem(at: url)
+            guard let written = try? Store.messageDate(url) else { continue }
+            if now().timeIntervalSince(written) >= age {
+                try? Store(paths: paths).remove(at: url)
             }
         }
     }
@@ -315,7 +304,7 @@ enum SessionCommandLine {
         }
 
         var waited: TimeInterval = 0
-        while FileManager.default.fileExists(atPath: request.path) {
+        while (try? Store.messageDate(request)) != nil {
             if waited >= claimTimeout {
                 guard takeBack(request) else { break }  // the app claimed it just now
                 switch runningApp() {
@@ -334,9 +323,14 @@ enum SessionCommandLine {
         let replyFile = paths.sessionCommandReply(id)
         waited = 0
         while true {
-            if let data = try? Data(contentsOf: replyFile),
-               let reply = try? JSONDecoder().decode(SessionCommandReply.self, from: data) {
-                try? FileManager.default.removeItem(at: replyFile)
+            let answer: SessionCommandReply?
+            do {
+                answer = try store.read(SessionCommandReply.self, from: replyFile)
+            } catch {
+                return failure("Insomnia returned an unreadable or unsafe reply")
+            }
+            if let reply = answer {
+                try? store.remove(at: replyFile)
                 if let error = reply.error { return failure(error) }
                 if command == .status {
                     guard let status = reply.status else { return failure("missing session status in app reply") }
@@ -386,14 +380,15 @@ enum SessionCommandLine {
     /// into place, so the app never reads half a request or a file whose
     /// permissions came from a wide umask.
     private static func publish(_ text: String, at request: URL) throws {
+        guard try Store.messageDate(request) == nil else { throw POSIXError(.EEXIST) }
         let tmp = request.appendingPathExtension("tmp-\(UUID().uuidString)")
         do {
             try OwnerOnly.createFile(at: tmp, contents: Data(text.utf8))
         } catch {
-            try? FileManager.default.removeItem(at: tmp)
+            unlink(tmp.path)
             throw error
         }
-        guard rename(tmp.path, request.path) == 0 else {
+        guard renamex_np(tmp.path, request.path, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
             unlink(tmp.path)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
@@ -403,9 +398,9 @@ enum SessionCommandLine {
     /// Takes this command line's unclaimed request back so that it cannot
     /// run later. false when the app claimed it first.
     private static func takeBack(_ request: URL) -> Bool {
-        let taken = request.appendingPathExtension("taken")
-        guard rename(request.path, taken.path) == 0 else { return false }
-        unlink(taken.path)
-        return true
+        // unlink and the watcher's rename compete for the same directory entry.
+        // No staging name can block cancellation or accidentally be overwritten.
+        guard (try? Store.messageDate(request)) != nil else { return false }
+        return unlink(request.path) == 0
     }
 }

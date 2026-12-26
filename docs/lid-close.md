@@ -174,6 +174,10 @@ To exercise the lid actions without closing the lid, run
 a session; the app runs the same actions it would on a real lid event. Only a
 build with the file watcher compiled in reads that trigger: a debug build, or
 a release build installed with `INSOMNIA_LID_SIMULATION=1 ./scripts/install.sh`.
+The script checks the private file before renaming it. Success means the
+event was published. The watcher may already have taken it by the time
+the script returns. Use the log to confirm delivery. The watcher accepts
+only regular files owned by the current user with one link, up to 4 KiB.
 A normal install has no watcher, so no program running as your user can replay
 the lid actions by writing a file. A build that has it logs "Lid simulation
 build" at launch and shows the same line in the status menu and in Settings.

@@ -100,24 +100,14 @@ struct Store: Sendable {
     }
 
     private func readData(from url: URL) throws -> Data? {
-        let parent = url.deletingLastPathComponent().path
-        if OwnerOnly.isSymlink(parent) { throw StoreError.symlink(file: parent) }
-        // lstat(2) does not follow a symlink, so the target is never opened.
+        try Self.readRegular(url, limit: Self.maxFileBytes)?.data
+    }
+
+    /// Read the timestamp from the same descriptor as the content.
+    private static func readRegular(_ url: URL, limit: Int) throws -> (data: Data, written: Date)? {
+        guard let entry = try regularEntry(url) else { return nil }
+        guard entry.st_size <= limit else { throw StoreError.tooLarge(file: url.path) }
         var info = stat()
-        guard lstat(url.path, &info) == 0 else {
-            if errno == ENOENT { return nil }
-            throw StoreError.notRegularFile(file: url.path)
-        }
-        let kind = info.st_mode & S_IFMT
-        if kind == S_IFLNK { throw StoreError.symlink(file: url.path) }
-        // Only a regular file is opened. open(2) on a FIFO with no writer
-        // blocks, and these reads run on the main actor under the recovery
-        // lock. Data(contentsOf:) on macOS 26 refuses a FIFO with EACCES,
-        // which reads as a permissions problem; this check names the real
-        // cause and does not rely on that.
-        guard kind == S_IFREG else { throw StoreError.notRegularFile(file: url.path) }
-        try checkOwner(info, at: url)
-        guard info.st_size <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -126,17 +116,29 @@ struct Store: Sendable {
             throw StoreError.notRegularFile(file: url.path)
         }
         try checkOwner(info, at: url)
+        guard info.st_dev == entry.st_dev, info.st_ino == entry.st_ino else {
+            throw StoreError.unsafeFile(file: url.path)
+        }
         if let problem = OwnerOnly.tighten(fd: fd, path: url.path) { OwnerOnly.reportOnce(problem) }
         // Bound the actual read too, even if the file grows after lstat.
         var data = Data()
-        while let chunk = try handle.read(upToCount: Self.maxFileBytes + 1 - data.count), !chunk.isEmpty {
+        while let chunk = try handle.read(upToCount: limit + 1 - data.count), !chunk.isEmpty {
             data.append(chunk)
-            guard data.count <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
+            guard data.count <= limit else { throw StoreError.tooLarge(file: url.path) }
         }
-        return data
+        return (data, modificationDate(info))
     }
 
-    private func checkOwner(_ info: stat, at url: URL) throws {
+    private static func modificationDate(_ info: stat) -> Date {
+        let modified = info.st_mtimespec
+        return Date(timeIntervalSince1970: Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9)
+    }
+
+    static func messageDate(_ url: URL) throws -> Date? {
+        try regularEntry(url).map(modificationDate)
+    }
+
+    private static func checkOwner(_ info: stat, at url: URL) throws {
         guard info.st_uid == geteuid(), info.st_nlink == 1 else {
             throw StoreError.unsafeFile(file: url.path)
         }
@@ -144,9 +146,15 @@ struct Store: Sendable {
 
     @discardableResult
     private func checkEntry(_ url: URL, allowQuarantine: Bool = false) throws -> Bool {
+        try Self.regularEntry(url, allowQuarantine: allowQuarantine) != nil
+    }
+
+    private static func regularEntry(_ url: URL, allowQuarantine: Bool = false) throws -> stat? {
+        let parent = url.deletingLastPathComponent().path
+        if OwnerOnly.isSymlink(parent) { throw StoreError.symlink(file: parent) }
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
-            if errno == ENOENT { return false }
+            if errno == ENOENT { return nil }
             throw StoreError.notRegularFile(file: url.path)
         }
         switch info.st_mode & S_IFMT {
@@ -157,7 +165,25 @@ struct Store: Sendable {
                 throw StoreError.notRegularFile(file: url.path)
             }
         }
-        return true
+        return info
+    }
+
+    static let messageLimit = 4096
+
+    /// A claim arbitrates between readers and the sender taking back a request.
+    /// Refuse special files before rename and again before opening or unlinking.
+    static func claimMessage(_ file: URL) throws -> (text: String, written: Date)? {
+        guard try regularEntry(file) != nil else { return nil }
+        let claimed = file.appendingPathExtension("claimed.\(getpid())")
+        _ = try regularEntry(claimed)
+        guard rename(file.path, claimed.path) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { if (try? regularEntry(claimed)) != nil { unlink(claimed.path) } }
+        guard let message = try readRegular(claimed, limit: messageLimit),
+              let text = String(data: message.data, encoding: .utf8) else { return nil }
+        return (text.trimmingCharacters(in: .whitespacesAndNewlines), message.written)
     }
 
     /// Atomic, durable write: temp file + fsync(2) + rename(2) + fsync(2) of

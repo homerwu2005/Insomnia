@@ -31,6 +31,39 @@ final class ShellTimeoutTests: XCTestCase {
         }
     }
 
+    func testInheritedOutputCannotOutliveTheDeadline() async {
+        let start = ContinuousClock.now
+        do {
+            _ = try await Shell.run("/bin/sh", ["-c", "/bin/sleep 3 & exit 0"], timeout: 0.3)
+            XCTFail("inherited pipes must time out")
+        } catch ShellTimeoutError.timedOut {
+            XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        } catch { XCTFail("\(error)") }
+    }
+
+    func testStreamsAreDrainedSeparatelyAfterOneCloses() async throws {
+        let result = try await Shell.run("/bin/sh", ["-c", "echo done; exec 1>&-; /usr/bin/head -c 120000 /dev/zero >&2"], timeout: 5)
+        XCTAssertEqual(result.stdout, "done\n")
+        XCTAssertEqual(result.stderr.utf8.count, 120000)
+        XCTAssertEqual(result.status, 0)
+    }
+
+    func testOutputBudgetIsSharedAcrossPipes() async {
+        do {
+            _ = try await Shell.run("/bin/sh", ["-c", "/usr/bin/head -c 700000 /dev/zero; /usr/bin/head -c 700000 /dev/zero >&2"], timeout: 5)
+            XCTFail("expected output limit")
+        } catch ShellTimeoutError.outputTooLarge {
+        } catch { XCTFail("\(error)") }
+    }
+
+    func testClosedPipesStillWaitForExitUnderDeadline() async {
+        do {
+            _ = try await Shell.run("/bin/sh", ["-c", "exec >/dev/null 2>&1; exec /bin/sleep 3"], timeout: 0.3)
+            XCTFail("child is still alive")
+        } catch ShellTimeoutError.timedOut {
+        } catch { XCTFail("\(error)") }
+    }
+
     func testAQuickExitIsNotATimeout() async throws {
         let result = try await Shell.run("/bin/sh", ["-c", "exit 7"], timeout: 5)
         XCTAssertEqual(result.status, 7)

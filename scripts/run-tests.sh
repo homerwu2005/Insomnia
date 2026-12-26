@@ -55,25 +55,26 @@ pmset_disablesleep_lines() {
   /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '$1 == "SleepDisabled" && $2 == "1" { print }'
 }
 
-pmset_lowpower_lines() {
-  # Match SleepGuard.parseLowPowerMode: the first `lowpowermode` line in the
-  # Battery Power section wins, else the first `powermode` line, and only an
-  # explicit 1 means Low Power Mode is on. `powermode 2` (High Power) or an
-  # unreadable value is not proof that the mode is off, but it is not a leak
-  # of Low Power Mode either.
-  /usr/bin/pmset -g custom 2>/dev/null | /usr/bin/awk '
-    /^[[:space:]]*Battery Power:/ { in_battery = 1; next }
-    /^[^[:space:]]/ { in_battery = 0 }
-    !in_battery { next }
-    in_battery && !low_seen && $1 == "lowpowermode" { low_seen = 1; value = ($2 == "1") ? "1" : "0"; exit }
-    in_battery && !low_seen && !pow_seen && $1 == "powermode" { pow_seen = 1; value = ($2 == "1") ? "1" : "0" }
-    END { if (value == "1") print "lowpowermode 1" }
-  '
+pmset_lowpower_state() {
+  # Match SleepGuard: the first explicit battery lowpowermode wins over
+  # powermode. A failed query or an unsupported value cannot prove "off".
+  local output
+  if ! output="$(/usr/bin/pmset -g custom 2>/dev/null)"; then
+    echo unknown
+    return
+  fi
+  /usr/bin/awk '
+    /:[[:space:]]*$/ { battery = ($0 ~ /^[[:space:]]*Battery Power:[[:space:]]*$/); next }
+    !battery { next }
+    $1 == "lowpowermode" { value = $2; exit }
+    $1 == "powermode" && !seen { seen = 1; value = $2 }
+    END { print (value ~ /^1$/ ? "on" : (value ~ /^0$/ ? "off" : "unknown")) }
+  ' <<< "$output"
 }
 
-# session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero | pmset low power on
+# session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero | pmset low power state
 hygiene_snapshot() {
-  local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false pmset_low=false
+  local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false pmset_low
   if [[ -e "$dir/session.json" || -L "$dir/session.json" ]]; then
     session_exists=true
   fi
@@ -84,9 +85,7 @@ hygiene_snapshot() {
   if [[ -n "$(pmset_disablesleep_lines)" ]]; then
     pmset_held=true
   fi
-  if [[ -n "$(pmset_lowpower_lines)" ]]; then
-    pmset_low=true
-  fi
+  pmset_low="$(pmset_lowpower_state)"
   printf '%s|%s|%s|%s|%s\n' "$session_exists" "$sleep_held" "$low_power" "$pmset_held" "$pmset_low"
 }
 
@@ -96,7 +95,7 @@ snapshot_has_active_sleep_prevention() {
   IFS='|' read -r session_exists sleep_held low_power pmset_held pmset_low <<< "$snapshot"
   # A stale session.json alone is not active sleep prevention and should fail
   # hygiene like any other leftover test state.
-  [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true || "$pmset_low" == true ]]
+  [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true ]]
 }
 
 # Sorted names of the real app-support directory's top-level entries, so an
@@ -136,7 +135,7 @@ hygiene() {
 }
 
 hygiene_pmset() {
-  local rc=0 disabled low_power
+  local rc=0 disabled
   if ! disabled="$(pmset_disablesleep_lines)"; then
     echo "test hygiene: could not read pmset state ('pmset -g' failed)" >&2
     return 1
@@ -144,12 +143,6 @@ hygiene_pmset() {
   if [[ -n "$disabled" ]]; then
     echo "test hygiene: pmset still has disablesleep set:" >&2
     echo "$disabled" >&2
-    rc=1
-  fi
-  low_power="$(pmset_lowpower_lines)"
-  if [[ -n "$low_power" ]]; then
-    echo "test hygiene: pmset still has Low Power Mode set:" >&2
-    echo "$low_power" >&2
     rc=1
   fi
   return "$rc"
@@ -161,9 +154,20 @@ run_full() {
   before="$(hygiene_snapshot "$real_support")"
   entries_before="$(dir_entries "$real_support")"
 
-  "$SWIFT" test --disable-sandbox
+  local test_rc=0
+  "$SWIFT" test --disable-sandbox || test_rc=$?
 
   after="$(hygiene_snapshot "$real_support")"
+  # User-selected Low Power Mode is independent of Insomnia ownership.
+  # Compare it even for an active session and never skip directory checks
+  # solely because the user already had it on.
+  if [[ "${before##*|}" == unknown || "${after##*|}" == unknown ]]; then
+    echo "test hygiene: could not determine battery Low Power Mode" >&2
+    test_rc=1
+  elif [[ "${before##*|}" != "${after##*|}" ]]; then
+    echo "test hygiene: battery Low Power Mode changed during the test run" >&2
+    test_rc=1
+  fi
 
   if [[ -n "${INSOMNIA_HOME:-}" ]]; then
     # Fixtures live in INSOMNIA_HOME; check that path, not the real ~/Library.
@@ -186,7 +190,7 @@ run_full() {
     entries_after="$(dir_entries "$real_support")"
     if [[ "$before" == "$after" && "$entries_before" == "$entries_after" ]]; then
       echo "test hygiene: skipped real-state check; pre-existing active sleep prevention and real directory entries unchanged ($before)"
-      return 0
+      return "$test_rc"
     fi
     if [[ "$before" != "$after" ]]; then
       echo "test hygiene: real user sleep-prevention state changed during the test run" >&2
@@ -203,6 +207,7 @@ run_full() {
     hygiene "$real_support"
     hygiene_pmset
   fi
+  return "$test_rc"
 }
 
 mode="${1:-}"

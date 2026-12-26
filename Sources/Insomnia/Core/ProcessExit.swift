@@ -45,8 +45,13 @@ final class ProcessExit: @unchecked Sendable {
     /// so `terminationStatus` and `terminationReason` are final. For threads
     /// that may block; async code awaits `exited()` instead.
     func wait() {
-        exitSignal.wait()
+        _ = wait(until: .distantFuture)
+    }
+
+    func wait(until deadline: DispatchTime) -> Bool {
+        guard exitSignal.wait(timeout: deadline) == .success else { return false }
         exitSignal.signal()
+        return true
     }
 
     /// Suspends until the child has exited and been reaped, without holding

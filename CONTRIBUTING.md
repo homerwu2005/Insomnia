@@ -25,6 +25,15 @@ Do not execute installation, uninstallation, power-setting changes, process
 freezing, or network switching against a working machine as part of the test
 suite. Never embed credentials or personal SSIDs in fixtures or logs.
 
+The shipped install, uninstall and recovery scripts refuse relocated paths,
+even with the harness marker. Recovery tests enable relocation only in
+private script copies with the system tools and paths replaced.
+
+`scripts/run-tests.sh full` compares battery Low Power Mode before and after
+testing. It accepts a pre-existing setting that stays on and still checks
+for stale sessions. A changed setting, failed query or unrecognized battery
+mode fails verification. The checks also run after a test failure.
+
 For lifecycle changes, test suspension at asynchronous boundaries, shutdown
 during in-flight work, failed restoration, persistence failures, and recovery
 after interruption. Assert observable settings and journal consistency, not
