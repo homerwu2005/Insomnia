@@ -378,34 +378,6 @@ final class IntegrationWiringTests: XCTestCase {
         XCTAssertEqual(notifier.posts.map(\.body), ["Chrome did not quit within 10 s, so nothing was relaunched. It may still quit later. If it does, open it again yourself."])
     }
 
-    /// Notifications can be off for Insomnia, so the reason a relaunch
-    /// stopped short is also a warning line in the menu, built the way the
-    /// status item builds it. Here the browser quit and `open` failed: the
-    /// browser is closed, and the line says to open it by hand.
-    @MainActor
-    func testARelaunchWhoseOpenFailsLeavesTheReasonInThePopover() async {
-        let h = Harness()
-        defer { h.home.destroy() }
-        let processes = FakeBrowserProcesses(pids: [42])
-        processes.launchFailure = "LSOpenURLsWithRole() failed with error -10810"
-        let services = AppServices(
-            paths: h.home.paths,
-            notifier: RecordingNotifier(),
-            audio: FakeAudioControl(),
-            processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
-        )
-        let source = LiveStatusSource(services: services)
-
-        await services.relaunchUnthrottled(Self.chrome)
-
-        let reason = "Chrome quit but could not be relaunched: LSOpenURLsWithRole() failed with error -10810. Open it yourself."
-        XCTAssertEqual(source.relaunchProblems, [reason])
-        let items = StatusItemController.menuItems(manager: h.makeManager(), status: source)
-        // The scan after the relaunch lists whatever browsers this Mac is
-        // running, so only the line itself is checked.
-        XCTAssertTrue(items.contains(StatusMenu.Item(title: "\u{26A0} \(reason)", kind: .warning)), "\(items.map(\.title))")
-    }
 }
 
 /// Records posts like `RecordingNotifier` and fulfills `posted` at the

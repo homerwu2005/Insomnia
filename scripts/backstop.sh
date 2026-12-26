@@ -312,6 +312,7 @@ log() { # level message
   /bin/zsh -dfc '
     zmodload zsh/system && zmodload zsh/stat || exit 1
     [[ ! -L $1 && -d $1 && -O $1 ]] && cd -P -- "$1" || exit 1
+    [[ -O . ]] || exit 1
     zstat -H dir . || exit 1
     if (( dir[mode] & 8#77 )); then /bin/chmod go-rwx . || exit 1; fi
     file=insomnia.log

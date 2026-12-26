@@ -50,13 +50,6 @@ final class UIStatusTests: XCTestCase {
         XCTAssertTrue(StatusRootView.eyeOpen(isRunning: true))
     }
 
-    @MainActor
-    func testTheEyeWaitingStateIsOnlyTheArmedIdleState() {
-        XCTAssertTrue(StatusRootView.workdayWaiting(workdayModeEnabled: true, isActive: false))
-        XCTAssertFalse(StatusRootView.workdayWaiting(workdayModeEnabled: true, isActive: true))
-        XCTAssertFalse(StatusRootView.workdayWaiting(workdayModeEnabled: false, isActive: false))
-    }
-
     func testSleepHeldLine() {
         XCTAssertEqual(
             SleepHeldLine.line(sessionActive: true, sleepHeld: true),

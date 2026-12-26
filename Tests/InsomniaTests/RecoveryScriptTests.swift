@@ -5032,18 +5032,6 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    /// The ACL entries `ls -led` prints for the paths in `bundle`, such as
-    /// " 0: group:everyone allow write,append".
-    private func aclEntries(_ bundle: URL) throws -> [String] {
-        try bundlePaths(bundle).flatMap { path in
-            let ls = try fx.runTool("/bin/ls", ["-led", path])
-            XCTAssertEqual(ls.status, 0, ls.output)
-            return ls.output.split(separator: "\n").map(String.init).filter { $0.range(of: #"^ \d+: "#, options: .regularExpression) != nil }
-        }
-    }
-
-
-
     /// A source install builds through build-app.sh into a staging
     /// directory before the password prompt; the installed bundle is that
     /// build, and the staging directory is gone afterwards.
@@ -8189,13 +8177,6 @@ private final class ScriptFixture {
     func calls() -> [String] {
         guard let data = try? Data(contentsOf: callsLog) else { return [] }
         return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
-    }
-
-    /// The calls besides those to the logging mktemp, rm, rmdir and mkdir,
-    /// which every install run makes for its own scratch files (see
-    /// bounded()) and the folders it installs into.
-    func callsBesideScratchFiles() -> [String] {
-        calls().filter { call in !["mktemp", "rm", "rmdir", "mkdir"].contains { call == $0 || call.hasPrefix($0 + " ") } }
     }
 
     func chmodCalls() -> [String] {
