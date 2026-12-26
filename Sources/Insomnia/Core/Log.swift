@@ -7,7 +7,7 @@ import os
 /// The unified log is readable by every program running as the user (and
 /// by anyone with a sysdiagnose), so message bodies go there as private
 /// data. Omit sensitive fields at the call site before either sink sees
-/// them. File errors may still include the user's home directory.
+/// them. The app abbreviates the home directory prefix in messages.
 enum Log {
     static let logger = Logger(subsystem: Paths.bundleIdentifier, category: "core")
     private static let lock = NSLock()
@@ -15,6 +15,14 @@ enum Log {
 
     private static func removingHomePath(_ message: String) -> String {
         message.replacingOccurrences(of: homePrefix, with: "~/")
+    }
+
+    /// Never interpolate a tool's stderr, arguments or output into either sink.
+    static func commandFailure(_ operation: String, _ error: Error) -> String {
+        if let failure = error as? SleepGuardError {
+            return "\(operation) (status \(failure.status))"
+        }
+        return "\(operation) (code \((error as NSError).code))"
     }
 
     static func info(_ message: String) {
@@ -44,7 +52,7 @@ enum Log {
             case 0x1B: result += #"\e"#
             case 0x7F: result += #"\u{7f}"#
             case 0x00...0x1F, 0x80...0x9F,
-                 0x200E, 0x200F, 0x2028, 0x2029,
+                 0x061C, 0x200E, 0x200F, 0x2028, 0x2029,
                  0x202A...0x202E, 0x2066...0x2069:
                 result += String(format: #"\u{%x}"#, scalar.value)
             default: result.unicodeScalars.append(scalar)

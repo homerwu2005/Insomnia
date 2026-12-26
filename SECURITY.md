@@ -25,8 +25,13 @@ shows `<private>` unless private data logging is enabled on the Mac. The files
 Insomnia creates (logs, journal, session, config, recovery lock) are mode 0600
 and its directories 0700; the backstop runs with `umask 077`. Insomnia sets
 only these modes and leaves any access control list (ACL) on these files as it
-is, so an ACL someone added can still give another account access. Logs are capped at
-1 MiB with one older copy kept. Insomnia skips rotation for symlinks.
+is, so an ACL someone added can still give another account access. Logs rotate
+after 1 MiB when possible, keeping one older copy. Log writers skip symlinked
+logs and log directories, special files and files with multiple hard links.
+The app escapes control and bidirectional formatting characters in plain-text
+diagnostics. Power, launch agent and notification command failures are logged
+with an operation and status or error code. The verification fallback omits
+raw signature diagnostics. A logging failure does not stop recovery.
 With the App Nap setting on (off by default), the
 app writes `NSAppSleepDisabled` into the preferences of each app on the agent
 list, after recording the previous value in its journal, and puts it back at

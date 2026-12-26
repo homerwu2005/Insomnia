@@ -150,20 +150,12 @@ final class PackagingTests: XCTestCase {
     /// The two command lines the LaunchAgent can run. `native` is the app's
     /// `--backstop` mode. `shell` is the external verifier the plist falls
     /// back to for an older bundle, a requirement without cdhashes, or SIP
-    /// not known to be enabled. Both refuse the same bundles, but the app
-    /// logs through Log with Security's reason and the shell logs to
-    /// ~/Library/Logs/Insomnia with codesign's.
+    /// not known to be enabled. Both log a fixed refusal without raw diagnostics.
     private enum AgentLauncher {
         case native, shell
 
         var log: String { self == .native ? "Logs/insomnia.log" : "Library/Logs/Insomnia/insomnia.log" }
         var refusal: String { self == .native ? "[error] insomnia: backstop agent: " : "[error] backstop agent: " }
-        // Both launchers print from a child process: the app's Log and
-        // codesign answer in English whatever language the test runner
-        // uses. Compare with their literal wording, not securityMessage's
-        // localized text (see TestSupport.swift).
-        var editedScriptReason: String { self == .native ? "a sealed resource is missing or invalid" : "sealed resource" }
-        var wrongBuildReason: String { self == .native ? "code failed to satisfy specified code requirement(s)" : "failed to satisfy specified code requirement" }
     }
 
     /// Runs the agent's command line exactly as launchd would, with HOME in
@@ -272,6 +264,25 @@ final class PackagingTests: XCTestCase {
 
     /// The same cases through the shell verifier, which launchd still runs
     /// when the plist cannot use the native command.
+    func testShellVerifierSkipsLinkedLogAndRotatesOversizedLog() throws {
+        let home = scratch.appendingPathComponent("home")
+        let log = home.appendingPathComponent(AgentLauncher.shell.log)
+        let target = scratch.appendingPathComponent("untouched")
+        let bundle = scratch.appendingPathComponent("missing.app")
+        let files = FileManager.default
+        try files.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: target)
+        try files.createSymbolicLink(at: log, withDestinationURL: target)
+        XCTAssertEqual(try runAgent(.shell, requirement: "invalid", bundle: bundle, home: home).status, 1)
+        XCTAssertEqual(try Data(contentsOf: target), Data("original".utf8))
+        try files.removeItem(at: log)
+        let oversized = Data(repeating: 65, count: Int(OwnerOnly.maxLogBytes) + 1)
+        try oversized.write(to: log)
+        XCTAssertEqual(try runAgent(.shell, requirement: "invalid", bundle: bundle, home: home).status, 1)
+        XCTAssertEqual(try Data(contentsOf: log.appendingPathExtension("1")), oversized)
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("bundle verification failed"))
+    }
+
     func testShellVerifierRunsTheSealedScriptOnlyWhileTheBundleSatisfiesItsRequirement() throws {
         try checkAgentRunsTheSealedScriptOnlyWhileTheBundleSatisfiesItsRequirement(.shell)
     }
@@ -295,8 +306,8 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(edited.status, 1, edited.output)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "an edited sealed script must not run")
         var logged = try String(contentsOf: log, encoding: .utf8)
-        XCTAssertTrue(logged.contains("\(launcher.refusal)\(bundle.path) does not satisfy the pinned code requirement"), logged)
-        XCTAssertTrue(logged.contains(launcher.editedScriptReason), "the verifier's reason is kept: \(logged)")
+        XCTAssertTrue(logged.contains("\(launcher.refusal)bundle verification failed"), logged)
+        XCTAssertFalse(logged.contains(bundle.path), logged)
         XCTAssertEqual(logged.components(separatedBy: "\n").count, 2, "one line per refusal: \(logged)")
 
         // Another build: a fresh, intact bundle that the pinned requirement
@@ -307,8 +318,8 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(wrongBuild.status, 1, wrongBuild.output)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path))
         logged = try String(contentsOf: log, encoding: .utf8)
-        XCTAssertTrue(logged.contains("\(other.path) does not satisfy"), logged)
-        XCTAssertTrue(logged.contains(launcher.wrongBuildReason), logged)
+        XCTAssertFalse(logged.contains(other.path), logged)
+        XCTAssertEqual(logged.components(separatedBy: "bundle verification failed").count, 3)
 
         // Its own requirement still runs it.
         let own = try runAgent(launcher, requirement: try CodeRequirement.designated(ofCodeAt: other), bundle: other, home: home)

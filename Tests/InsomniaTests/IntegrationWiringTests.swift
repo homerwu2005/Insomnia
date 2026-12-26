@@ -17,9 +17,10 @@ final class IntegrationWiringTests: XCTestCase {
         services.status.batteryPercent = 41
         services.status.isCharging = true
         services.status.thermalState = .serious
-        monitor.update(available: false, at: Date(timeIntervalSince1970: 0))
+        let instant = ContinuousClock.now
+        monitor.update(available: false, at: Date(timeIntervalSince1970: 0), instant: instant)
         XCTAssertEqual(services.status.networkAvailable, false)
-        monitor.update(available: true, at: Date(timeIntervalSince1970: 12))
+        monitor.update(available: true, at: Date(timeIntervalSince1970: 12), instant: instant.advanced(by: .seconds(12)))
         services.status.frozenCount = 3
         services.status.throttledBrowsers = [ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")]
 

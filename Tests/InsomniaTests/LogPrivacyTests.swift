@@ -108,3 +108,25 @@ final class LogPrivacyTests: XCTestCase {
         XCTAssertFalse(file.unicodeScalars.contains { $0.value == 0x2028 }, file)
     }
 }
+
+extension LogPrivacyTests {
+    @MainActor
+    func testSleepFailureStillExplainsTheFixWithoutLoggingStderr() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.guardFake.throwOn = ["disablesleep 1"]
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        XCTAssertTrue(m.lastError?.contains("install.sh") == true)
+        let log = try String(contentsOf: h.home.paths.logFile, encoding: .utf8)
+        XCTAssertTrue(log.contains("could not disable sleep (status 1)"))
+        XCTAssertFalse(log.contains("sudo: a password is required"))
+    }
+
+    func testCommandDiagnosticsDoNotInterpolateArgumentsOrOutput() {
+        let error = SleepGuardError(command: "pmset private-argument", status: 72, stderr: "private-stderr")
+        XCTAssertEqual(Log.commandFailure("probe failed", error), "probe failed (status 72)")
+        let failure = BackstopError(message: "launchctl private-stderr")
+        XCTAssertFalse(Log.commandFailure("bootstrap failed", failure).contains("private-stderr"))
+    }
+}

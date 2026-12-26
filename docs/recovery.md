@@ -8,6 +8,11 @@ attempts to undo them. An independent `launchd` agent checks every minute and
 can attempt recovery after the app exits unexpectedly, once the saved deadline
 has passed. It leaves a valid, unexpired session alone.
 
+The backstop can restore sleep even if it cannot write its diagnostic log.
+It skips unsafe destinations such as symlinks, hard-linked files, directories
+and named pipes. The recovery journal still records outstanding changes.
+A missing log line alone cannot confirm whether recovery succeeded.
+
 The app and backstop use the same lock so they do not restore and rewrite the
 journal over one another. Failed restoration keeps the relevant entries;
 unreadable journals are preserved instead of treated as clean. A session file

@@ -920,8 +920,8 @@ fi
 #    Older bundles without that mode keep the shell launcher. The program
 #    runs `codesign --verify --strict -R=<requirement>` on the bundle and
 #    execs Contents/Resources/backstop.sh only when that passes; otherwise it
-#    logs one line to $LOG_DIR/insomnia.log and exits 1 without running
-#    anything. AGENT_PROGRAM must stay byte for byte what LaunchdBackstop.swift
+#    tries to log one line to $LOG_DIR/insomnia.log and exits 1 without
+#    executing the script. AGENT_PROGRAM must stay byte for byte what LaunchdBackstop.swift
 #    writes (LaunchdBackstopTests compares them), or the app reloads the agent
 #    at every session start. Same pattern as the app for the file itself: the
 #    trusted plist at $PLIST is only ever a plist launchd actually loaded.
@@ -951,7 +951,7 @@ done
 before="$(loaded_state)"
 
 # shellcheck disable=SC2016  # the $1/$2/$HOME/$r below are for the agent's shell, not this one
-AGENT_PROGRAM='r="$(/usr/bin/codesign --verify --strict "-R=$1" "$2" 2>&1)" && exec /bin/bash "$2/Contents/Resources/backstop.sh"; /bin/mkdir -p "$HOME/Library/Logs/Insomnia"; printf "%s [error] backstop agent: %s does not satisfy the pinned code requirement; backstop.sh not run. Reinstall Insomnia (scripts/install.sh). codesign: %s\n" "$(/bin/date +%Y-%m-%d\ %H:%M:%S)" "$2" "$(printf %s "$r" | /usr/bin/tr "\n" " ")" >> "$HOME/Library/Logs/Insomnia/insomnia.log"; exit 1'
+AGENT_PROGRAM='/usr/bin/codesign --verify --strict "-R=$1" "$2" >/dev/null 2>&1 && exec /bin/bash "$2/Contents/Resources/backstop.sh"; umask 077; /bin/zsh -dfc "set -e; zmodload zsh/system; d=\$1; f=insomnia.log; [[ ! -L \$d ]] || exit 1; /bin/mkdir -p \$d; cd -P -- \$d; [[ -O . ]] || exit 1; /bin/chmod go-rwx .; for i in \$f \$f.1; do [[ ! -L \$i ]] || exit 1; if [[ -e \$i ]]; then [[ -f \$i && -O \$i && \$(/usr/bin/stat -f %l \$i) == 1 ]] || exit 1; /bin/chmod u-x,go-rwx \$i; fi; done; if [[ -f \$f && \$(/usr/bin/stat -f %z \$f) -gt 1048576 ]]; then /bin/mv -f \$f \$f.1; fi; sysopen -a -o nofollow,nonblock,creat -m 600 -u 3 \$f; print -r -u 3 -- \$2" sh "$HOME/Library/Logs/Insomnia" "$(/bin/date +%Y-%m-%d\ %H:%M:%S) [error] backstop agent: bundle verification failed. Reinstall Insomnia (scripts/install.sh)." 2>/dev/null; exit 1'
 AGENT_ARGUMENTS=(/bin/sh -c "$AGENT_PROGRAM" sh "$REQUIREMENT" "$APP")
 # Only complete cdhash requirements can become a pre-execution constraint.
 # Unknown clauses keep the external verifier, as in LaunchdBackstop.swift.

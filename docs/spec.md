@@ -103,6 +103,11 @@ recovery; newly written journals use `frozenProcesses`.
 - Session length is configured in Settings as **Time** (Hours mode) or
   **Workday** (07:00 to the configured end hour in the OS time zone,
   Monday to Friday).
+  After obtaining the recovery lock, an automatic start recomputes the
+  remaining time. After arming the backstop and again after disabling
+  sleep, it checks the open lid, current Workday mode, local window and
+  deadline including the duration cap. A stale attempt rolls back before
+  the power change or runs normal recovery if power already changed.
   There is no duration entry panel in the menu bar.
 - The menu bar shows the eye alone (section 11). The right-click menu leads
   with the countdown while a session runs: minute-granularity time left, or
@@ -496,7 +501,7 @@ reconcile keeps lid-close actions from a close in that session.
 Freeze scope rules:
 
 - Two scopes. The explicit freeze list: apps the user picks by bundle id from
-  a list of currently running apps; always frozen. The automatic scope
+  a list of currently running apps, subject to the hard denylist. The automatic scope
   (`freezeAllApps`, default off, also for a config.json without the key):
   every running app with a regular activation policy (a Dock app) and a
   bundle id, so that only agents keep running while the lid is closed.
@@ -505,8 +510,11 @@ Freeze scope rules:
   toggle off the explicit list is the whole scope.
 - Hard denylist that can never be frozen, from either scope: `com.apple.*`,
   Insomnia itself, Docker Desktop (including its Electron front end), and any bundle
-  id in the agent list (below). Process-tree traversal also stops at known
-  Docker Desktop roots when another app launched them. Insomnia never runs
+  id in the agent list (below). When walking a selected app’s descendants,
+  the planner stops at each known denied app root and skips its subtree.
+  In automatic mode it also skips built-in protected roots unless explicitly
+  selected. The signal check independently excludes Insomnia’s own PID.
+  Insomnia never runs
   Docker CLI commands or opens a Docker socket. Old journals keep the
   `dockerFrozen` marker until the recorded processes are resolved. This
   marker alone never authorizes a resume signal.
@@ -887,6 +895,8 @@ ends owe nothing.
 - The first offline observation starts an outage and posts a notification.
   A first online observation is silent. Repeated states have no effect.
 - Recovery posts the elapsed time and updates the last gap in the menu.
+  Elapsed time uses Swift’s `ContinuousClock`, including time asleep.
+  Wall-clock changes affect only the recorded dates.
   Each recovery appends only timestamps and duration to the owner-only
   `handoffs.log`, rotated at 1 MiB with one older copy retained.
 - Ending the session cancels the monitor, discards pending outages and
@@ -983,8 +993,9 @@ Backstop, independent of the app:
   plist (strict Security framework validation in the native command, or
   `codesign --verify --strict -R=...` in the external fallback; for an ad-hoc
   build, that build's cdhash) and directly execs `/bin/bash` with the sealed
-  script path when that passes; otherwise it logs
-  one line and exits without running anything. No executable lives in a
+  script path when that passes. On failure it attempts to log a fixed
+  diagnostic and exits without executing the script. Recovery can run even
+  when the log is unwritable or rotation fails. No executable lives in a
   writable directory. The plist is a per-user file like any LaunchAgent; at
   the next arm the app rewrites a plist that does not match, and reloads a
   loaded job whose command line or run interval (the `arguments` and `run

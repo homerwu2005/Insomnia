@@ -172,7 +172,7 @@ struct SignalProcessControl: ProcessSignaling {
         expectedParents: [Int32: Int32],
         stateLookup: StateLookup
     ) -> Bool {
-        guard p.pid > 0, let identity = p.identity, let expected = expectedParents[p.pid] else { return false }
+        guard p.pid > 0, p.pid != getpid(), let identity = p.identity, let expected = expectedParents[p.pid] else { return false }
         guard !identity.bootSession.isEmpty else {
             Log.error("SIGSTOP \(p.pid) skipped: no boot session in its identity, so it could never be proven ours again")
             return false

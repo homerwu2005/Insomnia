@@ -265,3 +265,79 @@ final class WorkdayRaceTests: XCTestCase {
         XCTAssertFalse(scheduler.isScheduled)
     }
 }
+
+extension WorkdayRaceTests {
+    func testWorkdayQueuedStartUsesCurrentWindow() async throws {
+        for hour in [11, 20] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let scheduler = RecordingWorkdayScheduler()
+            let m = makeManager(h: h, scheduler: scheduler)
+            h.clock.now = Self.monday(10)
+            m.updateConfig { $0.defaultEndsWorkday = true }
+            m.startWorkdayMode()
+            // The MainActor start task has not yet entered the transaction.
+            h.clock.now = Self.monday(hour)
+            let settled = await waitUntil { scheduler.isScheduled }
+            XCTAssertTrue(settled)
+            if hour == 11 {
+                XCTAssertEqual(m.session?.endsAt, Self.monday(19))
+                await m.end(reason: .user)
+            } else {
+                XCTAssertFalse(m.isActive)
+                XCTAssertFalse(h.guardFake.calls.contains("disablesleep 1"))
+                XCTAssertNil(try h.store.loadSession())
+            }
+        }
+    }
+
+    func testAutomaticStartRechecksLidBeforeAndAfterChangingSleep() async throws {
+        for changingSleep in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let scheduler = RecordingWorkdayScheduler()
+            let m = makeManager(h: h, scheduler: scheduler)
+            h.clock.now = Self.monday(10)
+            m.updateConfig { $0.defaultEndsWorkday = true }
+            let gate = AsyncGate()
+            if changingSleep { h.guardFake.sleepGate = gate } else { h.backstop.armGate = gate }
+            m.startWorkdayMode()
+            await gate.waitUntilStarted()
+            h.clamshell.closed = true
+            await gate.open()
+            let settled = await waitUntil { scheduler.isScheduled && !m.isActive }
+            XCTAssertTrue(settled)
+            XCTAssertFalse(h.guardFake.sleepDisabled)
+            XCTAssertEqual(h.guardFake.calls.contains("disablesleep 1"), changingSleep)
+            XCTAssertNil(try h.store.loadSession())
+            XCTAssertFalse(try h.store.loadState()?.sleepDisabledByUs ?? false)
+            XCTAssertTrue(m.workdayModeEnabled)
+        }
+    }
+
+    func testEndHourChangeWhileArmingDiscardsOldDeadlineAndRetries() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        h.clock.now = Self.monday(10)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        let gate = AsyncGate()
+        h.backstop.armGate = gate
+        m.startWorkdayMode()
+        await gate.waitUntilStarted()
+        m.updateConfig { $0.workdayEndHour = 14 }
+        await gate.open()
+        let settled = await waitUntil { scheduler.isScheduled }
+        XCTAssertTrue(settled)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        h.backstop.armGate = nil
+        h.clock.advance(SessionManager.workdayStartRetryDelay)
+        XCTAssertTrue(scheduler.fireFirst())
+        let started = await waitUntil { m.isActive }
+        XCTAssertTrue(started)
+        XCTAssertEqual(m.session?.endsAt, Self.monday(14))
+        await m.end(reason: .user)
+    }
+}

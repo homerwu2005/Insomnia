@@ -379,3 +379,32 @@ final class FreezerTests: XCTestCase {
         XCTAssertEqual(f.plan(config: c).map(\.bundleId), ["com.tinyspeck.slackmacgap"])
     }
 }
+
+extension FreezerTests {
+    func testNestedProtectedAppsAndTheirHelpersStayOutOfTheFreezePlan() {
+        let nested = processes.map { p in
+            [200, 300, 400].contains(p.pid) ? ProcessEntry(pid: p.pid, ppid: 100, startedAt: 5000) : p
+        }
+        var config = Config()
+        config.agentList = ["example.agent"]
+        let appList = apps + [RunningApp(pid: 101, bundleId: "example.agent", name: "Agent")]
+        let groups = FreezePlanner.groups(bundleIds: config.freezeList, apps: appList,
+                                          processes: nested, config: config)
+        XCTAssertEqual(groups.first?.pids, [100, 103])
+    }
+
+    func testAutomaticProtectionStillAllowsAnExplicitEditorChoice() {
+        var config = Config()
+        config.agentList = []
+        config.freezeAllApps = true
+        let editor = "com.jetbrains.intellij"
+        let appList = apps + [RunningApp(pid: 101, bundleId: editor, name: "IDE")]
+        func planned() -> Set<Int32> {
+            Set(FreezePlanner.groups(bundleIds: config.freezeList, apps: appList,
+                                     processes: processes, config: config).flatMap(\.pids))
+        }
+        XCTAssertEqual(planned(), [100, 103])
+        config.freezeList.append(editor)
+        XCTAssertEqual(planned(), [100, 101, 102, 103])
+    }
+}

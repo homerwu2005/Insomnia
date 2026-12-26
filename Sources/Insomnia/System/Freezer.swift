@@ -296,7 +296,10 @@ enum FreezePlanner {
         // A protected app may itself have been launched by a freeze target.
         // Stop walking at its root so its helpers keep running too.
         let protectedRoots = Set(apps.compactMap { app -> Int32? in
-            guard let id = app.bundleId, dockerIDs.contains(id) else { return nil }
+            guard let id = app.bundleId else { return nil }
+            let protected = isDenied(id, config: config, selfBundleId: selfBundleId)
+                || (config.freezeAllApps && isBuiltInProtected(id) && !config.freezeList.contains(id))
+            guard protected else { return nil }
             return app.pid
         })
         for id in bundleIds where !done.contains(id) {

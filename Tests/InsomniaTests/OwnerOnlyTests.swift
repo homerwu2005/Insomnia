@@ -411,8 +411,9 @@ final class HandoffsLogPermissionTests: XCTestCase {
     func testHandoffsLogIsCreatedOwnerOnly() async throws {
         let n = NetworkMonitor(paths: home.paths, notifier: RecordingNotifier())
 
-        n.update(available: false, at: Date(timeIntervalSince1970: 100))
-        n.update(available: true, at: Date(timeIntervalSince1970: 120))
+        let instant = ContinuousClock.now
+        n.update(available: false, at: Date(timeIntervalSince1970: 100), instant: instant)
+        n.update(available: true, at: Date(timeIntervalSince1970: 120), instant: instant.advanced(by: .seconds(20)))
 
         let attrs = try FileManager.default.attributesOfItem(atPath: home.paths.handoffsLog.path)
         XCTAssertEqual(attrs[.posixPermissions] as? Int, 0o600)
@@ -447,5 +448,20 @@ private final class Gate: @unchecked Sendable {
             isOpen = open
             decided.signal()
         }
+    }
+}
+
+extension OwnerOnlyTests {
+    func testLogRejectsSpecialFilesAndHardLinks() throws {
+        let log = home.paths.logFile
+        try FileManager.default.createDirectory(at: home.paths.logs, withIntermediateDirectories: true)
+        XCTAssertEqual(mkfifo(log.path, 0o600), 0)
+        XCTAssertThrowsError(try OwnerOnly.appendToLog("line", at: log))
+        let unrelated = home.root.appendingPathComponent("other")
+        try writeLoose("unchanged", to: unrelated)
+        try FileManager.default.linkItem(at: unrelated, to: home.paths.handoffsLog)
+        XCTAssertThrowsError(try OwnerOnly.appendToLog("line", at: home.paths.handoffsLog))
+        XCTAssertEqual(try mode(unrelated), 0o644)
+        XCTAssertEqual(try String(contentsOf: unrelated, encoding: .utf8), "unchanged")
     }
 }

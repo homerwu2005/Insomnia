@@ -7,7 +7,7 @@ final class NetworkMonitor {
     private let paths: Paths
     private let notifier: any Notifying
     private var monitor: NWPathMonitor?
-    private var outageStart: Date?
+    private var outageStart: (wall: Date, instant: ContinuousClock.Instant)?
     private var available: Bool?
     var onAvailability: ((Bool) -> Void)?
     var onRecovered: ((TimeInterval) -> Void)?
@@ -38,22 +38,24 @@ final class NetworkMonitor {
         available = nil
     }
 
-    func update(available nowAvailable: Bool, at now: Date) {
+    func update(available nowAvailable: Bool, at now: Date, instant: ContinuousClock.Instant = .now) {
         guard available != nowAvailable else { return }
         available = nowAvailable
         onAvailability?(nowAvailable)
         guard nowAvailable else {
-            outageStart = now
+            outageStart = (now, instant)
             notifier.post(title: "Network unavailable".l10n, body: "Waiting for macOS to restore connectivity.".l10n)
             return
         }
         guard let start = outageStart else { return }
         outageStart = nil
-        let gap = max(0, now.timeIntervalSince(start))
+        // Wall time can jump during an outage. ContinuousClock includes sleep.
+        let elapsed = start.instant.duration(to: instant).components
+        let gap = max(0, Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
         onRecovered?(gap)
         notifier.post(title: "Network recovered".l10n, body: L10n.tr("Network was down %@.", Self.humanGap(gap)))
         do {
-            try OwnerOnly.appendToLog(Self.logLine(start: start, end: now, gap: gap) + "\n", at: paths.handoffsLog)
+            try OwnerOnly.appendToLog(Self.logLine(start: start.wall, end: now, gap: gap) + "\n", at: paths.handoffsLog)
         } catch {
             Log.error("handoffs.log write failed (code \((error as NSError).code))")
         }

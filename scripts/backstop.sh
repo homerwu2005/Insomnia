@@ -299,11 +299,44 @@ local_stamp() {
   fi
 }
 
+# Logs are optional. A failed append must never terminate a recovery under
+# set -e. Only the logging subprocess changes directory or opens a log fd.
 log() { # level message
-  "$MKDIR" -p "$LOG_DIR"
-  local message="$2" short_home='~/'
+  local message="$2" short_home='~/' stamp
   if [[ -n "${HOME:-}" ]]; then message="${message//"$HOME"\//$short_home}"; fi
-  printf '%s [%s] backstop: %s\n' "$(log_timestamp)" "$1" "$message" >> "$LOG"
+  stamp="$(log_timestamp)" || return 0
+  [[ ! -L "$LOG_DIR" ]] || return 0
+  "$MKDIR" -p "$LOG_DIR" 2>/dev/null || return 0
+  # macOS zsh exposes O_NOFOLLOW and O_NONBLOCK via sysopen. Pass data
+  # separately from the fixed program, including paths containing quotes.
+  /bin/zsh -dfc '
+    zmodload zsh/system && zmodload zsh/stat || exit 1
+    [[ ! -L $1 && -d $1 && -O $1 ]] && cd -P -- "$1" || exit 1
+    zstat -H dir . || exit 1
+    if (( dir[mode] & 8#77 )); then /bin/chmod go-rwx . || exit 1; fi
+    file=insomnia.log
+    typeset -i 10 fd
+    open_log() {
+      [[ ! -L $file && ( ! -e $file || ( -f $file && -O $file ) ) ]] || return 1
+      sysopen -a -o nofollow,nonblock,creat -m 600 -u fd "$file" || return 1
+      zstat -H held -f $fd || return 1
+      (( (held[mode] & 8#170000) == 8#100000 && held[nlink] == 1 && held[uid] == EUID )) || return 1
+      if (( held[mode] & 8#177 )); then /bin/chmod u-x,go-rwx "$file" || return 1; fi
+    }
+    open_log || exit 1
+    if (( held[size] > 1048576 )); then
+      # Coordinate rotation with OwnerOnly.swift without waiting for a lock.
+      /usr/bin/lockf -t 0 8 8>&$fd || exit 1
+      [[ ! -L $file && $file -ef /dev/fd/$fd && ! -L $file.1 ]] || exit 1
+      if [[ -e $file.1 ]]; then
+        [[ -f $file.1 && -O $file.1 ]] && zstat -H copy "$file.1" || exit 1
+        (( copy[nlink] == 1 )) || exit 1
+      fi
+      /bin/mv -f "$file" "$file.1" || exit 1
+      open_log || exit 1
+    fi
+    print -r -u $fd -- "$2"
+  ' insomnia-log "$LOG_DIR" "$stamp [$1] backstop: ${message//[[:cntrl:]]/ }" 2>/dev/null || :
 }
 
 # --- Idle ---------------------------------------------------------------------
@@ -349,16 +382,25 @@ fi
 # recovery treats as ended. A chmod that fails is logged as an error and
 # recovery goes on: a loose mode is no reason to leave the machine changed.
 tighten() { # path...
-  local p err
+  local p
   for p in "$@"; do
     if [[ -e "$p" && ! -L "$p" ]]; then
-      if ! err="$("$CHMOD" go-rwx "$p" 2>&1)"; then
-        log error "could not make $p owner-only: ${err:-chmod failed}" || true
+      if ! "$CHMOD" go-rwx "$p" 2>/dev/null; then
+        log error "could not make $p owner-only: chmod failed" || true
       fi
     fi
   done
 }
-tighten "$APP_SUPPORT" "$LOG_DIR" "$LOG" "$LOG.1" "$LOCK" "$STATE" "$SESSION"
+tighten "$APP_SUPPORT"
+if [[ -d "$LOG_DIR" && ! -L "$LOG_DIR" ]]; then
+  tighten "$LOG_DIR"
+  for log_file in "$LOG" "$LOG.1"; do
+    if [[ -f "$log_file" && -O "$log_file" && ! -L "$log_file" && "$("$STAT" -f %l "$log_file" 2>/dev/null)" == 1 ]]; then
+      tighten "$log_file"
+    fi
+  done
+fi
+tighten "$LOCK" "$STATE" "$SESSION"
 inode() { "$STAT" -f %i "$1" 2>/dev/null; }
 lock_shared=0
 if [[ -e /dev/fd/9 && -e "$LOCK" && -n "$(inode "$LOCK")" && "$(inode /dev/fd/9)" == "$(inode "$LOCK")" ]]; then
@@ -1330,7 +1372,7 @@ remove_owned() { # path...
 # binary may have resumed some of them before it went wrong; the next run
 # finds those running and clears them.
 resume_via_app() {
-  local n=${#app_pid[@]} k rc=0 valid=1 settled=1 expected=0 size line word excerpt="" p answer declared
+  local n=${#app_pid[@]} k rc=0 valid=1 settled=1 expected=0 size line word p answer declared
   local -a words
   words=()
   if [[ ! -x "$INSOMNIA_BIN" ]]; then
@@ -1348,7 +1390,7 @@ resume_via_app() {
   fi
   if [[ "$declared" != "$RESUME_FROZEN_VERSION" ]]; then
     for (( k = 0; k < n; k++ )); do
-      log error "pid ${app_pid[k]} needs the app binary for its microsecond identity check, but $INSOMNIA_INFO declares InsomniaResumeFrozenVersion '${declared}', not $RESUME_FROZEN_VERSION (an older or newer build); the binary was not run; kept, not signaled"
+      log error "pid ${app_pid[k]} needs the app binary for its microsecond identity check, but the app does not declare InsomniaResumeFrozenVersion $RESUME_FROZEN_VERSION; the binary was not run; kept, not signaled"
       failures+=("pid ${app_pid[k]} was not resumed: the installed app does not declare --resume-frozen version $RESUME_FROZEN_VERSION")
       keep_entry "${app_index[k]}"
     done
@@ -1389,7 +1431,6 @@ resume_via_app() {
   else
     answer="$app_answer_dir/out"
     size="$("$STAT" -f %z "$answer" 2>/dev/null || echo 0)"
-    excerpt="$("$HEAD" -c 200 "$answer" | "$TR" -c '[:print:]' ' ')"
     # A valid line is at most 24 bytes ("<10-digit pid> unverifiable\n").
     if (( size > n * 32 )); then
       valid=0
@@ -1413,7 +1454,7 @@ resume_via_app() {
   (( settled )) || expected=1
   (( rc == expected )) || valid=0
   if (( valid == 0 )); then
-    log error "unexpected answer from $INSOMNIA_BIN for pid(s) ${app_pid[*]} (exit $rc, output '$excerpt'); all kept, not signaled"
+    log error "unexpected answer from $INSOMNIA_BIN for pid(s) ${app_pid[*]} (exit $rc); all kept, not signaled"
     for (( k = 0; k < n; k++ )); do
       failures+=("pid ${app_pid[k]} was not resumed: unexpected answer from the app binary")
       keep_entry "${app_index[k]}"

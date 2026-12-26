@@ -15,8 +15,10 @@ enum BackstopCommand {
         do {
             try CodeRequirement.verify(codeAt: bundle, satisfies: arguments[1])
         } catch {
-            let reason = error.localizedDescription.replacingOccurrences(of: "\n", with: " ")
-            Log.error("backstop agent: \(bundle.path) does not satisfy the pinned code requirement; backstop.sh not run. Reinstall Insomnia (scripts/install.sh). \(reason)")
+            // Verification details may contain user paths and requirement text.
+            let reason = (error as? CodeRequirement.VerifyError)?.reason.hasPrefix("the requirement does not parse") == true
+                ? "the requirement does not parse" : "bundle verification failed"
+            Log.error("backstop agent: \(reason). Reinstall Insomnia (scripts/install.sh).")
             return 1
         }
         let command = ["/bin/bash", Paths.backstopScript(inBundle: bundle).path]

@@ -2027,7 +2027,7 @@ final class RecoveryScriptTests: XCTestCase {
             let label = version ?? "no key"
             XCTAssertNotEqual(r.status, 0, label)
             XCTAssertEqual(f.calls().filter { $0.hasPrefix("Insomnia ") }, [], "\(label): the binary ran")
-            XCTAssertTrue(f.log().contains("pid 5311 needs the app binary for its microsecond identity check, but \(f.appInfo.path) declares InsomniaResumeFrozenVersion"), "\(label): \(f.log())")
+            XCTAssertTrue(f.log().contains("pid 5311 needs the app binary for its microsecond identity check, but the app does not declare InsomniaResumeFrozenVersion"), "\(label): \(f.log())")
             XCTAssertTrue(r.stderr.contains("Uninstall stopped BEFORE removing anything"), "\(label): \(r.stderr)")
             XCTAssertTrue(r.stderr.contains("frozen processes are still journaled"), "\(label): \(r.stderr)")
             let entries = try XCTUnwrap(f.stateJSON()["frozenProcesses"] as? [[String: Any]], label)
@@ -2838,7 +2838,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(r.status, 0, r.stderr)
         XCTAssertEqual(fx.calls(), ["sudo -n \(fx.fakePmset) -a disablesleep 0"], "recovery went on after the failed chmod")
         XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
-        XCTAssertTrue(fx.log().contains("[error] backstop: could not make \(fx.state.path) owner-only: chmod: \(fx.state.path): Operation not permitted\n"), fx.log())
+        XCTAssertTrue(fx.log().contains("[error] backstop: could not make \(fx.state.path) owner-only: chmod failed\n"), fx.log())
         XCTAssertEqual(fx.log().components(separatedBy: "owner-only").count, 2, "only the failed path is reported: \(fx.log())")
     }
 
@@ -3924,10 +3924,9 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5105, label)
             XCTAssertEqual(try fx.stateJSON()["dockerFrozen"] as? Bool, true, label)
             XCTAssertTrue(fx.exists(fx.session), label)
-            XCTAssertTrue(fx.log().contains("unexpected answer from \(fx.fakeInsomnia.path) for pid(s) 5105 (exit \(status), output '"), "\(label): \(fx.log())")
+            XCTAssertTrue(fx.log().contains("unexpected answer from \(fx.fakeInsomnia.path) for pid(s) 5105 (exit \(status))"), "\(label): \(fx.log())")
         }
-        // Control characters are logged as spaces, on one line.
-        XCTAssertTrue(fx.log().contains("output '05105 resumed '"), fx.log())
+        XCTAssertFalse(fx.log().contains("05105 resumed"), fx.log())
     }
 
     /// Another boot session is settled by the shell: cleared without a
@@ -4175,7 +4174,7 @@ final class RecoveryScriptTests: XCTestCase {
         let cases: [(String, () throws -> Void)] = [
             ("no Info.plist", {}),
             ("no key", { try ScriptFixture.infoPlist(resumeFrozenVersion: nil).write(to: self.fx.appInfo, atomically: true, encoding: .utf8) }),
-            ("version 2", { try ScriptFixture.infoPlist(resumeFrozenVersion: "2").write(to: self.fx.appInfo, atomically: true, encoding: .utf8) }),
+            ("version mismatch", { try ScriptFixture.infoPlist(resumeFrozenVersion: "private-version").write(to: self.fx.appInfo, atomically: true, encoding: .utf8) }),
             ("a directory", { try FileManager.default.createDirectory(at: self.fx.appInfo, withIntermediateDirectories: false) }),
         ]
         for (label, setUp) in cases {
@@ -4189,7 +4188,8 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertNotEqual(r.status, 0, label)
             XCTAssertEqual(fx.calls(), [], "\(label): the binary ran")
             XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5310, label)
-            XCTAssertTrue(fx.log().contains("pid 5310 needs the app binary for its microsecond identity check, but \(fx.appInfo.path) declares InsomniaResumeFrozenVersion"), "\(label): \(fx.log())")
+            XCTAssertFalse(fx.log().contains("private-version"))
+            XCTAssertTrue(fx.log().contains("pid 5310 needs the app binary for its microsecond identity check, but the app does not declare InsomniaResumeFrozenVersion"), "\(label): \(fx.log())")
             XCTAssertTrue(try fx.lockIsFree(), label)
         }
     }
@@ -8993,5 +8993,96 @@ final class AppEncodedJournalScriptTests: XCTestCase {
             XCTAssertEqual(try f.stateJSON()["sleepDisabledByUs"] as? Bool, false, label)
             XCTAssertFalse(f.exists(f.session), label)
         }
+    }
+}
+
+final class LogRecoveryScriptTests: XCTestCase {
+    private var fx: ScriptFixture!
+
+    override func setUpWithError() throws {
+        // Exercise log failures independently of the short command-timeout
+        // fixtures. Launching the fake power tools can take over a second.
+        fx = try ScriptFixture(commandTimeout: 5)
+    }
+
+    override func tearDown() {
+        fx?.destroy()
+        fx = nil
+    }
+
+    private func recoverWithLogFixture() throws {
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        let result = try fx.run(fx.backstop)
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertTrue(fx.calls().contains { $0.hasSuffix("disablesleep 0") }, "recovery never ran")
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+    }
+
+    func testRecoveryWithLogDirectoryInPlaceOfFile() throws {
+        try FileManager.default.createDirectory(at: fx.logFile, withIntermediateDirectories: true)
+        try recoverWithLogFixture()
+    }
+
+    func testRecoveryWithReadOnlyLog() throws {
+        try FileManager.default.createDirectory(at: fx.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "untouched".write(to: fx.logFile, atomically: true, encoding: .utf8)
+        XCTAssertEqual(chmod(fx.logFile.path, 0o400), 0)
+        try recoverWithLogFixture()
+        XCTAssertEqual(try String(contentsOf: fx.logFile, encoding: .utf8), "untouched")
+    }
+
+    func testRecoveryWithLogSymlink() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: fx.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let target = fx.root.appendingPathComponent("unrelated")
+        try "untouched".write(to: target, atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(at: fx.logFile, withDestinationURL: target)
+        try recoverWithLogFixture()
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "untouched")
+    }
+
+    func testRecoveryWithLogDirectorySymlink() throws {
+        let fm = FileManager.default
+        let target = fx.root.appendingPathComponent("elsewhere")
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        let other = target.appendingPathComponent("insomnia.log")
+        try "untouched".write(to: other, atomically: true, encoding: .utf8)
+        XCTAssertEqual(chmod(other.path, 0o644), 0)
+        try fm.createSymbolicLink(at: fx.logFile.deletingLastPathComponent(), withDestinationURL: target)
+        try recoverWithLogFixture()
+        XCTAssertEqual(try String(contentsOf: other, encoding: .utf8), "untouched")
+        XCTAssertEqual(try fx.mode(other), 0o644)
+    }
+
+    func testRecoveryWithLogFIFO() throws {
+        try FileManager.default.createDirectory(at: fx.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertEqual(mkfifo(fx.logFile.path, 0o600), 0)
+        try recoverWithLogFixture()
+    }
+
+    func testRecoveryWithHardLinkedRetainedLogPreservesBothNames() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: fx.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 65, count: Int(OwnerOnly.maxLogBytes) + 1).write(to: fx.logFile)
+        let target = fx.root.appendingPathComponent("unrelated")
+        let previous = fx.logFile.appendingPathExtension("1")
+        try Data("original".utf8).write(to: target)
+        XCTAssertEqual(chmod(target.path, 0o644), 0)
+        try fm.linkItem(at: target, to: previous)
+        try recoverWithLogFixture()
+        XCTAssertEqual(try Data(contentsOf: previous), Data("original".utf8))
+        XCTAssertEqual(try fx.mode(target), 0o644)
+    }
+
+    func testRecoveryWithLogOverLimitRotatesIt() throws {
+        try FileManager.default.createDirectory(at: fx.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = Data(repeating: 65, count: Int(OwnerOnly.maxLogBytes) + 1)
+        try data.write(to: fx.logFile)
+        try recoverWithLogFixture()
+        let previous = fx.logFile.appendingPathExtension("1")
+        XCTAssertEqual(try Data(contentsOf: previous), data)
+        XCTAssertEqual(try fx.mode(previous), 0o600)
+        XCTAssertEqual(try fx.mode(fx.logFile), 0o600)
+        XCTAssertTrue(fx.log().contains("disablesleep 0 ok"))
     }
 }

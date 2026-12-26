@@ -8,7 +8,10 @@ During a session, Insomnia watches the default network path reported by
 macOS. If the session starts offline or the path becomes unavailable, it
 posts one notification. When a path becomes available, it posts the outage
 duration and records the start, end and duration in `handoffs.log`. The
-menu shows availability and the last gap. Allow notifications for Insomnia
+menu shows availability and the last gap. Duration includes time asleep
+and is independent of changes to the system clock. The recorded start and
+end times can therefore differ by more or less than the measured gap.
+Allow notifications for Insomnia
 in System Settings to see the alerts.
 
 A switch from Wi-Fi to Ethernet or a hotspot can keep the path available
@@ -76,13 +79,12 @@ leaves any access control list (ACL) on these files and folders as it is, so
 an ACL someone added, or one inherited from a parent folder, can still give
 another account access (`ls -le` shows it). The LaunchAgent plist and the installed
 scripts hold no private data and keep the modes the installer gives them.
-`insomnia.log` and `handoffs.log` are capped at 1 MiB: a
-log past the cap is renamed to `insomnia.log.1` or `handoffs.log.1`,
-replacing the previous copy, and a new file starts. The cap does not apply
-to a log you replace with a symlink. Insomnia writes through the link and
-never rotates it, since the rename would move the link and not the file it
-points to, and it logs that once. You set up the link, so trimming the file
-it points to is up to you.
+When a log exceeds 1 MiB, the next append attempts to keep the old file as
+`insomnia.log.1` or `handoffs.log.1` and start a fresh log. A busy or
+unwritable destination can delay rotation. Insomnia skips logging through
+a symlink at the log file or its directory. Log files must be regular files
+owned by the current user with only one hard link. A failed log write
+does not prevent the backstop from restoring sleep.
 
 Insomnia makes no network requests. It never checks for updates on its own
 or in response to a click. Clicking the version in Settings > General opens

@@ -93,7 +93,9 @@ file and explains how upgrades replace them.
    In **Workday** mode, starting turns on Workday mode: it runs Monday to
    Friday from 07:00 to the configured end hour (19:00 by default) in the
    OS time zone. It stays on until you stop it or quit;
-   each workday starts at 07:00 and ends at the configured hour.
+   automatic starts require an open lid. If you open the lid during the
+   window, the session can start for the remaining time. Insomnia rechecks
+   the lid and schedule while starting.
 2. **End early.** Double-click the eye or right-click the menu bar item and
    choose **End session**. Ending also closes Workday mode. The eye opens
    while a session runs and closes when it ends; Workday waiting is shown as
@@ -190,6 +192,8 @@ to undo them. The timer keeps counting down while the lid is closed.
   keep running or to freeze, and "All other apps" keeps running by default.
   Set to freeze, it still skips meeting, recording and dictation apps: Zoom,
   Teams, Webex, FaceTime, Wispr Flow, Granola, Otter, OBS and Loom.
+  If a selected app launched an Apple app, a configured agent, Insomnia or
+  Docker Desktop, freezing stops at that protected app and skips its helpers.
   Docker Desktop always stays running. Insomnia never queries containers
   or connects to the Docker socket.
 - **The screen can lock.** Off by default. With "Lock the screen" on in
@@ -241,6 +245,8 @@ During a session Insomnia shows network availability in the menu and sends
 a notification when connectivity is lost or restored. It observes the
 default macOS network path without contacting a test server. A usable path
 does not guarantee that a particular website or agent is reachable.
+Changing the system clock during an outage leaves its measured duration
+unchanged.
 
 Manage Wi-Fi and hotspot Auto-Join in **System Settings → Wi-Fi**. Insomnia
 does not read, save or delete Keychain passwords, request Location Services,
@@ -273,7 +279,8 @@ in `~/Library/Logs/Insomnia/`. Insomnia sets both folders and their files to
 owner-only permissions. It leaves symlinks and access control lists (ACLs,
 extra per-account permission entries) as they are, so another account can
 still have access through one. New log entries omit network names and audio
-device names. Check logs before sharing them. They can
+device names. If a log cannot be safely written, recovery still runs.
+Check logs before sharing them. They can
 still include process IDs, paths and timestamps. Older entries are unchanged. If `config.json`
 cannot be decoded, Insomnia keeps the original as
 `config.json.unreadable-<time>` and starts with defaults.

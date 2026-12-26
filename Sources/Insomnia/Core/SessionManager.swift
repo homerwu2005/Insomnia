@@ -1450,7 +1450,7 @@ final class SessionManager {
                 return true
             }
         } catch {
-            Log.error("could not read low power mode after the power command; ownership kept in the journal and checked again in \(Int(recoveryRetryDelay)) s: \(error.localizedDescription)")
+            Log.error(Log.commandFailure("could not read low power mode after the power command; ownership kept in the journal and checked again in \(Int(recoveryRetryDelay)) s", error))
             return false
         }
         do {
@@ -1459,7 +1459,7 @@ final class SessionManager {
             stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
             return true
         } catch {
-            Log.error("low power mode reads off after the power command, but lowpowermode 0 failed; ownership kept in the journal and checked again in \(Int(recoveryRetryDelay)) s: \(error.localizedDescription)")
+            Log.error(Log.commandFailure("low power mode reads off after the power command, but lowpowermode 0 failed; ownership kept in the journal and checked again in \(Int(recoveryRetryDelay)) s", error))
             return false
         }
         let cleared = clearLowPowerOwnership("low power mode confirmed off after the power command")
@@ -1584,13 +1584,25 @@ final class SessionManager {
             || pendingEnd != nil
     }
 
-    /// Whether `now` is inside the active Workday start window with the lid
-    /// open.
-    private func isWorkdayStartWindowOpen(at now: Date) -> Bool {
+    /// Remaining duration for an eligible automatic start with the lid open.
+    private func workdayDuration(at now: Date) -> TimeInterval? {
         guard let remaining = SessionMath.workdayRemaining(
             now: now, endHour: config.workdayEndHour, timeZone: workdayTimeZone()
-        ), remaining >= SessionMath.minimumDuration, clamshell() == false else { return false }
-        return true
+        ), remaining >= SessionMath.minimumDuration, clamshell() == false else { return nil }
+        return remaining
+    }
+
+    /// Do not publish a stale deadline after waiting on launchd or pmset.
+    /// The saved session must still fit the current local window and duration cap.
+    private func workdayStartStillValid(_ proposed: Session, generation: Int) -> Bool {
+        let now = clock()
+        guard !workdayStartInvalidated(generation: generation),
+              now >= proposed.startedAt, now < proposed.endsAt, clamshell() == false,
+              let remaining = SessionMath.workdayRemaining(
+                  now: now, endHour: config.workdayEndHour, timeZone: workdayTimeZone()
+              ) else { return false }
+        let deadline = min(now.addingTimeInterval(remaining), proposed.startedAt.addingTimeInterval(config.maxDuration))
+        return abs(proposed.endsAt.timeIntervalSince(deadline)) < 0.001
     }
 
     /// Re-check the window after settings change, lid open, wake or timer.
@@ -1598,10 +1610,7 @@ final class SessionManager {
         guard workdayModeEnabled, config.defaultEndsWorkday, !quitRequested else { return }
         guard session == nil, pendingEnd == nil, !isEnding, !workdayStartPending else { return }
         let now = clock()
-        let zone = workdayTimeZone()
-        guard let remaining = SessionMath.workdayRemaining(
-            now: now, endHour: config.workdayEndHour, timeZone: zone
-        ), remaining >= SessionMath.minimumDuration, clamshell() == false else {
+        guard let remaining = workdayDuration(at: now) else {
             scheduleNextWorkdayStart(after: now)
             return
         }
@@ -1620,7 +1629,7 @@ final class SessionManager {
                   self.pendingEnd == nil,
                   !self.isEnding else { return }
             let after = self.clock()
-            if started || !self.isWorkdayStartWindowOpen(at: after) {
+            if started || self.workdayDuration(at: after) == nil {
                 self.workdayRetryCount = 0
                 self.scheduleNextWorkdayStart(after: after)
                 return
@@ -1727,7 +1736,15 @@ final class SessionManager {
             return false
         }
         let now = clock()
-        let new = SessionMath.newSession(now: now, duration: duration, maxDuration: config.maxDuration)
+        // A queued automatic start may have waited for the recovery lock.
+        let requested: TimeInterval
+        if workdayGeneration != nil {
+            guard let remaining = workdayDuration(at: now) else { return false }
+            requested = remaining
+        } else {
+            requested = duration
+        }
+        let new = SessionMath.newSession(now: now, duration: requested, maxDuration: config.maxDuration)
         // What was on disk before this attempt, read under the lock. A
         // rollback puts exactly this back: an entry an earlier failed restore
         // left behind is evidence, not something this start may clear.
@@ -1760,12 +1777,13 @@ final class SessionManager {
             try await backstop.arm()
         } catch {
             rollBackStart(journal: journalBefore, session: sessionBefore)
-            fail(L10n.tr("could not arm backstop: %@", error.localizedDescription))
+            fail(L10n.tr("could not arm backstop: %@", error.localizedDescription),
+                 logMessage: Log.commandFailure("could not arm backstop", error))
             return false
         }
-        if let workdayGeneration, workdayStartInvalidated(generation: workdayGeneration) {
+        if let workdayGeneration, !workdayStartStillValid(new, generation: workdayGeneration) {
             rollBackStart(journal: journalBefore, session: sessionBefore)
-            Log.info("workday start abandoned before disabling sleep: workday mode closed meanwhile")
+            Log.info("workday start abandoned before disabling sleep: workday start no longer valid")
             return false
         }
         guard endTicket == ticket else {
@@ -1784,7 +1802,8 @@ final class SessionManager {
             stopTransaction(for: still, thenEnd: .startFailed)
             return false
         } catch {
-            fail(L10n.tr("could not disable sleep: %@", error.localizedDescription))
+            fail(L10n.tr("could not disable sleep: %@", error.localizedDescription),
+                 logMessage: Log.commandFailure("could not disable sleep", error))
             _ = await performEnd(reason: .startFailed)
             return false
         }
@@ -1795,10 +1814,10 @@ final class SessionManager {
             Log.info("start abandoned after disabling sleep: end requested meanwhile; journal left for it")
             return false
         }
-        if let workdayGeneration, workdayStartInvalidated(generation: workdayGeneration) {
+        if let workdayGeneration, !workdayStartStillValid(new, generation: workdayGeneration) {
             // No end was requested for this cancellation, so nothing else
             // would restore the sleep just disabled or remove session.json.
-            Log.info("workday start abandoned after disabling sleep: workday mode closed meanwhile; undoing the start")
+            Log.info("workday start abandoned after disabling sleep: workday start no longer valid; undoing the start")
             _ = await performEnd(reason: .startFailed)
             return false
         }
@@ -1811,7 +1830,7 @@ final class SessionManager {
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
-        Log.info("session started until \(localTime(new.endsAt)) (\(Int(duration))s requested)")
+        Log.info("session started until \(localTime(new.endsAt)) (\(Int(requested))s requested)")
         await armDeadline(new.endsAt)
         applyAppNapInJournal()
         endRequestedSinceStart = false
@@ -2036,11 +2055,11 @@ final class SessionManager {
             closedLidSleepRefusals += 1
             if closedLidSleepRefusals >= Self.closedLidSleepRefusalLimit {
                 dropClosedLidSleep()
-                Log.error("session end with the lid closed: sleep request refused \(closedLidSleepRefusals) times, so Insomnia stops asking and a quit no longer waits for it: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("session end with the lid closed: sleep request refused \(closedLidSleepRefusals) times, so Insomnia stops asking and a quit no longer waits for it", error))
                 return
             }
             if !retrying {
-                Log.error("session end with the lid closed: sleep request refused (\(closedLidSleepRefusals) of \(Self.closedLidSleepRefusalLimit)), asking again every \(Int(recoveryRetryDelay)) s: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("session end with the lid closed: sleep request refused (\(closedLidSleepRefusals) of \(Self.closedLidSleepRefusalLimit)), asking again every \(Int(recoveryRetryDelay)) s", error))
             }
             askForClosedLidSleepLater(retrying: true)
         }
@@ -2163,7 +2182,8 @@ final class SessionManager {
                     try await backstop.arm()
                 } catch {
                     armed = false
-                    fail(L10n.tr("recovery agent could not be confirmed: %@", error.localizedDescription))
+                    fail(L10n.tr("recovery agent could not be confirmed: %@", error.localizedDescription),
+                         logMessage: Log.commandFailure("recovery agent could not be confirmed", error))
                 }
             }
             if let retainedBecause {
@@ -2339,7 +2359,7 @@ final class SessionManager {
                     return false
                 }
             } catch {
-                Log.error("could not read low power mode; not enabling it: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("could not read low power mode; not enabling it", error))
                 return false
             }
             guard endTicket == ticket else { return false }
@@ -2368,7 +2388,8 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil)
                 return false
             } catch {
-                fail(L10n.tr("could not enable low power mode: %@", error.localizedDescription))
+                fail(L10n.tr("could not enable low power mode: %@", error.localizedDescription),
+                     logMessage: Log.commandFailure("could not enable low power mode", error))
                 do {
                     try await sleepGuard.setLowPowerMode(false)
                     clearLowPowerOwnership("low power mode switched off after the failed enable")
@@ -2379,8 +2400,9 @@ final class SessionManager {
                     // (`performLowPowerCheck`).
                     stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
                 } catch {
-                    fail(L10n.tr("low power mode may be on and could not be switched off: %@; kept in the journal to retry", error.localizedDescription))
-                    do { try await backstop.arm() } catch { Log.error("recovery agent could not be confirmed: \(error.localizedDescription)") }
+                    fail(L10n.tr("low power mode may be on and could not be switched off: %@; kept in the journal to retry", error.localizedDescription),
+                         logMessage: Log.commandFailure("low power mode may be on and could not be switched off", error))
+                    do { try await backstop.arm() } catch { Log.error(Log.commandFailure("recovery agent could not be confirmed", error)) }
                 }
                 return false
             }
@@ -2409,7 +2431,7 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
                 return false
             } catch {
-                Log.error("could not disable low power mode: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("could not disable low power mode", error))
                 return false
             }
         }
@@ -2436,7 +2458,7 @@ final class SessionManager {
                 Log.info("low power mode, journaled as ours before the Mac last started, reads off; it may have gone off only a moment ago, with the panel still on its way back, so it is switched off as ours in this boot")
             }
         } catch {
-            Log.error("could not read low power mode, journaled as ours before the Mac last started; it is switched off as ours in this boot: \(error.localizedDescription)")
+            Log.error(Log.commandFailure("could not read low power mode, journaled as ours before the Mac last started; it is switched off as ours in this boot", error))
         }
     }
 
@@ -2474,7 +2496,8 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil, undoes: .sleepRestored)
                 return still.command
             } catch {
-                fail(L10n.tr("could not restore sleep: %@", error.localizedDescription))
+                fail(L10n.tr("could not restore sleep: %@", error.localizedDescription),
+                     logMessage: Log.commandFailure("could not restore sleep", error))
             }
         }
 
@@ -2491,7 +2514,8 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
                 return still.command
             } catch {
-                fail(L10n.tr("could not clear low power mode: %@", error.localizedDescription))
+                fail(L10n.tr("could not clear low power mode: %@", error.localizedDescription),
+                     logMessage: Log.commandFailure("could not clear low power mode", error))
             }
         } else if effectiveState.displayRestoredUnderLowPower != nil {
             dropDisplayWrite(reason: "the mode was cleared by someone else")
@@ -3430,7 +3454,8 @@ final class SessionManager {
             do {
                 try await backstop.arm()
             } catch {
-                fail(L10n.tr("could not arm recovery agent for the session on disk: %@; ending it", error.localizedDescription))
+                fail(L10n.tr("could not arm recovery agent for the session on disk: %@; ending it", error.localizedDescription),
+                     logMessage: Log.commandFailure("could not arm recovery agent for the session on disk", error))
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
@@ -3456,7 +3481,8 @@ final class SessionManager {
                 stopTransaction(for: still, thenEnd: .recoveryUnavailable)
                 return
             } catch {
-                fail(L10n.tr("could not re-apply sleep guard: %@; ending session", error.localizedDescription))
+                fail(L10n.tr("could not re-apply sleep guard: %@; ending session", error.localizedDescription),
+                     logMessage: Log.commandFailure("could not re-apply sleep guard", error))
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
@@ -3556,7 +3582,7 @@ final class SessionManager {
                 }
             }
         } catch {
-            Log.error("reconcile: sleep check failed: \(error.localizedDescription)")
+            Log.error(Log.commandFailure("reconcile: sleep check failed", error))
         }
     }
 
@@ -3723,7 +3749,7 @@ final class SessionManager {
                 return
             }
         } catch {
-            Log.error("sleep check failed: \(error.localizedDescription)")
+            Log.error(Log.commandFailure("sleep check failed", error))
             return
         }
         let ticket = endTicket
@@ -3738,7 +3764,7 @@ final class SessionManager {
                 // An end, a quit or the deadline that came while the
                 // read ran puts sleep back on anyway; nothing to warn of.
                 guard self.maySetSleepAgain(since: ticket) else { return }
-                self.reportSleepNotHeld("SleepDisabled read 0, then could not be read again: \(error.localizedDescription)")
+                self.reportSleepNotHeld(Log.commandFailure("SleepDisabled read 0, then could not be read again", error))
                 return
             }
             // End or Quit can be asked for, and the deadline can pass,
@@ -3765,7 +3791,7 @@ final class SessionManager {
                 if warn { self.reportSleepNotHeld(still.localizedDescription) }
             } catch {
                 guard self.maySetSleepAgain(since: ticket) else { return }
-                self.reportSleepNotHeld(error.localizedDescription)
+                self.reportSleepNotHeld(Log.commandFailure("could not re-apply sleep guard", error))
             }
         }
         // Refused before the read under the lock. An end asked for
@@ -3832,7 +3858,7 @@ final class SessionManager {
         do {
             if try await sleepGuard.isSleepDisabled() { return }
         } catch {
-            Log.error("foreign sleep recheck failed, keeping the warning: \(error.localizedDescription)")
+            Log.error(Log.commandFailure("foreign sleep recheck failed, keeping the warning", error))
             return
         }
         guard foreignSleepWarning != nil else { return }

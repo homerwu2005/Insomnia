@@ -47,7 +47,7 @@ final class Notifier: Notifying, @unchecked Sendable {
         guard first else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
             if let error {
-                Log.error("notification authorization failed: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("notification authorization failed", error))
             }
             self?.lock.withLock { self?.authorized = granted }
             Log.info("notification authorization \(granted ? "granted" : "denied")")
@@ -65,7 +65,7 @@ final class Notifier: Notifying, @unchecked Sendable {
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
-                Log.error("notification post failed: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("notification post failed", error))
             }
         }
     }

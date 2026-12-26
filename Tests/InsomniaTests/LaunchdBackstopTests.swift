@@ -343,11 +343,13 @@ final class LaunchdBackstopTests: XCTestCase {
         let exec = try XCTUnwrap(p.range(of: #"&& exec /bin/bash "$2/Contents/Resources/backstop.sh""#))
         XCTAssertLessThan(verify.lowerBound, exec.lowerBound, "exec must follow a successful verify")
         XCTAssertTrue(p.hasSuffix("; exit 1"), "a failed verification ends the program: \(p)")
-        XCTAssertTrue(p.contains(#">> "$HOME/Library/Logs/Insomnia/insomnia.log""#), "the refusal is logged where the app logs")
+        XCTAssertTrue(p.contains("sysopen -a -o nofollow,nonblock,creat"))
+        XCTAssertTrue(p.contains("$HOME/Library/Logs/Insomnia"))
+        XCTAssertFalse(p.contains("2>&1)"), "do not capture raw codesign output")
         XCTAssertFalse(p.contains("'"), "install.sh holds the program in single quotes")
         XCTAssertFalse(p.contains("\n"), "one line, so install.sh's AGENT_PROGRAM line stays one line")
         XCTAssertTrue(p.contains(#"/bin/date +%Y-%m-%d\ %H:%M:%S"#), "the refusal line uses a short local date-time: \(p)")
-        XCTAssertFalse(p.contains("%z"), "the refusal line has no UTC offset: \(p)")
+        XCTAssertFalse(p.contains("%S%z") || p.contains("%S %z"), "the refusal line has no UTC offset: \(p)")
         XCTAssertFalse(p.contains("/bin/date -u"), "the refusal line is not UTC: \(p)")
 
 

@@ -97,6 +97,11 @@ The defaults are worth knowing:
   Otter, OBS and Loom. Freezing one ends the call, the recording or the
   meeting notes when the lid closes. Setting one to freeze in Edit Apps
   still freezes it, except FaceTime, which is an Apple app.
+- **Apps launched by other apps** keep their protection. The freeze list
+  cannot indirectly pause an Apple app, a configured agent, Docker Desktop
+  or Insomnia by selecting its parent. The same protection covers their
+  helpers. In automatic mode it also applies to built-in protected apps
+  unless you explicitly select them for freezing.
 - **Docker Desktop** stays running even if an old freeze list names it.
   Insomnia ignores the retired idle-pause setting and never calls the Docker
   CLI or opens its socket. The recovery process can still resume verified

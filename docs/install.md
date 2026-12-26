@@ -47,7 +47,7 @@ the Command Line Tools or Xcode removes them too.
 | `~/Applications/Insomnia.app` | The menu bar app, with `backstop.sh` sealed inside it at `Contents/Resources` |
 | `~/Library/Application Support/Insomnia/` | Configuration and the session/recovery journals |
 | `~/Library/LaunchAgents/com.insomnia.backstop.plist` | Per-user recovery agent: verifies the app's code signature, then runs the sealed `backstop.sh` |
-| `~/Library/Logs/Insomnia/` | `insomnia.log` and `handoffs.log`, each capped at 1 MiB with one older copy kept as `.1`, unless you replace it with a symlink |
+| `~/Library/Logs/Insomnia/` | `insomnia.log` and `handoffs.log`, rotation after 1 MiB with one older copy as `.1`. Symlinked logs are skipped |
 | `/etc/sudoers.d/insomnia` | Permission for the four commands below |
 
 ```text
