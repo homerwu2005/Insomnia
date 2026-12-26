@@ -624,8 +624,8 @@ final class SessionManager {
         guard workdayModeEnabled else { return .off }
         if workdayStartPending && session == nil { return .starting }
         switch workdayCheck {
-        case let .retry(date): return .retry(date)
-        case let .lidRetry(date): return .lidRetry(date)
+        case let .retry(date) where session == nil && date > now: return .retry(date)
+        case let .lidRetry(date) where session == nil && date > now: return .lidRetry(date)
         case let .start(date) where date > now: return .next(date)
         default: return .waiting
         }
@@ -1576,9 +1576,9 @@ final class SessionManager {
         case .off: return "no session is running"
         case .starting: return "workday starting"
         case let .lidRetry(date):
-            return "workday lid state unknown; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))"
+            return "workday lid state unknown; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone))"
         case let .retry(date):
-            return "workday start failed; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))"
+            return "workday start failed; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone))"
         case let .next(date):
             return "workday waiting until \(SessionMath.formatLocalDateTime(date, timeZone: zone))"
         case .waiting:
@@ -1893,7 +1893,7 @@ final class SessionManager {
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
-        Log.info("session started until \(localTime(new.endsAt)) (\(Int(requested))s requested)")
+        Log.info("session started until \(SessionMath.formatLocalDateTime(new.endsAt, includeSeconds: true)) (\(Int(requested))s requested)")
         await armDeadline(new.endsAt)
         applyAppNapInJournal()
         endRequestedSinceStart = false
@@ -3539,7 +3539,7 @@ final class SessionManager {
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
-            Log.info("reconcile: session valid until \(localTime(s.endsAt))")
+            Log.info("reconcile: session valid until \(SessionMath.formatLocalDateTime(s.endsAt, includeSeconds: true))")
             if !state.lowPowerSetByUs, state.displayRestoredUnderLowPower != nil {
                 dropDisplayWrite(reason: "the mode is not ours")
             }
@@ -4250,8 +4250,10 @@ final class SessionManager {
             errors.append(L10n.tr("could not mark the %@ for retry: %@; it still counts as not restored, and Insomnia retries it itself until the journal takes the change", what, error.localizedDescription))
         }
     }
+    /// Short local date-time (`yyyy-MM-dd HH:mm`) for user-visible text.
+    /// Log lines that want seconds call `formatLocalDateTime(..., includeSeconds: true)`.
     private func localTime(_ d: Date) -> String {
-        SessionMath.formatLocalDateTime(d, includeSeconds: true)
+        SessionMath.formatLocalDateTime(d)
     }
 
     static var incompleteTitle: String { L10n.tr("Restore incomplete") }

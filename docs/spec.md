@@ -182,7 +182,9 @@ recovery; newly written journals use `frozenProcesses`.
   During a pending automatic start they show “Workday starting” and
   `workday starting`, respectively. An unavailable lid reading has a
   distinct CLI status of `workday lid state unknown; retry at …`.
-  Retry timestamps include seconds. Without a compatible running app it reads only
+  Retry timestamps use the same short local format (`yyyy-MM-dd HH:mm`) as
+  the rest of the UI, and are shown only while no session runs and the retry
+  is still in the future. Without a compatible running app it reads only
   session.json. Workday mode is never persisted. The
   file is the same trust boundary as config.json: only this user can write
   the directory, and anyone who can write it already controls the app. The

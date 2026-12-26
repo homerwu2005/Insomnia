@@ -326,7 +326,8 @@ final class StatusItemController: NSObject {
         Self.menuItems(manager: manager, status: status, now: clock())
     }
 
-    /// Show the scheduled Workday check in local time, including seconds for short retries.
+    /// Show the scheduled Workday check in the same short local format as the
+    /// rest of the UI (`yyyy-MM-dd HH:mm`).
     static func workdayStatus(manager: SessionManager, now: Date) -> String? {
         let zone = manager.workdayTimeZone()
         switch manager.workdayStatus(at: now) {
@@ -334,9 +335,9 @@ final class StatusItemController: NSObject {
         case .starting: return L10n.tr("Workday starting")
         case .waiting: return L10n.tr("Workday waiting")
         case let .lidRetry(date):
-            return L10n.tr("Workday lid state unknown · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))
+            return L10n.tr("Workday lid state unknown · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone))
         case let .retry(date):
-            return L10n.tr("Workday start failed · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))
+            return L10n.tr("Workday start failed · retry at %@", SessionMath.formatLocalDateTime(date, timeZone: zone))
         case let .next(date):
             return L10n.tr("Workday on · next %@", SessionMath.formatLocalDateTime(date, timeZone: zone))
         }

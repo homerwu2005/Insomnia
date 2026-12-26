@@ -171,14 +171,14 @@ final class WorkdayRaceTests: XCTestCase {
         XCTAssertFalse(h.guardFake.sleepDisabled)
         XCTAssertNil(try h.store.loadSession())
         XCTAssertEqual(scheduler.scheduledDates.first, monday.addingTimeInterval(SessionManager.workdayStartRetryDelay))
-        XCTAssertEqual(m.commandStatus, "workday start failed; retry at 2026-12-21 10:00:30")
+        XCTAssertEqual(m.commandStatus, "workday start failed; retry at 2026-12-21 10:00")
         withLanguage(.chinese) {
             XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: monday),
-                           "工作日启动失败 · 将于 2026-12-21 10:00:30 重试")
+                           "工作日启动失败 · 将于 2026-12-21 10:00 重试")
         }
         withLanguage(.english) {
             XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: monday),
-                           "Workday start failed · retry at 2026-12-21 10:00:30")
+                           "Workday start failed · retry at 2026-12-21 10:00")
         }
         XCTAssertNotEqual(
             scheduler.scheduledDates.first,
@@ -196,6 +196,37 @@ final class WorkdayRaceTests: XCTestCase {
             XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now),
                            "Workday on · next 2026-12-22 07:00")
         }
+    }
+
+    /// A manual start while a Workday retry is pending must not leave a
+    /// stale "retry at" line in the menu or CLI, even before the retry timer
+    /// has fired or after its time has passed.
+    func testManualStartHidesPendingWorkdayRetry() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clock.now = Self.monday(10)
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        h.backstop.failArm = true
+        m.startWorkdayMode()
+        let retry = h.clock.now.addingTimeInterval(SessionManager.workdayStartRetryDelay)
+        let retried = await waitUntil { m.workdayCheck == .retry(retry) }
+        XCTAssertTrue(retried)
+
+        h.backstop.failArm = false
+        await m.start(duration: 3600)
+        XCTAssertNotNil(m.session)
+        XCTAssertEqual(m.workdayStatus(at: h.clock.now), .waiting)
+        XCTAssertTrue(m.commandStatus.hasPrefix("running until"))
+        withLanguage(.english) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now),
+                           "Workday waiting")
+        }
+
+        h.clock.advance(SessionManager.workdayStartRetryDelay + 1)
+        XCTAssertEqual(m.workdayStatus(at: h.clock.now), .waiting)
+        XCTAssertTrue(m.commandStatus.hasPrefix("running until"))
     }
 
     /// Exhausting the short-retry budget gives up on today's window, but the
@@ -361,10 +392,10 @@ extension WorkdayRaceTests {
         m.startWorkdayMode()
         let retry = h.clock.now.addingTimeInterval(SessionManager.workdayStartRetryDelay)
         XCTAssertEqual(scheduler.scheduledDates, [retry])
-        XCTAssertEqual(m.commandStatus, "workday lid state unknown; retry at 2026-12-21 10:00:30")
+        XCTAssertEqual(m.commandStatus, "workday lid state unknown; retry at 2026-12-21 10:00")
         withLanguage(.chinese) {
             XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now),
-                           "无法读取开合盖状态 · 将于 2026-12-21 10:00:30 重试")
+                           "无法读取开合盖状态 · 将于 2026-12-21 10:00 重试")
         }
         h.clock.advance(5)
         m.displaysAsleepChanged(false)

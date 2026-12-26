@@ -40,8 +40,9 @@ enum Log {
     /// An external error can contain control characters.
     /// Keep each message on one line in the plain-text
     /// file and make ANSI, bidi and other control characters visible, so a
-    /// message cannot repaint a terminal or spoof a line. The unified log
-    /// still receives the original private message above.
+    /// message cannot repaint a terminal or spoof a line. Both sinks receive
+    /// the same home-abbreviated message above; only the plain-text file gets
+    /// this escaping, and the unified log marks its body private.
     static func escapedForFile(_ message: String) -> String {
         var result = ""
         for scalar in message.unicodeScalars {

@@ -143,11 +143,12 @@ file and explains how upgrades replace them.
    `workday waiting until 2026-12-21 07:00`. While an automatic start is
    in progress the CLI reports `workday starting` and the menu shows
    **Workday starting**. If an automatic start fails,
-   the menu and CLI show the same local retry time down to the second,
-   for example `workday start failed; retry at 2026-12-21 10:00:30`.
+   the menu and CLI show the same short local retry time
+   (`yyyy-MM-dd HH:mm`), for example `workday start failed; retry at 2026-12-21 10:00`.
    A failed lid reading shows `workday lid state unknown; retry at …`
    with the same local retry time as the menu. Unrelated settings changes
-   leave the retry time unchanged.
+   leave the retry time unchanged, and a retry is not shown while a session
+   runs or after its time has passed.
    With both off, the result is
    `no session is running`. When no compatible app is running, the command
    reads the saved session only. Workday mode ends when the app quits.
