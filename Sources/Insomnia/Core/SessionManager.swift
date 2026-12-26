@@ -144,6 +144,41 @@ final class RunLoopWorkdayScheduler: WorkdayScheduling {
 final class SessionManager {
     private(set) var session: Session?
     private(set) var state: RuntimeState
+    private(set) var configSaveError: String?
+    @ObservationIgnored private var configBackupPending = false
+    @ObservationIgnored private var legacyBackupPending = false
+
+    /// Only publish edits after rename. Failed directory sync affects durability,
+    /// but the new file is already visible to subsequent readers.
+    @discardableResult
+    func persistConfig(_ candidate: Config) -> Bool {
+        do {
+            if configBackupPending {
+                try store.preservePendingConfig(now: clock())
+                configBackupPending = false
+            }
+            if legacyBackupPending {
+                try store.preserveLegacyConfig(now: clock())
+                legacyBackupPending = false
+            }
+            try store.saveConfig(candidate)
+            configSaveError = nil
+            return true
+        } catch StoreError.syncDirectory {
+            reportConfigError(L10n.tr("Settings changed, but could not be flushed to disk."))
+            return true
+        } catch {
+            reportConfigError(L10n.tr("Could not save settings. Check config.json and its permissions, then try again."))
+            return false
+        }
+    }
+
+    private func reportConfigError(_ message: String) {
+        configSaveError = message
+        Log.error(message)
+        notifier.post(title: L10n.tr("Settings save warning"), body: message)
+    }
+
     /// Settings writes every change through here. A change to an input of
     /// the floor rules calls `floorInputsChanged`, so it applies now rather
     /// than at the next battery, thermal or lid event.
@@ -848,6 +883,7 @@ final class SessionManager {
                 Log.error("config.json: \(message)")
                 notifier.post(title: Self.configFileTitle, body: message)
             } catch {
+                configBackupPending = true
                 Log.error("config.json: could not move the unreadable file aside (\(error.localizedDescription)); using defaults in memory and leaving the file untouched")
             }
         }
@@ -862,31 +898,25 @@ final class SessionManager {
             if earlierBuild {
                 corrections.append("lid-close update: " + (lidClose.map(\.changes) ?? "nothing to change"))
             }
-            if !corrections.isEmpty {
-                let change = corrections.joined(separator: "; ")
-                do {
-                    try store.saveConfig(c)
-                    Log.info("config.json: \(change); saved")
-                } catch {
-                    // The corrections apply in memory either way; the file
-                    // stays as it was and is corrected again next launch.
-                    Log.error("config.json: \(change); could not save the correction: \(error.localizedDescription)")
-                }
-            }
             self.config = c
             L10n.language = config.language
             self.pendingLidCloseNotice = lidClose
+            legacyBackupPending = c.hasOversizedList
+            if !corrections.isEmpty {
+                let change = corrections.joined(separator: "; ")
+                if persistConfig(c) {
+                    Log.info("config.json: \(change); saved")
+                } else {
+                    Log.error("config.json: \(change); could not save the correction: settings file unchanged")
+                }
+            }
         } else {
             // A fresh install gets defaults on disk. A corrupt file whose
             // original could not be moved aside is never overwritten.
             self.config = Config()
             L10n.language = config.language
             if configLoadError == nil || configMovedAside {
-                do {
-                    try store.saveConfig(self.config)
-                } catch {
-                    Log.error("config.json: could not save defaults: \(error.localizedDescription)")
-                }
+                persistConfig(self.config)
             }
         }
         do {
@@ -3435,15 +3465,9 @@ final class SessionManager {
 
     /// Settings' Dismiss on the lid-close update line. Saved to config.json,
     /// whose mark keeps the update from running again, so the line stays
-    /// gone after a relaunch. A failed save leaves it dismissed for this run.
+    /// gone after a relaunch. Keep the notice visible if saving fails.
     func dismissLidCloseNotice() {
-        guard config.lidCloseDefaultsNotice != nil else { return }
-        config.lidCloseDefaultsNotice = nil
-        do {
-            try store.saveConfig(config)
-        } catch {
-            Log.error("could not save config: \(error.localizedDescription)")
-        }
+        updateConfig { $0.lidCloseDefaultsNotice = nil }
     }
 
     private func performReconcile() async {

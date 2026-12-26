@@ -148,6 +148,7 @@ struct Config: Codable, Equatable, Sendable {
     static let maxDurationMax: TimeInterval = 365 * 24 * 3600
     static let maxPresetCount = 32
     static let maxListCount = 128
+    var hasOversizedList: Bool { max(agentList.count, freezeList.count) > Self.maxListCount }
     static let maxIdentifierLength = 256
     static let maxTextLength = 512
 
@@ -237,7 +238,7 @@ struct Config: Codable, Equatable, Sendable {
         guard let decoded else { return fallback }
         return decoded.compactMap {
             Config.boundedText($0, fallback: nil, limit: Config.maxIdentifierLength)
-        }.filter { !$0.isEmpty }.prefix(Config.maxListCount).map { $0 }
+        }.filter { !$0.isEmpty }
     }
 
     init(from decoder: Decoder) throws {
@@ -308,6 +309,10 @@ struct Config: Codable, Equatable, Sendable {
             decode(.agentList, fallback: d.agentList),
             fallback: d.agentList
         )
+        // Retain legacy entries within a bounded migration window.
+        guard max(agentList.count, freezeList.count) <= 1024 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "app list too large"))
+        }
         disableAppNapForAgents = decode(.disableAppNapForAgents, fallback: d.disableAppNapForAgents)
         lowPowerFloor = decode(.lowPowerFloor, fallback: d.lowPowerFloor)
         endFloor = decode(.endFloor, fallback: d.endFloor)

@@ -80,15 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // renews on every run: register again if the flag is on, macOS no
         // longer reports the item and the install changed; follow the user
         // if they removed the item for the install macOS had on file.
-        var config = manager.config
-        if loginItem.healAtLaunch(config: &config) {
-            manager.config = config
-            do {
-                try manager.store.saveConfig(config)
-            } catch {
-                Log.error("could not save config after the launch at login check: \(error.localizedDescription)")
-            }
-        }
+        loginItem.healAtLaunch(manager: manager)
         let settings = SettingsWindow { [manager, loginItem] in
             SettingsView(
                 manager: manager,

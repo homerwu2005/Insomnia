@@ -585,8 +585,14 @@ step "Creating $APP_SUPPORT, $LOG_DIR and $LAUNCH_AGENTS"
 #    replaced, so every party keeps locking the same inode.
 step "Taking the recovery lock"
 LOCK="$APP_SUPPORT/.recovery.lock"
-if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]]; then
-  echo "Refusing a symlink in the recovery files. Check the Insomnia support directory." >&2
+# Never read or chmod an unrelated file through a hard link.
+unsafe_regular() {
+  [[ ! -L "$1" && -f "$1" && ( ! -O "$1" || "$(/usr/bin/stat -f %l "$1" 2>/dev/null)" != 1 ) ]]
+}
+
+if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]] ||
+   unsafe_regular "$APP_SUPPORT/session.json" || unsafe_regular "$APP_SUPPORT/state.json"; then
+  echo "Refusing a symlink, multiple links or unexpected owner in the recovery files. Check the Insomnia support directory." >&2
   exit 1
 fi
 if [[ -L "$LOCK" || ( -e "$LOCK" && ( ! -f "$LOCK" || ! -O "$LOCK" || "$(/usr/bin/stat -f %l "$LOCK" 2>/dev/null)" != 1 ) ) ]]; then

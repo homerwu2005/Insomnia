@@ -63,6 +63,13 @@ Use Settings for the app's controls; [Config.swift](../Sources/Insomnia/Model/Co
 defines the full configuration and defaults. If the file cannot be decoded,
 Insomnia moves it to `config.json.unreadable-<local time>`, tells you where it
 went, and uses defaults; if that move fails, the original is left untouched.
+The app retries a failed move before saving any later change. If a write
+fails before replacement, the previous settings and schedule stay active.
+The app also tries to undo any login registration change and warns if
+macOS refuses. If only the final directory flush fails, the new settings
+are visible and applied, with a warning about persistence after power loss.
+Startup safety corrections still apply in memory when saving fails.
+
 New outage records contain only times and duration. Logs omit audio device names.
 Process IDs, paths and times can still appear. Older logs remain unchanged.
 Review current and rotated files before sharing publicly.

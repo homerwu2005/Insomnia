@@ -25,7 +25,10 @@ the app and reports incomplete recovery. Open Insomnia to finish recovery.
 A symlink at `session.json` cannot keep a session alive. The backstop
 leaves the link untouched, attempts recovery from the regular journal and
 reports the link. A symlink at the journal, support directory or recovery
-lock blocks recovery. Check the paths before retrying.
+lock blocks recovery. For regular session and journal files, hard links
+and files owned by another account trigger the same handling as symlinks.
+Installation and removal stop if either recovery file fails these checks.
+Check the paths before retrying.
 
 The app and backstop use the same lock so they do not restore and rewrite the
 journal over one another. Failed restoration keeps the relevant entries;

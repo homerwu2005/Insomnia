@@ -150,6 +150,31 @@ final class LoginItem {
         status = service.status
     }
 
+    func healAtLaunch(manager: SessionManager) {
+        apply(manager) { healAtLaunch(config: &$0) }
+    }
+
+    func set(_ on: Bool, manager: SessionManager) {
+        apply(manager) { set(on, config: &$0) }
+    }
+
+    private func apply(_ manager: SessionManager, change: (inout Config) -> Bool) {
+        refresh()
+        let registered = isRegistered
+        var candidate = manager.config
+        guard change(&candidate), !manager.updateConfig({ $0 = candidate }),
+              registered != isRegistered else { return }
+        do {
+            if registered { try service.register() } else { try service.unregister() }
+            refresh()
+            if registered == isRegistered { return }
+        } catch {
+            refresh()
+        }
+        self.error = L10n.tr("Could not restore the previous login item. Check Login Items in System Settings.")
+        Log.error("login item rollback failed")
+    }
+
     /// Run once at launch. Returns true when `config` changed and the
     /// caller should save it: the install macOS has on file was recorded,
     /// or the flag was turned off because the user removed the item.

@@ -1295,7 +1295,11 @@ older build is tightened when the app reads it:
   Each list accepts up to 128 entries. Edit Apps checks capacity before
   moving an entry, identifies the full list and leaves both lists intact
   on refusal. Removing or keeping an existing entry works at capacity.
-  Config saves reject oversized lists before replacing the previous file.
+  For older lists of 129 to 1,024 entries, saves allow existing entries
+  and removals. Before the first rewrite in each run, the app preserves
+  the original bytes in an owner-only `config.json.over-limit-<local stamp>`.
+  Larger lists follow unreadable configuration recovery, preserving the
+  original file. The existing 1 MiB file limit also applies.
   An Apple app or Insomnia on the freeze list alone shows as
   Keep running too, since the planner never freezes it from the list, and
   its row's Remove button clears the entry.

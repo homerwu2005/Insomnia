@@ -40,7 +40,7 @@ struct Store: Sendable {
             let c = try decoder.singleValueContainer()
             let text = try c.decode(String.self)
             guard let date = parseDate(text) else {
-                throw DecodingError.dataCorruptedError(in: c, debugDescription: "\(text) is not a date in the form 2027-01-15T08:00:00Z or 2027-01-15T10:00:00+02:00")
+                throw DecodingError.dataCorruptedError(in: c, debugDescription: "invalid date format")
             }
             return date
         }
@@ -95,6 +95,11 @@ struct Store: Sendable {
     /// Returns nil when the file does not exist. Throws on a symlink, an
     /// unreadable or an undecodable content.
     func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+        guard let data = try readData(from: url) else { return nil }
+        return try Store.makeDecoder().decode(T.self, from: data)
+    }
+
+    private func readData(from url: URL) throws -> Data? {
         let parent = url.deletingLastPathComponent().path
         if OwnerOnly.isSymlink(parent) { throw StoreError.symlink(file: parent) }
         // lstat(2) does not follow a symlink, so the target is never opened.
@@ -111,6 +116,7 @@ struct Store: Sendable {
         // which reads as a permissions problem; this check names the real
         // cause and does not rely on that.
         guard kind == S_IFREG else { throw StoreError.notRegularFile(file: url.path) }
+        try checkOwner(info, at: url)
         guard info.st_size <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -119,6 +125,7 @@ struct Store: Sendable {
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw StoreError.notRegularFile(file: url.path)
         }
+        try checkOwner(info, at: url)
         if let problem = OwnerOnly.tighten(fd: fd, path: url.path) { OwnerOnly.reportOnce(problem) }
         // Bound the actual read too, even if the file grows after lstat.
         var data = Data()
@@ -126,7 +133,31 @@ struct Store: Sendable {
             data.append(chunk)
             guard data.count <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
         }
-        return try Store.makeDecoder().decode(T.self, from: data)
+        return data
+    }
+
+    private func checkOwner(_ info: stat, at url: URL) throws {
+        guard info.st_uid == geteuid(), info.st_nlink == 1 else {
+            throw StoreError.unsafeFile(file: url.path)
+        }
+    }
+
+    @discardableResult
+    private func checkEntry(_ url: URL, allowQuarantine: Bool = false) throws -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            if errno == ENOENT { return false }
+            throw StoreError.notRegularFile(file: url.path)
+        }
+        switch info.st_mode & S_IFMT {
+        case S_IFLNK: throw StoreError.symlink(file: url.path)
+        case S_IFREG: try checkOwner(info, at: url)
+        default:
+            guard allowQuarantine, info.st_uid == geteuid() else {
+                throw StoreError.notRegularFile(file: url.path)
+            }
+        }
+        return true
     }
 
     /// Atomic, durable write: temp file + fsync(2) + rename(2) + fsync(2) of
@@ -139,6 +170,7 @@ struct Store: Sendable {
         if let link = OwnerOnly.symlinkInPath(url.path, dir.path) {
             throw StoreError.symlink(file: link)
         }
+        try checkEntry(url)
         let data = try Store.makeEncoder().encode(value)
         guard data.count <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
         if let problem = try OwnerOnly.createDirectory(dir) { OwnerOnly.reportOnce(problem) }
@@ -154,6 +186,10 @@ struct Store: Sendable {
         if let link = OwnerOnly.symlinkInPath(url.path, dir.path) {
             try? FileManager.default.removeItem(at: tmp)
             throw StoreError.symlink(file: link)
+        }
+        do { try checkEntry(url) } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
         }
         if rename(tmp.path, url.path) != 0 {
             let err = errno
@@ -174,10 +210,10 @@ struct Store: Sendable {
     func remove(at url: URL) throws {
         let parent = url.deletingLastPathComponent().path
         if OwnerOnly.isSymlink(parent) { throw StoreError.symlink(file: parent) }
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return }
-        if (info.st_mode & S_IFMT) == S_IFLNK { throw StoreError.symlink(file: url.path) }
-        try FileManager.default.removeItem(at: url)
+        guard try checkEntry(url) else { return }
+        if unlink(url.path) != 0 && errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     // MARK: Typed helpers
@@ -219,6 +255,7 @@ struct Store: Sendable {
         if let link = OwnerOnly.symlinkInPath(paths.appSupport.path, file.path) {
             throw StoreError.symlink(file: link)
         }
+        try checkEntry(file, allowQuarantine: file == paths.sessionFile)
         let base = prefix + Self.stamp(now)
         var dest = paths.appSupport.appendingPathComponent(base)
         var n = 0
@@ -274,11 +311,38 @@ struct Store: Sendable {
         }
     }
     func saveConfig(_ c: Config) throws {
-        // Refuse an edit that would be silently truncated on the next load.
-        guard c.agentList.count <= Config.maxListCount, c.freezeList.count <= Config.maxListCount else {
-            throw StoreError.appListCapacity
+        // Legacy lists may shrink, but cannot gain or substitute entries above the cap.
+        if c.hasOversizedList {
+            func allowed(_ list: [String], previous: [String]) -> Bool {
+                if list.count <= Config.maxListCount { return true }
+                var counts = Dictionary(previous.map { ($0, 1) }, uniquingKeysWith: +)
+                for id in list {
+                    guard counts[id, default: 0] > 0 else { return false }
+                    counts[id, default: 0] -= 1
+                }
+                return true
+            }
+            guard let old = try loadConfig(),
+                  allowed(c.agentList, previous: old.agentList),
+                  allowed(c.freezeList, previous: old.freezeList) else { throw StoreError.appListCapacity }
         }
         try write(c, to: paths.configFile)
+    }
+
+    func preserveLegacyConfig(now: Date) throws {
+        guard let data = try readData(from: paths.configFile) else { return }
+        let base = "config.json.over-limit-" + Self.stamp(now)
+        var name = base
+        var n = 0
+        while FileManager.default.fileExists(atPath: paths.appSupport.appendingPathComponent(name).path) {
+            n += 1
+            name = "\(base)-\(n)"
+        }
+        try OwnerOnly.createFile(at: paths.appSupport.appendingPathComponent(name), contents: data)
+    }
+
+    func preservePendingConfig(now: Date) throws {
+        if try checkEntry(paths.configFile) { _ = try moveAsideUnreadableConfig(now: now) }
     }
 
     /// nil when there is none, or it cannot be read: it only names the
@@ -296,11 +360,11 @@ struct Store: Sendable {
             return p.isEmpty ? "" : "\(p): "
         }
         switch error {
-        case let .dataCorrupted(c): return path(c) + c.debugDescription
+        case let .dataCorrupted(c): return path(c) + "invalid value"
         case let .keyNotFound(k, c): return path(c) + "missing key \(k.stringValue)"
         case let .typeMismatch(t, c): return path(c) + "expected \(t)"
         case let .valueNotFound(t, c): return path(c) + "missing \(t)"
-        @unknown default: return String(describing: error)
+        @unknown default: return "invalid data"
         }
     }
 }
@@ -311,6 +375,7 @@ enum StoreError: Error, LocalizedError {
     case corrupt(file: String, detail: String)
     case corruptConfig(file: String, detail: String)
     case unreadable(file: String, detail: String)
+    case unsafeFile(file: String)
     case notRegularFile(file: String)
     case symlink(file: String)
     case tooLarge(file: String)
@@ -319,6 +384,7 @@ enum StoreError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case let .unsafeFile(file): return "\(file) has an unexpected owner or multiple links"
         case let .rename(from, to, errno):
             return "rename \(from) -> \(to) failed: \(String(cString: strerror(errno)))"
         case let .syncDirectory(path, errno):

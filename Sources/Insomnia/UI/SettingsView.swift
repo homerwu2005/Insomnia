@@ -50,7 +50,7 @@ struct SettingsView: View {
 
     /// A signature of everything that can add or remove a row in the form.
     private var contentSignature: String {
-        "\(manager.config)|\(manager.darkenRefusals)|"
+        "\(manager.config)|\(manager.darkenRefusals)|\(manager.configSaveError ?? "")|"
             + "\(loginItem.error ?? "")|\(loginItem.needsApproval)|\(loginItem.isRegistered)"
     }
 
@@ -58,6 +58,9 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if let message = manager.configSaveError {
+                Text(message).foregroundStyle(.red)
+            }
             lidSection
             agentSection
             powerSection
@@ -317,7 +320,7 @@ struct SettingsView: View {
             set: { on in
                 // Persist only what macOS accepted; a refused change leaves
                 // the flag as it was and its error on screen.
-                manager.updateConfig { config in _ = loginItem.set(on, config: &config) }
+                loginItem.set(on, manager: manager)
             }
         )
     }

@@ -3279,7 +3279,7 @@ final class RecoveryScriptTests: XCTestCase {
             ("empty object", utf8("{ }"), "", true),
             ("UTF-8 byte order mark", bom + utf8(#"{"keptDisplayReadLit":0.8}"#), "", true),
             ("UTF-8 byte order mark, too small", bom + utf8(#"{"keptDisplayReadLit":1e-400}"#),
-             "keptDisplayReadLit is 1e-400, too small a number for the app to read\n", false),
+             "keptDisplayReadLit is too small a number for the app to read\n", false),
             ("UTF-16 with a byte order mark", Data([0xFF, 0xFE]) + #"{"keptDisplayReadLit":0.8}"#.data(using: .utf16LittleEndian)!,
              "the top level of state.json cannot be followed here, so its records about a kept display entry cannot be checked\n", true),
             ("UTF-16 without a byte order mark", #"{"keptDisplayReadLit":0.8}"#.data(using: .utf16LittleEndian)!,
@@ -3294,9 +3294,9 @@ final class RecoveryScriptTests: XCTestCase {
             ("comma before the end", utf8(#"{"keptDisplayReadLit":0.8,}"#), "", true),
             ("whitespace everywhere", utf8("\n{ \"a\" :\t[ 1 ,2 ] ,\r\n \"keptDisplayReadLit\"\n:\n0.8\n}\n"), "", true),
             ("escaped letter, upper hex", utf8(#"{"kept\#(b)u0044isplayReadLit":1e-400}"#),
-             "keptDisplayReadLit is 1e-400, too small a number for the app to read\n", false),
+             "keptDisplayReadLit is too small a number for the app to read\n", false),
             ("escaped letter, lower hex", utf8(#"{"keptDisplayRead\#(b)u004cit":1e39}"#),
-             "keptDisplayReadLit is 1e39, too large a number for the app to read\n", false),
+             "keptDisplayReadLit is too large a number for the app to read\n", false),
             ("escaped letter, valid value", utf8(#"{"keptDisplayReadL\#(b)u0069t":0.8}"#), "", true),
             ("other escapes in keys", utf8(#"{"a\#(b)"\#(b)\#(b)\#(b)/\#(b)b\#(b)f\#(b)n\#(b)r\#(b)t\#(b)u00e9\#(b)ud83d\#(b)ude00":1}"#), "", true),
             ("a key with a \\x escape", utf8(#"{"kept\#(b)x44isplayReadLit":0.8}"#),
@@ -3311,14 +3311,14 @@ final class RecoveryScriptTests: XCTestCase {
             ("escape in a value", utf8(#"{"name":"Headset \#(b)u0041 \#(b)"keptDisplayReadLit\#(b)":1e-400"}"#), "", true),
             ("nested copies", utf8(#"{"keptDisplayReadLit":0.8,"a":{"keptDisplayReadLit":1e-400,"b":[["keptDisplayReadLit",{"keptDisplayReadLit":0.7}]]}}"#), "", true),
             ("brackets in nested strings", utf8(#"{"a":{"b":"}]","c":["{[",{"d":"\#(b)"}"}]},"keptDisplayReadLit":1e-400}"#),
-             "keptDisplayReadLit is 1e-400, too small a number for the app to read\n", false),
+             "keptDisplayReadLit is too small a number for the app to read\n", false),
             ("read twice", utf8(#"{"keptDisplayReadLit":0.8,"keptDisplayReadL\#(b)u0069t":0.8}"#),
              "keptDisplayReadLit is in the top level of state.json 2 times; the app reads the first and plutil the last\n", true),
             ("boot read twice", utf8(#"{"keptDisplayUnderLowPowerBoot":"a","keptDisplayUnderLowPowerBoot":null}"#),
              "keptDisplayUnderLowPowerBoot is in the top level of state.json 2 times; the app reads the first and plutil the last\n", true),
             ("zero forms", utf8(#"{"keptDisplayReadLit":-0,"keptDisplayUnderLowPower":0e-400}"#), "", true),
             ("leading zero", utf8(#"{"keptDisplayReadLit":01}"#),
-             "keptDisplayReadLit is written as 01, which the app does not read as a number\n", false),
+             "keptDisplayReadLit is not a valid JSON number\n", false),
         ]
         let printed = try recordTextProblems(cases.map { ($0.label, $0.bytes) })
         let printedByUninstall = try recordTextProblems(cases.map { ($0.label, $0.bytes) }, script: "uninstall.sh")
@@ -9143,6 +9143,52 @@ extension LogRecoveryScriptTests {
         XCTAssertTrue(fx.exists(fx.app))
         XCTAssertTrue(fx.exists(fx.plist))
         XCTAssertFalse(fx.exists(missing))
+    }
+
+    func testInstallerAndUninstallerRefuseHardLinkedState() throws {
+        try fx.prepareInstall()
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":true}"#)
+        let target = fx.root.appendingPathComponent("other")
+        try FileManager.default.linkItem(at: fx.state, to: target)
+        for script in [fx.installRedirected, fx.uninstall] {
+            let result = try fx.run(script, extraEnvironment: ["USER": "tester"])
+            XCTAssertNotEqual(result.status, 0)
+            XCTAssertTrue(result.stderr.contains("multiple links"), result.stderr + result.stdout)
+            XCTAssertEqual(try fx.inode(fx.state), try fx.inode(target))
+        }
+    }
+
+    func testPurgeSkipsHardLinkedConfigAndItsAppNapEntries() throws {
+        try fx.installMachinery()
+        try fx.writeState(#"{"sleepDisabledByUs":false}"#)
+        try fx.writeConfig(#"{"agentList":["example.private"]}"#)
+        let target = fx.root.appendingPathComponent("other")
+        try FileManager.default.linkItem(at: fx.config, to: target)
+        let result = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertEqual(result.status, 0, result.stderr + result.stdout)
+        XCTAssertFalse(fx.calls().contains { $0.contains("example.private") })
+        XCTAssertEqual(try fx.inode(fx.config), try fx.inode(target))
+    }
+
+    func testHardLinkedJournalIsNotReadOrTightened() throws {
+        let target = fx.root.appendingPathComponent("other")
+        try fx.writeState(#"{"sleepDisabledByUs":true}"#)
+        try FileManager.default.linkItem(at: fx.state, to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+        XCTAssertEqual(try fx.run(fx.backstop).status, 1)
+        XCTAssertEqual(fx.calls(), [])
+        XCTAssertEqual(try fx.mode(target), 0o644)
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, true)
+    }
+
+    func testHardLinkedSessionCannotDeferRecovery() throws {
+        try fx.writeSession(endsAt: Date().addingTimeInterval(3600))
+        try FileManager.default.linkItem(at: fx.session, to: fx.root.appendingPathComponent("other"))
+        try fx.writeState(#"{"sleepDisabledByUs":true}"#)
+        XCTAssertNotEqual(try fx.run(fx.backstop).status, 0)
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+        XCTAssertTrue(fx.exists(fx.session))
     }
 
     func testJournalAndLockLinksAreRefused() throws {

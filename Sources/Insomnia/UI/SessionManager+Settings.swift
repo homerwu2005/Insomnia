@@ -11,10 +11,12 @@ extension SessionManager {
         )
     }
 
-    func updateConfig(_ change: (inout Config) -> Void) {
+    @discardableResult
+    func updateConfig(_ change: (inout Config) -> Void) -> Bool {
         var edited = config
         change(&edited)
-        guard edited != config else { return }
+        guard edited != config else { return true }
+        guard persistConfig(edited) else { return false }
         let scheduleChanged = edited.defaultEndsWorkday != config.defaultEndsWorkday
             || edited.workdayEndHour != config.workdayEndHour
             || edited.maxDuration != config.maxDuration
@@ -24,10 +26,6 @@ extension SessionManager {
             if config.defaultEndsWorkday { evaluateWorkdayMode() }
             else { stopWorkdayMode() }
         }
-        do {
-            try store.saveConfig(config)
-        } catch {
-            Log.error("could not save config: \(error.localizedDescription)")
-        }
+        return true
     }
 }

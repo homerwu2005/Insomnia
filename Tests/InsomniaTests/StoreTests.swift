@@ -607,6 +607,21 @@ final class StoreTests: XCTestCase {
         }
     }
 
+    func testHardLinkedConfigIsNeverOpenedReplacedOrRemoved() throws {
+        let file = home.paths.configFile
+        try store.saveConfig(Config())
+        let target = home.root.appendingPathComponent("other")
+        try FileManager.default.linkItem(at: file, to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+        XCTAssertThrowsError(try store.loadConfig())
+        XCTAssertThrowsError(try store.saveConfig(Config()))
+        XCTAssertThrowsError(try store.remove(at: file))
+        XCTAssertThrowsError(try store.moveAsideUnreadableConfig(now: Date()))
+        let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o644)
+        XCTAssertEqual(attributes[.referenceCount] as? Int, 2)
+    }
+
     func testOverwriteReplacesContent() throws {
         var st = RuntimeState()
         st.sleepDisabledByUs = true

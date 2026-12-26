@@ -348,8 +348,13 @@ log() { # level message
 # No lock is needed: the app publishes each file with one rename, and this
 # pair means nothing to undo on either side of a transaction. tighten is
 # skipped too; install.sh's --force run and every non-idle run still do it.
-if [[ -L "$APP_SUPPORT" || -L "$STATE" ]]; then
-  log error "refusing symlinked recovery directory or journal"
+# Never read or chmod an unrelated file through a hard link.
+unsafe_regular() {
+  [[ ! -L "$1" && -f "$1" && ( ! -O "$1" || "$(/usr/bin/stat -f %l "$1" 2>/dev/null)" != 1 ) ]]
+}
+
+if [[ -L "$APP_SUPPORT" || -L "$STATE" ]] || unsafe_regular "$STATE"; then
+  log error "refusing unsafe recovery directory or journal (link or unexpected owner)"
   exit 1
 fi
 if (( force == 0 )) && [[ ! -L "$SESSION" && ! -e "$SESSION" && -f "$STATE" ]] &&
@@ -388,7 +393,7 @@ fi
 tighten() { # path...
   local p
   for p in "$@"; do
-    if [[ -e "$p" && ! -L "$p" ]]; then
+    if [[ -e "$p" && ! -L "$p" && -O "$p" ]] && ! unsafe_regular "$p"; then
       if ! "$CHMOD" go-rwx "$p" 2>/dev/null; then
         log error "could not make $p owner-only: chmod failed" || true
       fi
@@ -827,13 +832,13 @@ record_text_problems() { # file
           lead="${sig}00000000"
           lead=$((10#${lead:0:9}))
           if (( e10 < -46 || (e10 == -46 && lead < 701000000) )); then
-            echo "$key is ${token:0:40}, too small a number for the app to read"
+            echo "$key is too small a number for the app to read"
           elif (( e10 > 38 || (e10 == 38 && lead > 340282355) )); then
-            echo "$key is ${token:0:40}, too large a number for the app to read"
+            echo "$key is too large a number for the app to read"
           fi
         fi
       else
-        echo "$key is written as ${token:0:40}, which the app does not read as a number"
+        echo "$key is not a valid JSON number"
       fi
     fi
     rest="${rest#"${rest%%[![:space:]]*}"}"
@@ -1057,7 +1062,7 @@ session_shape_problems() { # file
 session_state=none
 unreadable_why=""
 session_problems=""
-if [[ -L "$SESSION" ]]; then
+if [[ -L "$SESSION" ]] || unsafe_regular "$SESSION"; then
   session_state=linked
 elif [[ -e "$SESSION" ]]; then
   # Only a regular file is opened: open(2) on a FIFO with no writer, or on
@@ -1095,9 +1100,9 @@ fi
 # --- Read the journal --------------------------------------------------------
 # journal_state: missing | malformed | clean | dirty
 over_limit=""
-if [[ -L "$STATE" ]]; then
+if [[ -L "$STATE" ]] || unsafe_regular "$STATE"; then
   journal_state=malformed
-  shape_problems="journal is a symlink"
+  shape_problems="journal has a link or unexpected owner"
 elif [[ ! -e "$STATE" ]]; then
   journal_state=missing
 elif [[ ! -f "$STATE" ]]; then
@@ -1217,7 +1222,7 @@ if [[ "$session_state" == valid || "$session_state" == expired ]]; then
   fi
 fi
 case "$session_state" in
-  linked)     session_note="session.json is a symlink, ignored and left in place" ;;
+  linked)     session_note="session.json has a link or unexpected owner, ignored and left in place" ;;
   none)       session_note="no session" ;;
   valid)      session_note="forced end of session (endsAt=$local_ends_at)" ;;
   expired)    session_note="session expired (endsAt=$local_ends_at)" ;;
@@ -1386,7 +1391,7 @@ app_args=()
 remove_owned() { # path...
   local f
   for f in "$@"; do
-    if [[ -f "$f" && ! -L "$f" ]]; then
+    if [[ -f "$f" && ! -L "$f" ]] && ! unsafe_regular "$f"; then
       if ! "$RM" -f "$f"; then
         log error "could not remove $f; left in place" || true
       fi

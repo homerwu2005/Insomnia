@@ -438,13 +438,13 @@ record_text_problems() { # file
           lead="${sig}00000000"
           lead=$((10#${lead:0:9}))
           if (( e10 < -46 || (e10 == -46 && lead < 701000000) )); then
-            echo "$key is ${token:0:40}, too small a number for the app to read"
+            echo "$key is too small a number for the app to read"
           elif (( e10 > 38 || (e10 == 38 && lead > 340282355) )); then
-            echo "$key is ${token:0:40}, too large a number for the app to read"
+            echo "$key is too large a number for the app to read"
           fi
         fi
       else
-        echo "$key is written as ${token:0:40}, which the app does not read as a number"
+        echo "$key is not a valid JSON number"
       fi
     fi
     rest="${rest#"${rest%%[![:space:]]*}"}"
@@ -597,7 +597,7 @@ is_refused() { # key
 # for uninstall: no step here can restore it.
 refused_brightness() {
   local value
-  [[ -f "$STATE" ]] || return 0
+  [[ -f "$STATE" && ! -L "$STATE" ]] && ! unsafe_regular "$STATE" || return 0
   if is_refused displayRestoreRefused && value="$(extract "$STATE" savedDisplayBrightness)"; then
     echo "display brightness $value"
   fi
@@ -676,8 +676,8 @@ session_shape_problems() { # file
 # Trusts nothing about the backstop that just ran (it may be an older copy).
 journal_problems() {
   local key value shape i bytes
-  if [[ -L "$SESSION" || -L "$STATE" ]]; then
-    echo "Recovery file is a symlink"
+  if [[ -L "$SESSION" || -L "$STATE" ]] || unsafe_regular "$SESSION" || unsafe_regular "$STATE"; then
+    echo "Recovery file has a link or unexpected owner"
     return 0
   fi
   if [[ -e "$SESSION" ]]; then
@@ -763,8 +763,10 @@ journal_problems() {
 list_unrecorded_app_nap() {
   local ids="" i=0 id value rc found=0 checked=0 unreadable=0 stuck="" skipped=0
   for id in "${DEFAULT_AGENTS[@]}"; do ids="$ids$id"$'\n'; done
-  if [[ -f "$CONFIG" ]]; then
-    while id="$(extract "$CONFIG" "agentList.$i")"; do
+  local bytes
+  if [[ -f "$CONFIG" && ! -L "$CONFIG" ]] && ! unsafe_regular "$CONFIG" &&
+     bytes="$(/usr/bin/stat -f %z "$CONFIG")" && (( bytes <= MAX_STATE_BYTES )); then
+    while (( i < 1024 )) && id="$(extract "$CONFIG" "agentList.$i")"; do
       i=$((i + 1))
       ids="$ids$id"$'\n'
     done
@@ -827,11 +829,11 @@ collect_moved_aside() {
   local f prefix
   MOVED_ASIDE=()
   NOT_MOVED_ASIDE=()
-  for prefix in session.json.unreadable config.json.unreadable; do
+  for prefix in session.json.unreadable config.json.unreadable config.json.over-limit; do
     for f in "$APP_SUPPORT"/"$prefix"-*; do
       [[ -e "$f" || -L "$f" ]] || continue
       [[ "${f##*/}" =~ ^${prefix//./\\.}-([0-9]{8}-[0-9]{6}|[0-9]{8}T[0-9]{6}Z)(-[0-9]+)?$ ]] || continue
-      if [[ -f "$f" && ! -L "$f" ]]; then
+      if [[ -f "$f" && ! -L "$f" ]] && ! unsafe_regular "$f"; then
         MOVED_ASIDE+=("$f")
       else
         NOT_MOVED_ASIDE+=("$f")
@@ -849,7 +851,7 @@ remove_failures=0
 remove_owned() { # path...
   local f
   for f in "$@"; do
-    if [[ -f "$f" && ! -L "$f" ]]; then
+    if [[ -f "$f" && ! -L "$f" ]] && ! unsafe_regular "$f"; then
       if ! "$RM" -f "$f"; then
         echo "Could not remove $f; left in place." >&2
         remove_failures=$((remove_failures + 1))
@@ -994,8 +996,14 @@ fi
 # 2. Take the recovery lock and keep it to the end ---------------------------
 step "Taking the recovery lock"
 "$MKDIR" -p "$APP_SUPPORT"
-if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]]; then
-  echo "Refusing a symlink in the recovery files. Check the Insomnia support directory." >&2
+# Never read or chmod an unrelated file through a hard link.
+unsafe_regular() {
+  [[ ! -L "$1" && -f "$1" && ( ! -O "$1" || "$(/usr/bin/stat -f %l "$1" 2>/dev/null)" != 1 ) ]]
+}
+
+if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]] ||
+   unsafe_regular "$APP_SUPPORT/session.json" || unsafe_regular "$APP_SUPPORT/state.json"; then
+  echo "Refusing a symlink, multiple links or unexpected owner in the recovery files. Check the Insomnia support directory." >&2
   exit 1
 fi
 if [[ -L "$LOCK" || ( -e "$LOCK" && ( ! -f "$LOCK" || ! -O "$LOCK" || "$(/usr/bin/stat -f %l "$LOCK" 2>/dev/null)" != 1 ) ) ]]; then

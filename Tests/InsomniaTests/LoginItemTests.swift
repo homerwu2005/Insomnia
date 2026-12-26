@@ -68,6 +68,26 @@ final class LoginItemTests: XCTestCase {
         (try? String(contentsOf: home.paths.logFile, encoding: .utf8)) ?? ""
     }
 
+    func testFailedSettingsWriteRestoresLoginRegistration() throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        let file = h.home.paths.configFile
+        let service = FakeLoginItemService(status: .notRegistered)
+        let item = makeItem(service)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path) }
+        item.set(true, manager: manager)
+        XCTAssertFalse(item.isRegistered)
+        XCTAssertEqual(service.unregisters, 1)
+        XCTAssertEqual(try h.store.loadConfig(), manager.config)
+        XCTAssertNotNil(manager.configSaveError)
+        service.unregisterError = "refused"
+        item.set(true, manager: manager)
+        XCTAssertNotNil(item.error)
+        XCTAssertTrue(item.isRegistered)
+    }
+
     private func makeItem(_ service: FakeLoginItemService) -> LoginItem {
         LoginItem(service: service, install: thisInstall, activity: activity)
     }

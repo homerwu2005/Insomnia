@@ -201,7 +201,8 @@ to undo them. The timer keeps counting down while the lid is closed.
   Teams, Webex, FaceTime, Wispr Flow, Granola, Otter, OBS and Loom.
   If a selected app launched an Apple app, a configured agent or Insomnia,
   freezing stops at that protected app and skips its helpers.
-  Each list in Edit Apps holds up to 128 apps. If a list is full, adding
+  Edit Apps accepts new entries up to 128 per list. Older lists can
+  keep up to 1,024 existing entries. If a list is full, adding
   or moving an app into it leaves the original rules unchanged.
   Insomnia can record up to 256 frozen processes. If the next app and
   its helpers cannot all fit, that group keeps running.
@@ -292,7 +293,10 @@ device names. If a log cannot be safely written, recovery still runs.
 Check logs before sharing them. They can
 still include process IDs, paths and timestamps. Older entries are unchanged. If `config.json`
 cannot be decoded, Insomnia keeps the original as
-`config.json.unreadable-<time>` and starts with defaults.
+`config.json.unreadable-<time>` and starts with defaults. If the move fails,
+Insomnia retries it before saving any changes. Settings shows a warning
+when a save fails. Old lists above 128 entries are backed up in
+`config.json.over-limit-<time>` before the first edit in each run.
 [docs/extras.md](docs/extras.md#configuration-and-privacy) has the details.
 
 </details>

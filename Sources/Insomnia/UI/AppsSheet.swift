@@ -27,6 +27,9 @@ struct AppsSheet: View {
 
     var body: some View {
         Form {
+            if let message = manager.configSaveError {
+                Text(message).foregroundStyle(.red)
+            }
             Section {
                 ForEach(appRows, id: \.id) { row(for: $0) }
                 HStack {
@@ -68,7 +71,7 @@ struct AppsSheet: View {
             Button(L10n.tr("Done"), role: .cancel) {}
         } message: { rule in
             let list = rule == .keepRunning ? L10n.tr("Keep running") : L10n.tr("Freeze when lid closes")
-            Text(L10n.tr("“%@” holds up to %@ apps. Remove an app from this list first. No rules were changed.", list, String(Config.maxListCount)))
+            Text(L10n.tr("Reduce “%@” to fewer than %@ apps before adding another. No rules were changed.", list, String(Config.maxListCount)))
         }
         .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.application]) { result in
             guard case .success(let url) = result else { return }
@@ -95,11 +98,12 @@ struct AppsSheet: View {
 
     private var workspace: NotificationCenter { NSWorkspace.shared.notificationCenter }
 
-    /// Listed apps this Mac has, with their names and icons resolved once.
+    /// At capacity include uninstalled apps so their slots can be freed.
     private func refreshRows() {
         let listed = manager.config.listedApps
         var entries: [(id: String, name: String)] = []
-        for id in listed where RunningApps.isInstalled(id) {
+        let showAll = max(manager.config.agentList.count, manager.config.freezeList.count) >= Config.maxListCount
+        for id in listed where showAll || RunningApps.isInstalled(id) {
             entries.append((id, RunningApps.displayName(for: id)))
         }
         entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

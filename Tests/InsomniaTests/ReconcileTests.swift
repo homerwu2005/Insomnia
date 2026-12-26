@@ -450,6 +450,72 @@ final class ReconcileTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), bytes, "the original file was overwritten")
         XCTAssertEqual(try movedAsideConfigs, [])
         XCTAssertFalse(h.notifier.posts.contains { $0.title == SessionManager.configFileTitle })
+
+        let before = m.config
+        XCTAssertFalse(m.updateConfig { $0.defaultEndsWorkday.toggle() })
+        XCTAssertEqual(m.config, before)
+        XCTAssertNotNil(m.configSaveError)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path)
+        XCTAssertTrue(m.updateConfig { $0.defaultEndsWorkday.toggle() })
+        XCTAssertNil(m.configSaveError)
+        XCTAssertEqual(try h.store.loadConfig(), m.config)
+        let copy = try XCTUnwrap(movedAsideConfigs.first)
+        XCTAssertEqual(try Data(contentsOf: h.home.paths.appSupport.appendingPathComponent(copy)), bytes)
+    }
+
+    func testPublishedConfigWithFailedDirectorySyncIsAppliedWithWarning() throws {
+        let m = h.makeManager()
+        let dir = h.home.paths.appSupport
+        let old = m.config.sessionSounds
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+        XCTAssertTrue(m.updateConfig { $0.sessionSounds.toggle() })
+        XCTAssertEqual(m.config.sessionSounds, !old)
+        XCTAssertEqual(try h.store.loadConfig(), m.config)
+        XCTAssertNotNil(m.configSaveError)
+    }
+
+    func testBeyondLegacyCapacityPreservesOriginalInsteadOfTruncating() throws {
+        var original = Config()
+        original.freezeList = (0...1024).map { "example.\($0)" }
+        let bytes = try Store.makeEncoder().encode(original)
+        try bytes.write(to: h.home.paths.configFile)
+        let m = h.makeManager()
+        XCTAssertEqual(m.config, Config())
+        let name = try XCTUnwrap(movedAsideConfigs.first)
+        XCTAssertEqual(try Data(contentsOf: h.home.paths.appSupport.appendingPathComponent(name)), bytes)
+    }
+
+    func testLegacyRulesSurviveEditsWithOneOriginalCopy() throws {
+        var original = Config()
+        original.agentList = (0...Config.maxListCount).map { "example.\($0)" }
+        let file = h.home.paths.configFile
+        try h.store.write(original, to: file)
+        let bytes = try Data(contentsOf: file)
+        let m = h.makeManager()
+        XCTAssertEqual(m.config.agentList, original.agentList)
+        XCTAssertFalse(m.updateConfig { $0.agentList[0] = "other" })
+        XCTAssertTrue(m.updateConfig { $0.sessionSounds.toggle() })
+        XCTAssertEqual(try h.store.loadConfig()?.agentList, original.agentList)
+        XCTAssertTrue(m.updateConfig { $0.agentList.removeLast() })
+        XCTAssertEqual(try h.store.loadConfig()?.agentList.count, Config.maxListCount)
+        let dir = h.home.paths.appSupport
+        let copies = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("config.json.over-limit-") }
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(XCTUnwrap(copies.first))), bytes)
+    }
+
+    func testMalformedDateIsKeptOutOfLogsAndNotifications() async throws {
+        let bytes = Data(#"{"startedAt":"private-date-sample","endsAt":"2027-01-01T00:00:00Z","extensions":[]}"#.utf8)
+        try bytes.write(to: h.home.paths.sessionFile)
+        let m = h.makeManager()
+        await m.reconcile()
+        let log = try String(contentsOf: h.home.paths.logFile, encoding: .utf8)
+        XCTAssertFalse(log.contains("private-date-sample"))
+        XCTAssertFalse(h.notifier.posts.contains { $0.body.contains("private-date-sample") })
+        let name = try XCTUnwrap(movedAsideSessions.first)
+        XCTAssertEqual(try Data(contentsOf: h.home.paths.appSupport.appendingPathComponent(name)), bytes)
     }
 
     // MARK: Unreadable session.json
