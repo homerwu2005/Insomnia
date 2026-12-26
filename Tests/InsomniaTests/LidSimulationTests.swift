@@ -103,10 +103,10 @@ final class LidSimulationGateTests: XCTestCase {
         XCTAssertEqual(plain.map(\.kind), [.startSession, .settings, .quit])
     }
 
-    /// The gate script looks for the marker's "Lid simulation build:"; the
-    /// badge text must not carry that colon into any binary.
-    func testTheMarkerHasNoColonInTheBadgeText() {
-        XCTAssertFalse(LidSimulationBuild.badge.contains(":"))
+    /// The gate script looks for the marker's "Lid simulation build:" in the
+    /// log lines and in the build marker shown in the status menu and Settings.
+    func testTheMarkerCarriesTheGatePhrase() {
+        XCTAssertTrue(LidSimulationBuild.marker.contains("Lid simulation build:"))
         XCTAssertTrue(LidSimulationBuild.marker.contains("simulate-lid.sh"))
     }
 }
@@ -160,7 +160,8 @@ final class LidSimulationTests: XCTestCase {
 
         XCTAssertEqual(events.value, [], "a stale trigger was acted on")
         XCTAssertEqual(try leftovers(), [], "the stale trigger or its claim file was left behind")
-        XCTAssertTrue(log().contains("lid simulation: ignored stale trigger \"closed\""), log())
+        XCTAssertTrue(log().contains("lid simulation: ignored stale trigger"), log())
+        XCTAssertFalse(log().contains("\"closed\""), log())
     }
 
     func testTriggerIsDeliveredAndRemoved() throws {
@@ -215,7 +216,22 @@ final class LidSimulationTests: XCTestCase {
 
         XCTAssertEqual(events.value, [])
         XCTAssertEqual(try leftovers(), [])
-        XCTAssertTrue(log().contains("ignoring trigger \"maybe\""), log())
+        XCTAssertTrue(log().contains("lid simulation: ignoring trigger (expected closed or open)"), log())
+        XCTAssertFalse(log().contains("maybe"), log())
+    }
+
+    /// A trigger larger than the cap is claimed and removed, never read into
+    /// a string or echoed into the log.
+    func testOversizedTriggerIsIgnoredAndRemoved() throws {
+        sim.start(directory: home.paths.appSupport, file: trigger)
+        try Data(repeating: UInt8(ascii: "x"), count: 4097).write(to: trigger)
+
+        sim.consume()
+
+        XCTAssertEqual(events.value, [])
+        XCTAssertEqual(try leftovers(), [])
+        XCTAssertTrue(log().contains("ignoring trigger larger than 4096 bytes"), log())
+        XCTAssertFalse(log().contains("xxxx"), log())
     }
 
     func testNoTriggerIsANoOp() throws {
