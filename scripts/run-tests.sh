@@ -23,10 +23,10 @@ SORT=/usr/bin/sort
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
-CORE_FILTER='ConfigTests|MinimalConfigTests|SessionMathTests|FloorRulesTests|PmsetParsingTests|NetworkMonitorTests|ShellTimeoutTests|RecoveryLockTests|BrandingTests|LocalInstallTests|TestFilterHygieneTests'
-UI_FILTER='SettingsTests|MenuClickEventTests|UIStatusTests|UIFeedbackTests|MenuBarCountdownOptionTests|StatusMenuWarningTests|StatusMenuGeometryTests|LidCloseCopyTests|WorkdayWaitingIconTests|UndoClearFailureTests'
-SESSION_FILTER='ReconcileTests|StillRunningCommandTests|RecoverySafetyTests|PrivilegedCommandLockTests|SleepCheckTests|LaunchdBackstopTests|StoreTests|SessionCommandTests'
-SCRIPTS_FILTER='RecoveryScriptTests|AppEncodedJournalScriptTests'
+CORE_FILTER='^InsomniaTests\.AppNapTests($|/)|^InsomniaTests\.AppServicesBatteryTests($|/)|^InsomniaTests\.BrandingTests($|/)|^InsomniaTests\.BrightnessSamplerTests($|/)|^InsomniaTests\.BrowserThrottleTests($|/)|^InsomniaTests\.CommandCancellationTests($|/)|^InsomniaTests\.ConfigLoadTests($|/)|^InsomniaTests\.ConfigTests($|/)|^InsomniaTests\.DeadlineTimerTests($|/)|^InsomniaTests\.DisplayPowerTests($|/)|^InsomniaTests\.DisplaySleepTests($|/)|^InsomniaTests\.FloorRuleDriverTests($|/)|^InsomniaTests\.FloorRulesTests($|/)|^InsomniaTests\.FreezerTests($|/)|^InsomniaTests\.HandoffsLogPermissionTests($|/)|^InsomniaTests\.LidObserverTests($|/)|^InsomniaTests\.LidSimulationGateTests($|/)|^InsomniaTests\.LocalInstallTests($|/)|^InsomniaTests\.LogPrivacyTests($|/)|^InsomniaTests\.LoginItemTests($|/)|^InsomniaTests\.MinimalConfigTests($|/)|^InsomniaTests\.NetworkMonitorTests($|/)|^InsomniaTests\.OwnerOnlyTests($|/)|^InsomniaTests\.PackagingTests($|/)|^InsomniaTests\.PmsetParsingTests($|/)|^InsomniaTests\.PowerMonitorTests($|/)|^InsomniaTests\.PrivateDisplayGuardTests($|/)|^InsomniaTests\.ProcessExitTests($|/)|^InsomniaTests\.ProcessIdentityTests($|/)|^InsomniaTests\.RecoveryLockTests($|/)|^InsomniaTests\.ScreenAwakeTests($|/)|^InsomniaTests\.ScreenLockTests($|/)|^InsomniaTests\.SessionMathTests($|/)|^InsomniaTests\.SessionScreenAwakeTests($|/)|^InsomniaTests\.ShellTimeoutTests($|/)|^InsomniaTests\.SleepGuardReadBackTests($|/)|^InsomniaTests\.StoreTests($|/)|^InsomniaTests\.TestFilterHygieneTests($|/)|^InsomniaTests\.TimeChangeTests($|/)'
+UI_FILTER='^InsomniaTests\.SettingsTests($|/)|^InsomniaTests\.MenuClickEventTests($|/)|^InsomniaTests\.UIStatusTests($|/)|^InsomniaTests\.MenuBarCountdownOptionTests($|/)|^InsomniaTests\.StatusMenuWarningTests($|/)|^InsomniaTests\.StatusMenuGeometryTests($|/)|^InsomniaTests\.LidCloseCopyTests($|/)|^InsomniaTests\.WorkdayWaitingIconTests($|/)|^InsomniaTests\.UndoClearFailureTests($|/)|^InsomniaTests\.UIFeedbackTests($|/)|^InsomniaTests\.TestStatusItemTests($|/)'
+SESSION_FILTER='^InsomniaTests\.ReconcileTests($|/)|^InsomniaTests\.ReconcileLidGatingTests($|/)|^InsomniaTests\.StillRunningCommandTests($|/)|^InsomniaTests\.RecoverySafetyTests($|/)|^InsomniaTests\.PrivilegedCommandLockTests($|/)|^InsomniaTests\.SleepCheckTests($|/)|^InsomniaTests\.LaunchdBackstopTests($|/)|^InsomniaTests\.SessionCommandTests($|/)|^InsomniaTests\.SessionManagerCleanupTests($|/)|^InsomniaTests\.ResumeFrozenCommandTests($|/)|^InsomniaTests\.LidActionsTests($|/)|^InsomniaTests\.LidSimulationTests($|/)|^InsomniaTests\.KeyboardBrightnessRestoreTests($|/)|^InsomniaTests\.IntegrationWiringTests($|/)|^InsomniaTests\.AgentModeExitInANewBootTests($|/)|^InsomniaTests\.WorkdayRaceTests($|/)|^InsomniaTests\.ClosedLidSleepTests($|/)|^InsomniaTests\.ClosedDisplayModeTests($|/)|^InsomniaTests\.OwedKeptClearQuitTests($|/)|^InsomniaTests\.EarlierBootLowPowerClaimTests($|/)|^InsomniaTests\.RefusedDarkeningTests($|/)'
+SCRIPTS_FILTER='^InsomniaTests\.RecoveryScriptTests($|/)|^InsomniaTests\.LogRecoveryScriptTests($|/)|^InsomniaTests\.AppEncodedJournalScriptTests($|/)|^InsomniaTests\.LidSimulationGateScriptTests($|/)'
 
 usage() { echo "usage: $0 core|ui|session|scripts|full" >&2; }
 
@@ -55,9 +55,25 @@ pmset_disablesleep_lines() {
   /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '$1 == "SleepDisabled" && $2 == "1" { print }'
 }
 
-# session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero
+pmset_lowpower_lines() {
+  # Match SleepGuard.parseLowPowerMode: the first `lowpowermode` line in the
+  # Battery Power section wins, else the first `powermode` line, and only an
+  # explicit 1 means Low Power Mode is on. `powermode 2` (High Power) or an
+  # unreadable value is not proof that the mode is off, but it is not a leak
+  # of Low Power Mode either.
+  /usr/bin/pmset -g custom 2>/dev/null | /usr/bin/awk '
+    /^[[:space:]]*Battery Power:/ { in_battery = 1; next }
+    /^[^[:space:]]/ { in_battery = 0 }
+    !in_battery { next }
+    in_battery && !low_seen && $1 == "lowpowermode" { low_seen = 1; value = ($2 == "1") ? "1" : "0"; exit }
+    in_battery && !low_seen && !pow_seen && $1 == "powermode" { pow_seen = 1; value = ($2 == "1") ? "1" : "0" }
+    END { if (value == "1") print "lowpowermode 1" }
+  '
+}
+
+# session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero | pmset low power on
 hygiene_snapshot() {
-  local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false
+  local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false pmset_low=false
   if [[ -e "$dir/session.json" || -L "$dir/session.json" ]]; then
     session_exists=true
   fi
@@ -68,16 +84,19 @@ hygiene_snapshot() {
   if [[ -n "$(pmset_disablesleep_lines)" ]]; then
     pmset_held=true
   fi
-  printf '%s|%s|%s|%s\n' "$session_exists" "$sleep_held" "$low_power" "$pmset_held"
+  if [[ -n "$(pmset_lowpower_lines)" ]]; then
+    pmset_low=true
+  fi
+  printf '%s|%s|%s|%s|%s\n' "$session_exists" "$sleep_held" "$low_power" "$pmset_held" "$pmset_low"
 }
 
 snapshot_has_active_sleep_prevention() {
   local snapshot="$1"
-  local session_exists sleep_held low_power pmset_held
-  IFS='|' read -r session_exists sleep_held low_power pmset_held <<< "$snapshot"
+  local session_exists sleep_held low_power pmset_held pmset_low
+  IFS='|' read -r session_exists sleep_held low_power pmset_held pmset_low <<< "$snapshot"
   # A stale session.json alone is not active sleep prevention and should fail
   # hygiene like any other leftover test state.
-  [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true ]]
+  [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true || "$pmset_low" == true ]]
 }
 
 # Sorted names of the real app-support directory's top-level entries, so an
@@ -117,7 +136,7 @@ hygiene() {
 }
 
 hygiene_pmset() {
-  local rc=0 disabled
+  local rc=0 disabled low_power
   if ! disabled="$(pmset_disablesleep_lines)"; then
     echo "test hygiene: could not read pmset state ('pmset -g' failed)" >&2
     return 1
@@ -125,6 +144,12 @@ hygiene_pmset() {
   if [[ -n "$disabled" ]]; then
     echo "test hygiene: pmset still has disablesleep set:" >&2
     echo "$disabled" >&2
+    rc=1
+  fi
+  low_power="$(pmset_lowpower_lines)"
+  if [[ -n "$low_power" ]]; then
+    echo "test hygiene: pmset still has Low Power Mode set:" >&2
+    echo "$low_power" >&2
     rc=1
   fi
   return "$rc"

@@ -2,10 +2,12 @@ import Foundation
 import XCTest
 
 /// `swift test --filter` silently skips class names that no longer exist, so
-/// deleting a test class can quietly shrink a daily tier. Parse the four tier
-/// filters in scripts/run-tests.sh, require every name to resolve to a real
-/// XCTestCase class under Tests/InsomniaTests, and require each tier's case
-/// branch to actually pass that filter to `swift test`.
+/// deleting or renaming a test class can quietly shrink a daily tier. Parse
+/// the four tier filters in scripts/run-tests.sh, require every name to
+/// resolve to a real XCTestCase class under Tests/InsomniaTests, require the
+/// filters to be anchored so one name cannot accidentally match another,
+/// require every tiered class to belong to exactly one tier, and require each
+/// tier's case branch to actually pass that filter to `swift test`.
 final class TestFilterHygieneTests: XCTestCase {
     private static let tierFilters: [(tier: String, key: String)] = [
         ("core", "CORE_FILTER"),
@@ -13,10 +15,6 @@ final class TestFilterHygieneTests: XCTestCase {
         ("session", "SESSION_FILTER"),
         ("scripts", "SCRIPTS_FILTER"),
     ]
-
-    /// One class lives inside another file: keep the host explicit, and still
-    /// verify the class is declared there.
-    private static let sharedFileClasses = ["AppEncodedJournalScriptTests": "RecoveryScriptTests.swift"]
 
     private var repoRoot: URL {
         URL(fileURLWithPath: #filePath)
@@ -30,7 +28,15 @@ final class TestFilterHygieneTests: XCTestCase {
             XCTFail("scripts/run-tests.sh has no \(key)")
             return []
         }
-        return String(script[range]).split(separator: "|").map(String.init)
+        let filter = String(script[range])
+        let token = try NSRegularExpression(pattern: #"\^InsomniaTests\\\.([A-Za-z0-9_]+)\(\$\|/\)"#)
+        let names = token.matches(in: filter, range: NSRange(filter.startIndex..., in: filter)).compactMap { match -> String? in
+            guard let r = Range(match.range(at: 1), in: filter) else { return nil }
+            return String(filter[r])
+        }
+        let expected = names.map { name in #"^InsomniaTests\.\#(name)($|/)"# }.joined(separator: "|")
+        XCTAssertEqual(filter, expected, "\(key) must be a | of anchored class filters, with no extra tokens")
+        return names
     }
 
     /// The body of one `case "<tier>"` branch in run-tests.sh, up to its `;;`.
@@ -44,28 +50,52 @@ final class TestFilterHygieneTests: XCTestCase {
         return String(tail[..<end])
     }
 
-    func testEveryTierFilterNamesAnExistingTestClass() throws {
-        let script = try String(contentsOf: repoRoot.appendingPathComponent("scripts/run-tests.sh"), encoding: .utf8)
+    private func declaredClasses() throws -> [String: String] {
         let testsDir = repoRoot.appendingPathComponent("Tests/InsomniaTests", isDirectory: true)
         let files = try Set(FileManager.default.contentsOfDirectory(atPath: testsDir.path).filter { $0.hasSuffix(".swift") })
-        var bodies: [String: String] = [:]
+        let declaration = try NSRegularExpression(pattern: #"\bclass ([A-Za-z0-9_]+): XCTestCase\b"#)
+        var classes: [String: String] = [:]
         for file in files {
-            bodies[file] = try String(contentsOf: testsDir.appendingPathComponent(file), encoding: .utf8)
+            let body = try String(contentsOf: testsDir.appendingPathComponent(file), encoding: .utf8)
+            for match in declaration.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
+                guard let r = Range(match.range(at: 1), in: body) else { continue }
+                classes[String(body[r])] = file
+            }
         }
+        return classes
+    }
 
+    func testEveryTierFilterNamesAnExistingTestClass() throws {
+        let script = try String(contentsOf: repoRoot.appendingPathComponent("scripts/run-tests.sh"), encoding: .utf8)
+        let classes = try declaredClasses()
         for (_, key) in Self.tierFilters {
             let names = try filterNames(key, in: script)
             XCTAssertFalse(names.isEmpty, "\(key) has no class names")
             for name in names {
-                XCTAssertTrue(name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" },
-                              "\(key) has a non-class token: \(name)")
-                let file = Self.sharedFileClasses[name] ?? "\(name).swift"
-                XCTAssertTrue(files.contains(file), "\(key): \(name) has no Tests/InsomniaTests/\(file)")
-                let body = bodies[file] ?? ""
-                let declaration = try NSRegularExpression(pattern: #"\bclass \#(name): XCTestCase\b"#)
-                XCTAssertEqual(declaration.matches(in: body, range: NSRange(body.startIndex..., in: body)).count, 1,
-                               "\(key): \(name) is not declared as an XCTestCase subclass in \(file)")
+                XCTAssertNotNil(classes[name], "\(key): \(name) is not declared as an XCTestCase in Tests/InsomniaTests")
             }
+        }
+    }
+
+    /// Every XCTestCase class except the documented full-only ones must be
+    /// tiered exactly once, so a new or renamed class cannot silently drop out
+    /// of the daily gates or get picked up by two tiers.
+    func testEveryTieredTestCaseBelongsToExactlyOneTier() throws {
+        let script = try String(contentsOf: repoRoot.appendingPathComponent("scripts/run-tests.sh"), encoding: .utf8)
+        let classes = try declaredClasses()
+        var tierOf: [String: String] = [:]
+        for (tier, key) in Self.tierFilters {
+            for name in try filterNames(key, in: script) {
+                XCTAssertNotNil(classes[name], "\(key) names unknown class \(name)")
+                if let previous = tierOf[name] {
+                    XCTFail("\(name) appears in both \(previous) and \(tier)")
+                }
+                tierOf[name] = tier
+            }
+        }
+        let fullOnly = Set(["TestIsolationTests"])
+        for name in classes.keys.sorted() where !fullOnly.contains(name) {
+            XCTAssertNotNil(tierOf[name], "\(name) (\(classes[name] ?? "?")) is missing from every tier filter")
         }
     }
 

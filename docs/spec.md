@@ -1523,6 +1523,7 @@ Insomnia/
     SessionManagerCleanupTests.swift
     SessionMathTests.swift
     SettingsTests.swift
+    ShellTimeoutTests.swift
     SleepCheckTests.swift
     SleepGuardReadBackTests.swift
     StatusMenuGeometryTests.swift
@@ -1547,6 +1548,11 @@ Insomnia/
     backstop.sh            standalone restore from JSON
     simulate-lid.sh        file trigger for the lid-close action path (debug and
                            INSOMNIA_LID_SIMULATION=1 builds only)
+    run-tests.sh           daily tiers and the full gate with state hygiene
+    check-lid-simulation-gate.sh
+                           verify the lid-simulation build gate
+    generate-app-icon.sh   generate the app icon assets
+                           (generate-app-icon.swift is its generator)
   docs/spec.md
   docs/install.md          install, upgrade and uninstall steps
   docs/lid-close.md        lid-close actions and their defaults

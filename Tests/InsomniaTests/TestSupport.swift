@@ -29,7 +29,7 @@ actor AsyncGate {
                 await self.expireGateWaiter(id)
             }
         }
-        if !openedInTime { Log.error("AsyncGate.wait timed out after \(Int(Self.timeout)) s") }
+        if !openedInTime { XCTFail("AsyncGate.wait timed out after \(Int(Self.timeout)) s") }
     }
 
     func waitUntilStarted() async {
@@ -42,7 +42,7 @@ actor AsyncGate {
                 await self.expireStartWaiter(id)
             }
         }
-        if !startedInTime { Log.error("AsyncGate.waitUntilStarted timed out after \(Int(Self.timeout)) s") }
+        if !startedInTime { XCTFail("AsyncGate.waitUntilStarted timed out after \(Int(Self.timeout)) s") }
     }
 
     func open() {
@@ -54,7 +54,6 @@ actor AsyncGate {
 
     private func expireStartWaiter(_ id: UUID) {
         guard let waiter = startWaiters.removeValue(forKey: id) else { return }
-        started = true
         waiter.resume(returning: false)
     }
 
@@ -458,6 +457,7 @@ final class FakeProcessControl: ProcessSignaling, @unchecked Sendable {
     private var _cancelled: [[Int32]] = []
     private var _signaled: [Int32] = []
     private var _suspended: [[Int32]] = []
+    private var _suspendedExpectedParents: [[Int32: Int32]] = []
     private var _failResume: Set<Int32> = []
     private var _refuseSuspend: Set<Int32> = []
     private var _delayedStops: Set<Int32> = []
@@ -470,6 +470,9 @@ final class FakeProcessControl: ProcessSignaling, @unchecked Sendable {
     /// Pids actually reported resumed (SIGCONT delivered), across all calls.
     var signaled: [Int32] { lock.withLock { _signaled } }
     var suspended: [[Int32]] { lock.withLock { _suspended } }
+    /// Parent maps passed to each `suspend` call, so tests can verify the
+    /// caller handed down the exact process tree it intends to stop.
+    var suspendedExpectedParents: [[Int32: Int32]] { lock.withLock { _suspendedExpectedParents } }
     /// Pids whose SIGCONT is reported as failed (verified, still stopped).
     var failResume: Set<Int32> {
         get { lock.withLock { _failResume } }
@@ -553,12 +556,15 @@ final class FakeProcessControl: ProcessSignaling, @unchecked Sendable {
 
     func suspend(_ processes: [FrozenProcess], expectedParents: [Int32: Int32]) -> SuspendReport {
         let pids = processes.map(\.pid)
-        lock.withLock { _suspended.append(pids) }
+        lock.withLock {
+            _suspended.append(pids)
+            _suspendedExpectedParents.append(expectedParents)
+        }
         onSuspend?(pids)
         return lock.withLock {
             var report = SuspendReport()
             for pid in pids {
-                if _refuseSuspend.contains(pid) {
+                if pid <= 0 || pid == getpid() || _refuseSuspend.contains(pid) {
                     report.skipped.append(pid)
                 } else {
                     report.suspended.append(pid)

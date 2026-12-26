@@ -2517,4 +2517,14 @@ extension LidActionsTests {
         XCTAssertTrue(state.sleepDisabledByUs)
         await m.end(reason: .user)
     }
+
+    func testFreezePassesExpectedParentsForTheProcessTree() async throws {
+        let (m, actions) = await make()
+        await m.start(duration: 3600)
+        await actions.onClose()
+        XCTAssertEqual(h.procs.suspendedExpectedParents.count, 1)
+        XCTAssertEqual(h.procs.suspendedExpectedParents.first?[101], 100)
+        XCTAssertEqual(h.procs.suspendedExpectedParents.first?[102], 100)
+        await m.end(reason: .user)
+    }
 }

@@ -7387,11 +7387,12 @@ private final class ScriptFixture {
           -n) if [[ "${2:-}" == -l ]]; then
                 case "$mode" in
                   auth-fail|rule-not-effective) exit 1 ;;
+                  fail) exit 0 ;;
                   rule-gone-under-lock) if lock_held; then exit 1; fi; exit 0 ;;
                   rule-check-hangs) hang_on_term ignore ;;
                   rule-check-hangs-under-lock) if lock_held; then hang_on_term stop; fi; exit 0 ;;
                   rule-check-ignores-term-under-lock) if lock_held; then hang_on_term ignore; fi; exit 0 ;;
-                  *) exit 0 ;;
+                  *) uid="$(/usr/bin/id -u)"; /usr/bin/grep -Fxq "#$uid ALL=(root) NOPASSWD: ${*:3}" "\(sudoers.path)" || exit 1 ;;
                 esac
               fi
               case "$mode" in
@@ -7451,9 +7452,14 @@ private final class ScriptFixture {
           visudo)
             if [[ "$mode" == auth-fail ]]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
             f=""; for a in "$@"; do f="$a"; done
-            # Rejects unless the file is non-empty and has the rule.
-            # shellcheck disable=SC2015
-            [[ -s "$f" ]] && grep -q 'NOPASSWD: /usr/bin/pmset' "$f" || { printf 'sudo VISUDO-REJECTED %s\\n' "$*" >> "\(calls)"; exit 1; }
+            uid="$(/usr/bin/id -u)"
+            ok=1
+            [[ -s "$f" ]] && /usr/bin/grep -Fxq '# Installed by Insomnia install.sh. Exactly four commands, nothing else.' "$f" || ok=0
+            for args in '-a disablesleep 1' '-a disablesleep 0' '-b lowpowermode 1' '-b lowpowermode 0'; do
+              /usr/bin/grep -Fxq "#$uid ALL=(root) NOPASSWD: /usr/bin/pmset $args" "$f" || ok=0
+            done
+            [[ "$(/usr/bin/wc -l < "$f")" -eq 5 ]] || ok=0
+            if (( ok == 0 )); then printf 'sudo VISUDO-REJECTED %s\\n' "$*" >> "\(calls)"; exit 1; fi
             exit 0 ;;
           install)
             if [[ "$mode" == auth-fail ]]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
@@ -7476,7 +7482,14 @@ private final class ScriptFixture {
         try writeFake("visudo", """
         printf 'sudo visudo %s\\n' "$*" >> "\(calls)"
         f=""; for a in "$@"; do f="$a"; done
-        [[ -s "$f" ]] && grep -q 'NOPASSWD: /usr/bin/pmset' "$f" || { printf 'sudo VISUDO-REJECTED %s\\n' "$*" >> "\(calls)"; exit 1; }
+        uid="$(/usr/bin/id -u)"
+        ok=1
+        [[ -s "$f" ]] && /usr/bin/grep -Fxq '# Installed by Insomnia install.sh. Exactly four commands, nothing else.' "$f" || ok=0
+        for args in '-a disablesleep 1' '-a disablesleep 0' '-b lowpowermode 1' '-b lowpowermode 0'; do
+          /usr/bin/grep -Fxq "#$uid ALL=(root) NOPASSWD: /usr/bin/pmset $args" "$f" || ok=0
+        done
+        [[ "$(/usr/bin/wc -l < "$f")" -eq 5 ]] || ok=0
+        if (( ok == 0 )); then printf 'sudo VISUDO-REJECTED %s\\n' "$*" >> "\(calls)"; exit 1; fi
         exit 0
         """)
         try writeFake("install", """
