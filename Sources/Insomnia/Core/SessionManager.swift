@@ -2658,6 +2658,10 @@ final class SessionManager {
         guard !state.appNapOverrides.isEmpty else { return }
         var restored = 0
         for entry in state.appNapOverrides {
+            guard AppNap.isRestorable(bundleId: entry.bundleId) else {
+                fail(L10n.tr("Invalid App Nap entry. Preferences were left unchanged and the record was kept."))
+                continue
+            }
             do {
                 try appNap.writeSleepDisabled(entry.previous, bundleId: entry.bundleId)
                 restored += 1

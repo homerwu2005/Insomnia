@@ -118,7 +118,7 @@ extension SessionManager {
             Log.info("session command \(request.command.text) (\(request.id)): \(error == nil ? "done" : "failed")")
         }
         do {
-            let reply = SessionCommandReply(error: error, status: request.command == .status ? commandStatus : nil)
+            let reply = SessionCommandReply(error: error, status: error == nil ? commandStatus : nil)
             try store.write(reply, to: paths.sessionCommandReply(request.id))
         } catch {
             Log.error("session command: could not answer \(request.id): \(error.localizedDescription)")
@@ -188,7 +188,8 @@ final class SessionCommandWatcher {
         // batch, so a long-running app does not collect them.
         removeAnswers(olderThan: SessionCommandLine.replyTimeout)
         for item in claimed.sorted(by: { ($0.written, $0.id) < ($1.written, $1.id) }) {
-            guard now().timeIntervalSince(item.written) <= SessionCommandLine.staleAfter else {
+            let age = now().timeIntervalSince(item.written)
+            guard (-SessionCommandLine.clockTolerance...SessionCommandLine.staleAfter).contains(age) else {
                 Log.info("session command: ignored stale request (\(item.id))")
                 continue
             }
@@ -217,8 +218,9 @@ final class SessionCommandWatcher {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.appSupport.path)) ?? []
         for id in names.compactMap(Paths.sessionCommandReplyID) {
             let url = paths.sessionCommandReply(id)
-            guard let written = try? Store.messageDate(url) else { continue }
-            if now().timeIntervalSince(written) >= age {
+            guard let written = try? Store.regularFileDate(url) else { continue }
+            let elapsed = now().timeIntervalSince(written)
+            if age == 0 || elapsed >= age || elapsed < -SessionCommandLine.clockTolerance {
                 try? Store(paths: paths).remove(at: url)
             }
         }
@@ -251,6 +253,8 @@ enum SessionCommandLine {
     /// A request older than this when the app reads it is dropped. Longer
     /// than `claimTimeout` plus a busy main thread.
     static let staleAfter: TimeInterval = 5
+    /// Allow small filesystem/clock differences but reject timestamps after a rollback.
+    static let clockTolerance: TimeInterval = 1
     /// How long the app has to answer. A start arms the backstop and runs
     /// pmset, which has its own 20 s limit, then reads it back.
     static let replyTimeout: TimeInterval = 60
@@ -297,14 +301,18 @@ enum SessionCommandLine {
         }
 
         let request = paths.sessionCommandRequest(id)
+        let replyFile = paths.sessionCommandReply(id)
         do {
+            guard try Store.regularFileDate(replyFile) == nil else {
+                return failure("A previous session reply still exists. Try again.")
+            }
             try publish(command.text + "\n", at: request)
         } catch {
             return failure("cannot write \(request.path): \(error.localizedDescription)")
         }
 
         var waited: TimeInterval = 0
-        while (try? Store.messageDate(request)) != nil {
+        while (try? Store.regularFileDate(request)) != nil {
             if waited >= claimTimeout {
                 guard takeBack(request) else { break }  // the app claimed it just now
                 switch runningApp() {
@@ -320,23 +328,36 @@ enum SessionCommandLine {
             waited += pollInterval
         }
 
-        let replyFile = paths.sessionCommandReply(id)
         waited = 0
         while true {
             let answer: SessionCommandReply?
             do {
-                answer = try store.read(SessionCommandReply.self, from: replyFile)
+                if let message = try Store.readRegular(replyFile, limit: Store.maxFileBytes) {
+                    let age = Date().timeIntervalSince(message.written)
+                    guard (-clockTolerance...replyTimeout).contains(age) else {
+                        return failure("Insomnia returned a reply with an invalid timestamp")
+                    }
+                    answer = try JSONDecoder().decode(SessionCommandReply.self, from: message.data)
+                } else {
+                    answer = nil
+                }
             } catch {
                 return failure("Insomnia returned an unreadable or unsafe reply")
             }
             if let reply = answer {
                 try? store.remove(at: replyFile)
                 if let error = reply.error { return failure(error) }
-                if command == .status {
-                    guard let status = reply.status else { return failure("missing session status in app reply") }
-                    return Output(lines: [status], status: 0)
+                if let status = reply.status { return Output(lines: [status], status: 0) }
+                if command == .status { return failure("missing session status in app reply") }
+                // Older apps acknowledged start/end without a status snapshot.
+                let unconfirmed = "The command succeeded, but Insomnia could not confirm the session status"
+                do {
+                    let session = try store.loadSession()
+                    if case .start = command, session == nil { return failure(unconfirmed) }
+                    return Output(lines: [describe(session, now: now(), timeZone: timeZone)], status: 0)
+                } catch {
+                    return failure(unconfirmed)
                 }
-                return Output(lines: [describe(try? store.loadSession(), now: now(), timeZone: timeZone)], status: 0)
             }
             guard waited < replyTimeout else {
                 return failure("Insomnia took the command but did not answer within \(Int(replyTimeout)) s; see \(paths.logFile.path)")
@@ -380,7 +401,7 @@ enum SessionCommandLine {
     /// into place, so the app never reads half a request or a file whose
     /// permissions came from a wide umask.
     private static func publish(_ text: String, at request: URL) throws {
-        guard try Store.messageDate(request) == nil else { throw POSIXError(.EEXIST) }
+        guard try Store.regularFileDate(request) == nil else { throw POSIXError(.EEXIST) }
         let tmp = request.appendingPathExtension("tmp-\(UUID().uuidString)")
         do {
             try OwnerOnly.createFile(at: tmp, contents: Data(text.utf8))
@@ -400,7 +421,7 @@ enum SessionCommandLine {
     private static func takeBack(_ request: URL) -> Bool {
         // unlink and the watcher's rename compete for the same directory entry.
         // No staging name can block cancellation or accidentally be overwritten.
-        guard (try? Store.messageDate(request)) != nil else { return false }
+        guard (try? Store.regularFileDate(request)) != nil else { return false }
         return unlink(request.path) == 0
     }
 }

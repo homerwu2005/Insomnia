@@ -44,7 +44,11 @@ way without being opened, so a later launch cannot resume a session that
 was treated as ended. The app says where it went. If the rename fails, the
 app keeps trying it and will not quit until the file is gone.
 `uninstall.sh --purge` removes the renamed copies that are regular files;
-without `--purge` they stay.
+without `--purge` they stay. Purge skips a linked or unowned Insomnia log
+directory. Scratch files must match the complete generated name, including
+the expected suffix. In owned recovery directories named
+`.backstop-resume.XXXXXX`, cleanup removes only the regular, single-link
+files `in` and `out` owned by this user and removes the directory if empty.
 
 **Recovery is not "everything always gets undone."** The backstop does not
 monitor battery or temperature. Saved audio needs the app to reopen, and
@@ -137,8 +141,12 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   claim ownership of an already-enabled preference.
 - **App Nap:** off by default. When the setting is on, Insomnia journals each
   agent app's previous `NSAppSleepDisabled` value before writing it and puts
-  it back at session end, in the backstop, and in uninstall. Values an older
+  it back at session end, in the backstop, and in uninstall. An invalid
+  identifier, including a path or the global preferences domain, stays
+  in the journal. Other valid entries can still be restored. Values an older
   build wrote without a record are not guessed at: uninstall prints the
-  `defaults delete` command for each one and continues.
+  `defaults delete` command for each one and continues. This check skips
+  invalid domains, including the global domain and multi-line entries,
+  before reading preferences or printing any suggested command.
 - **Uninstall:** refuses to remove recovery machinery while unresolved changes
   remain. A failed uninstall is not confirmation that power settings are normal.

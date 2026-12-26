@@ -9,6 +9,7 @@ struct AppsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var choosingApp = false
+    @State private var invalidIdentifier = false
     @State private var fullList: AppRule?
     /// Names of the apps the automatic lid-close scope would freeze right
     /// now (the freeze list excluded).
@@ -72,6 +73,11 @@ struct AppsSheet: View {
         } message: { rule in
             let list = rule == .keepRunning ? L10n.tr("Keep running") : L10n.tr("Freeze when lid closes")
             Text(L10n.tr("Reduce “%@” to fewer than %@ apps before adding another. No rules were changed.", list, String(Config.maxListCount)))
+        }
+        .alert(L10n.tr("Invalid app identifier"), isPresented: $invalidIdentifier) {
+            Button(L10n.tr("Done"), role: .cancel) {}
+        } message: {
+            Text(L10n.tr("The identifier must contain 1 to %@ bytes and no control characters.", String(Config.maxIdentifierLength)))
         }
         .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.application]) { result in
             guard case .success(let url) = result else { return }
@@ -169,6 +175,10 @@ struct AppsSheet: View {
 
     /// The menu leaves Apple apps out; Choose… adds them (`Config.addApp`).
     private func add(_ id: String) {
+        guard Config.isValidAppIdentifier(id) else {
+            invalidIdentifier = true
+            return
+        }
         manager.updateConfig {
             if !$0.addApp(id) { fullList = .keepRunning }
         }

@@ -60,6 +60,47 @@ final class CommandCancellationTests: XCTestCase {
         XCTFail("child \(pid) is still alive")
     }
 
+    func testDeadlineAlsoCoversInheritedPipes() async throws {
+        let start = ContinuousClock.now
+        do {
+            _ = try await CancellableCommand().run("/bin/sh", ["-c", "/bin/sleep 3 & exit 0"], timeout: 0.3)
+            XCTFail("an inherited pipe exceeded the deadline")
+        } catch ShellTimeoutError.timedOut {
+            XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        }
+    }
+
+    func testOutputBudgetIsSharedByBothStreams() async throws {
+        do {
+            _ = try await CancellableCommand().run("/bin/sh", ["-c", "/usr/bin/head -c 700000 /dev/zero; /usr/bin/head -c 700000 /dev/zero >&2"], timeout: 5)
+            XCTFail("expected the combined output limit")
+        } catch ShellTimeoutError.outputTooLarge {}
+    }
+
+    func testOutputLimitDoesNotBlockGracefulExit() async throws {
+        do {
+            _ = try await CancellableCommand().run("/bin/sh",
+                ["-c", "trap '' TERM; /usr/bin/head -c 2000000 /dev/zero; exit 0"],
+                timeout: 5, stop: .terminateOnly(grace: 1))
+            XCTFail("expected the output limit")
+        } catch ShellTimeoutError.outputTooLarge {}
+    }
+
+    func testCancellationInterruptsInheritedPipes() async throws {
+        let task = Task {
+            try await CancellableCommand().run("/bin/sh", ["-c", "/bin/sleep 3 & exit 0"], timeout: 10)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let start = ContinuousClock.now
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {
+            XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        }
+    }
+
     func testSuccessfulCommandReturnsOutput() async throws {
         let exe = try script("ok", "printf 'hi'\nexit 0")
         let r = try await CancellableCommand().run(exe, [], timeout: 5)

@@ -104,7 +104,7 @@ struct Store: Sendable {
     }
 
     /// Read the timestamp from the same descriptor as the content.
-    private static func readRegular(_ url: URL, limit: Int) throws -> (data: Data, written: Date)? {
+    static func readRegular(_ url: URL, limit: Int) throws -> (data: Data, written: Date)? {
         guard let entry = try regularEntry(url) else { return nil }
         guard entry.st_size <= limit else { throw StoreError.tooLarge(file: url.path) }
         var info = stat()
@@ -134,7 +134,7 @@ struct Store: Sendable {
         return Date(timeIntervalSince1970: Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9)
     }
 
-    static func messageDate(_ url: URL) throws -> Date? {
+    static func regularFileDate(_ url: URL) throws -> Date? {
         try regularEntry(url).map(modificationDate)
     }
 
@@ -337,6 +337,8 @@ struct Store: Sendable {
         }
     }
     func saveConfig(_ c: Config) throws {
+        guard c.agentList.allSatisfy(Config.isValidAppIdentifier),
+              c.freezeList.allSatisfy(Config.isValidAppIdentifier) else { throw StoreError.invalidAppIdentifier }
         // Legacy lists may shrink, but cannot gain or substitute entries above the cap.
         if c.hasOversizedList {
             func allowed(_ list: [String], previous: [String]) -> Bool {
@@ -406,6 +408,7 @@ enum StoreError: Error, LocalizedError {
     case symlink(file: String)
     case tooLarge(file: String)
     case journalCapacity
+    case invalidAppIdentifier
     case appListCapacity
 
     var errorDescription: String? {
@@ -425,6 +428,8 @@ enum StoreError: Error, LocalizedError {
             return "\(file) is not a regular file; it was not opened"
         case let .tooLarge(file):
             return "\(file) exceeds the \(Store.maxFileBytes)-byte limit"
+        case .invalidAppIdentifier:
+            return "An app identifier is empty, too long or contains control characters"
         case .appListCapacity:
             return "An app list exceeds the limit of \(Config.maxListCount) entries"
         case .journalCapacity:

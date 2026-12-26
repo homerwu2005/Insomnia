@@ -172,11 +172,18 @@ recovery; newly written journals use `frozenProcesses`.
   the directory, claims each file by renaming it, runs the requests oldest
   first like the matching menu action (`end` is always a full end, which
   also abandons a start in flight), and answers in
-  `session-command.<id>.reply`. The command line prints the session or the
-  app's reason and exits 0 or 1. A request that nothing claims within 2 s
+  `session-command.<id>.reply`. Successful replies include the app's live
+  status after the action. For older `start` and `end` replies without
+  status, the CLI reads `session.json`. An unreadable file or a missing
+  session after `start` returns exit code 1 and an explicit warning that
+  the action succeeded but its result could not be confirmed. A missing
+  file after `end` is normal. A request that nothing claims within 2 s
   is taken back, because the app is not running, and a request older than
-  5 s when the app reads it is dropped, so one left behind never starts a
-  session later. In protocol version 2, `status` asks the running app for
+  5 s when the app reads it is dropped. Requests and replies more than
+  1 s ahead of the local clock are rejected after a clock rollback. A
+  reply older than 60 s cannot confirm a command. The watcher removes
+  abandoned replies on startup and clears expired or future replies when
+  handling the next request batch. In protocol version 2, `status` asks the running app for
   the active session, Workday waiting, startup in progress, a failed start
   awaiting retry, or idle. The menu and CLI share one status calculation.
   During a pending automatic start they show “Workday starting” and
@@ -709,7 +716,7 @@ last held while it was on was the battery or thermal floor, not the lid.
   lists them. Only the agent list can also turn App Nap off; only an
   explicit freeze-list entry overrides the built-in protection.
 - Turning App Nap off is opt-in (`disableAppNapForAgents`, default off). With
-  it off Insomnia never writes another app's preferences. With it on, session
+  it off Insomnia makes no new overrides. Existing records still need recovery. With it on, session
   start reads each listed app's `NSAppSleepDisabled`, journals the previous
   value (absent, true or false) in `appNapOverrides`, and only then writes
   `YES`. A journal write failure means no preference write. An app whose key
@@ -719,7 +726,9 @@ last held while it was on was the battery or thermal floor, not the lid.
   since the backstop could not put it back; it is logged. Session end,
   reconcile, the backstop and uninstall write the recorded value back
   (`defaults delete` when it was absent) and clear the entry only after that
-  write succeeded. Settings shows the toggle, the list of apps it affects,
+  write succeeded. Restoration repeats the identifier check, keeps invalid
+  entries for review and continues with valid ones.
+  Settings shows the toggle, the list of apps it affects,
   and what it changes.
 - Values written by builds before this were never recorded and are not
   guessed at: uninstall reads the key for every app on the shipped agent
@@ -1074,7 +1083,11 @@ Backstop, independent of the app:
   run's stays). Symlinks and other names are left. With the agent plist go
   the candidate plists install.sh and the app stage it from
   (`com.insomnia.backstop.candidate-*` in `.com.insomnia.backstop.staging`
-  and, from older builds, in the LaunchAgents directory).
+  and, from older builds, in the LaunchAgents directory). Cleanup accepts
+  only single-link regular files owned by the current user with a UUID
+  suffix (with or without `.plist`), or a PID or six alphanumeric characters
+  followed by `.plist`. Linked staging directories are refused. Subdirectories
+  are never recursively removed by the candidate sweep.
 - install.sh and uninstall.sh find the running app with `pgrep -x
   Insomnia`, which also finds Kong's Insomnia API client. They tell the two
   apart by the signature of the code each process runs, not by a path that

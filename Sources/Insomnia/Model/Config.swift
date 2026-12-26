@@ -234,11 +234,15 @@ struct Config: Codable, Equatable, Sendable {
         return Array(bounded.prefix(Config.maxPresetCount))
     }
 
+    // Never shorten or sanitize an identifier into a rule for a different app.
+    static func isValidAppIdentifier(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= maxIdentifierLength &&
+            boundedText(id, fallback: nil, limit: maxIdentifierLength) == id
+    }
+
     static func boundedIdentifiers(_ decoded: [String]?, fallback: [String]) -> [String] {
         guard let decoded else { return fallback }
-        return decoded.compactMap {
-            Config.boundedText($0, fallback: nil, limit: Config.maxIdentifierLength)
-        }.filter { !$0.isEmpty }
+        return decoded.filter(isValidAppIdentifier)
     }
 
     init(from decoder: Decoder) throws {
@@ -521,6 +525,7 @@ extension Config {
     @discardableResult
     mutating func setRule(_ rule: AppRule?, for id: String) -> Bool {
         if let rule {
+            guard Self.isValidAppIdentifier(id) else { return false }
             let target = rule == .keepRunning ? agentList : freezeList
             guard target.count < Self.maxListCount || target.contains(id) else { return false }
         }
@@ -538,6 +543,6 @@ extension Config {
     /// be able to come back after a Remove.
     @discardableResult
     mutating func addApp(_ id: String) -> Bool {
-        rule(for: id) != nil || setRule(.keepRunning, for: id)
+        Self.isValidAppIdentifier(id) && (rule(for: id) != nil || setRule(.keepRunning, for: id))
     }
 }

@@ -233,7 +233,7 @@ final class SessionCommandTests: XCTestCase {
         let m = h.makeManager()
         await m.serve(SessionRequest(command: .start(seconds: 60), id: "7-7"))
         XCTAssertNotNil(m.session)
-        XCTAssertEqual(try reply("7-7"), SessionCommandReply(error: nil))
+        XCTAssertEqual(try reply("7-7"), SessionCommandReply(error: nil, status: m.commandStatus))
 
         await m.serve(SessionRequest(command: .start(seconds: 60), id: "7-8"))
         XCTAssertEqual(try reply("7-8"), SessionCommandReply(error: SessionCommand.alreadyRunning))
@@ -293,6 +293,35 @@ final class SessionCommandTests: XCTestCase {
         XCTAssertEqual(got, [SessionRequest(command: .start(seconds: 60), id: "1-1"), SessionRequest(command: .end, id: "2-2")])
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("1-1")))
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("2-2")))
+    }
+
+    func testClockRollbackRejectsFutureRequestsAndCleansFutureReplies() throws {
+        let watcher = SessionCommandWatcher()
+        var got: [SessionRequest] = []
+        watcher.onRequest = { got.append($0) }
+        watcher.start(paths: h.home.paths)
+        defer { watcher.stop() }
+        let reply = h.home.paths.sessionCommandReply("12")
+        try h.store.write(SessionCommandReply(error: nil), to: reply)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: reply.path)
+        try drop("start 60", id: "13", age: -3600)
+        try drop("status", id: "14", age: -0.25)
+        watcher.consume()
+        XCTAssertEqual(got, [SessionRequest(command: .status, id: "14")])
+        XCTAssertFalse(exists(reply))
+        XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("13")))
+    }
+
+    func testFutureReplyCannotConfirmACommand() throws {
+        let app = FakeRunningApp()
+        let paths = h.home.paths
+        let result = SessionCommandLine.run(["--session", "end"], paths: paths, id: app.id, runningApp: { .current }) { _ in
+            app.wait(paths: paths)
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)],
+                                                   ofItemAtPath: paths.sessionCommandReply(app.id).path)
+        }
+        XCTAssertEqual(result?.status, 1)
+        XCTAssertTrue(result?.lines.first?.contains("timestamp") == true)
     }
 
     func testTheWatcherDropsStaleAndMalformedRequestsWithoutServingThem() throws {
@@ -521,5 +550,24 @@ final class SessionCommandTests: XCTestCase {
 
     private func exists(_ url: URL) -> Bool {
         FileManager.default.fileExists(atPath: url.path)
+    }
+}
+
+extension SessionCommandTests {
+    func testLegacyStartCannotConfirmAnUnreadableSession() throws {
+        let app = FakeRunningApp()
+        let paths = h.home.paths
+        try Data("invalid".utf8).write(to: paths.sessionFile)
+        let result = try XCTUnwrap(commandLine(["start", "3600"], app: app))
+        XCTAssertEqual(result.status, 1)
+        XCTAssertTrue(result.lines.first?.contains("could not confirm") == true)
+    }
+
+    func testStartPrefersLiveReplyOverUnreadableSession() throws {
+        let app = FakeRunningApp()
+        try Data("invalid".utf8).write(to: h.home.paths.sessionFile)
+        app.answer = SessionCommandReply(error: nil, status: "running until tomorrow")
+        XCTAssertEqual(commandLine(["start", "3600"], app: app),
+                       .init(lines: ["running until tomorrow"], status: 0))
     }
 }

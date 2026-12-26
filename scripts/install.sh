@@ -590,6 +590,25 @@ unsafe_regular() {
   [[ ! -L "$1" && -f "$1" && ( ! -O "$1" || "$(/usr/bin/stat -f %l "$1" 2>/dev/null)" != 1 ) ]]
 }
 
+# Never sweep candidates through a redirected or foreign directory.
+check_agent_dirs() {
+  local dir
+  for dir in "$LAUNCH_AGENTS" "$LAUNCH_AGENTS/.$LABEL.staging"; do
+    if [[ -L "$dir" || ( -e "$dir" && ( ! -d "$dir" || ! -O "$dir" ) ) ]]; then
+      echo "Unsafe LaunchAgent directory: $dir" >&2
+      exit 1
+    fi
+  done
+}
+
+owned_candidate() {
+  local suffix="${1##*/}"
+  suffix="${suffix#"$LABEL.candidate-"}"
+  local pattern='^([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(\.plist)?|([0-9]+|[A-Za-z0-9]{6})\.plist)$'
+  [[ "$suffix" =~ $pattern && ! -L "$1" && -f "$1" ]] && ! unsafe_regular "$1"
+}
+
+check_agent_dirs
 if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]] ||
    unsafe_regular "$APP_SUPPORT/session.json" || unsafe_regular "$APP_SUPPORT/state.json"; then
   echo "Refusing a symlink, multiple links or unexpected owner in the recovery files. Check the Insomnia support directory." >&2
@@ -958,6 +977,7 @@ fi
 #    recovery is unresolved stopped above, so the previous job and the
 #    bundle at $APP it pins are only replaced once nothing is left to retry.
 step "Installing LaunchAgent $LABEL"
+check_agent_dirs
 CANDIDATE_DIR="$LAUNCH_AGENTS/.$LABEL.staging"
 "$MKDIR" -p "$CANDIDATE_DIR"
 # Leftovers of earlier attempts, including an older build's candidates in
@@ -966,7 +986,7 @@ CANDIDATE_DIR="$LAUNCH_AGENTS/.$LABEL.staging"
 # that prefix belongs to someone else, and rm -f would fail on it under
 # set -e before this run reaches a explained failure path.
 for old_candidate in "$CANDIDATE_DIR/$LABEL.candidate-"* "$LAUNCH_AGENTS/$LABEL.candidate-"*; do
-  if [[ -f "$old_candidate" && ! -L "$old_candidate" ]]; then
+  if owned_candidate "$old_candidate"; then
     "$RM" -f "$old_candidate" 2>/dev/null || true
   fi
 done

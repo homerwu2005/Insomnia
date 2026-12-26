@@ -78,8 +78,8 @@ final class ConfigTests: XCTestCase {
         let json = try JSONSerialization.data(withJSONObject: raw)
         let config = try Store.makeDecoder().decode(Config.self, from: json)
 
-        XCTAssertEqual(config.agentList, ["ok", "evil"])
-        XCTAssertEqual(config.freezeList, ["bad"])
+        XCTAssertEqual(config.agentList, ["ok"])
+        XCTAssertEqual(config.freezeList, [])
         XCTAssertEqual(config.launchAtLoginInstall, "hash|/Applications/Insomnia.app[31m")
     }
 
@@ -925,5 +925,29 @@ extension ConfigTests {
         XCTAssertTrue(config.setRule(.freeze, for: "keep.0"))
         try store.saveConfig(config)
         XCTAssertEqual(try store.loadConfig(), config)
+    }
+}
+
+extension ConfigTests {
+    func testAppIdentifiersCannotTurnIntoDifferentRulesOnReload() throws {
+        let home = TempHome()
+        defer { home.destroy() }
+        try home.paths.createDirectories()
+        let store = Store(paths: home.paths)
+        var config = Config()
+        let valid = String(repeating: "a", count: Config.maxIdentifierLength)
+        let oversized = valid + "b"
+        XCTAssertTrue(config.addApp(valid))
+        XCTAssertFalse(config.addApp(oversized))
+        XCTAssertFalse(config.setRule(.freeze, for: oversized))
+        XCTAssertFalse(config.addApp("example\napp"))
+        try store.saveConfig(config)
+        config.freezeList.append(oversized)
+        XCTAssertThrowsError(try store.saveConfig(config))
+        let restored = try XCTUnwrap(store.loadConfig())
+        XCTAssertTrue(restored.agentList.contains(valid))
+        XCTAssertFalse(restored.freezeList.contains(valid))
+        let raw = try JSONEncoder().encode(["agentList": [oversized, "org.keep"]])
+        XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: raw).agentList, ["org.keep"])
     }
 }

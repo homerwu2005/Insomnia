@@ -273,6 +273,19 @@ final class AppNapTests: XCTestCase {
 
     /// A journal with nothing but App Nap entries and no session is dirty:
     /// reconcile restores it rather than calling the machine clean.
+    func testRestoreKeepsInvalidDomainsAndRestoresValidEntries() async throws {
+        var state = RuntimeState()
+        let invalid = ["NSGlobalDomain", "-g", "/tmp/domain", "com.example\n"].map {
+            AppNapOverride(bundleId: $0, previous: true)
+        }
+        state.appNapOverrides = invalid + [AppNapOverride(bundleId: chrome, previous: false)]
+        try h.store.saveState(state)
+        let manager = makeManager(optIn: false, agents: [])
+        await manager.reconcile()
+        XCTAssertEqual(h.appNap.values, [chrome: false])
+        XCTAssertEqual(try h.store.loadState()?.appNapOverrides, invalid)
+    }
+
     func testReconcileNoSessionDirtyWithAppNapOnlyRestores() async throws {
         var st = RuntimeState()
         st.appNapOverrides = [AppNapOverride(bundleId: chrome, previous: nil)]

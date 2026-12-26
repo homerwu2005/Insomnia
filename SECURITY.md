@@ -40,15 +40,20 @@ in local backups may still contain sensitive information.
 The recovery scripts reject links at the journal
 and lock. A linked session cannot postpone an otherwise valid recovery.
 Session requests and lid simulation triggers use the same file checks and
-a 4 KiB limit. Command replies use the 1 MiB JSON limit. Browser helper
-commands share a 1 MiB budget across standard output and error. Their
+a 4 KiB limit. Command replies use the 1 MiB JSON limit. Each browser, power or
+LaunchAgent command run by the app has a 1 MiB combined budget for
+standard output and error. Its
 deadline covers both child exit and pipe reads, including pipes inherited
 by descendants. Only the direct child is targeted for termination.
+Privileged power commands retain their recovery lock and SIGTERM-only
+policy on timeout, cancellation or output failure.
 The fallback verifier skips rotation while another writer holds the log lock.
 With the App Nap setting on (off by default), the
 app writes `NSAppSleepDisabled` into the preferences of each app on the agent
 list, after recording the previous value in its journal, and puts it back at
-session end.
+session end. Both the app and the recovery script validate the domain
+again during restoration. They keep invalid entries for inspection without
+writing their preferences.
 
 Insomnia and its installation, recovery and removal scripts do not query,
 read, write or delete Keychain passwords. macOS handles Wi-Fi and hotspot

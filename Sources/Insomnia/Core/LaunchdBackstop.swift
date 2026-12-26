@@ -142,6 +142,7 @@ struct LaunchdBackstop: BackstopScheduling {
         // satisfy (install.sh can leave one loaded when it stops between its
         // bootstrap and publishing the plist), or a job loaded from a plist
         // without the interval, which never runs again to end a session.
+        try checkAgentPaths()
         if plistOnDiskMatches(desired), try await loadedJob() == LoadedJob(plist: desired) {
             return
         }
@@ -206,12 +207,39 @@ struct LaunchdBackstop: BackstopScheduling {
     }
     private var candidatePrefix: String { "\(label).candidate-" }
 
+    private func checkAgentPaths() throws {
+        for dir in [plistURL.deletingLastPathComponent(), stagingDirectory] {
+            var info = stat()
+            if lstat(dir.path, &info) != 0 {
+                if errno == ENOENT { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else {
+                throw BackstopError(message: "unsafe recovery agent directory: \(dir.path)")
+            }
+        }
+        _ = try Store.regularFileDate(plistURL)
+    }
+
+    /// Current UUID names, installer mktemp names and older PID plists.
+    private func isCandidate(_ name: String) -> Bool {
+        guard name.hasPrefix(candidatePrefix) else { return false }
+        let suffix = name.dropFirst(candidatePrefix.count)
+        let plist = suffix.hasSuffix(".plist")
+        let token = plist ? suffix.dropLast(6) : suffix
+        if token.count == 36, UUID(uuidString: String(token)) != nil { return true }
+        guard plist, !token.isEmpty else { return false }
+        return token.utf8.allSatisfy { (48...57).contains($0) }
+            || (token.utf8.count == 6 && token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) })
+    }
+
     private func writeCandidate(_ desired: [String: Any]) throws -> URL {
         let data = try PropertyListSerialization.data(fromPropertyList: desired, format: .xml, options: 0)
         try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        try checkAgentPaths()
         sweepCandidates()
         let url = stagingDirectory.appendingPathComponent(candidatePrefix + UUID().uuidString + ".plist")
-        try data.write(to: url)
+        try OwnerOnly.createFile(at: url, contents: data)
         return url
     }
 
@@ -220,7 +248,9 @@ struct LaunchdBackstop: BackstopScheduling {
     /// session, but the plist launchd reads at the next login is still the
     /// old one, so the caller must not treat the backstop as configured.
     private func publish(_ candidate: URL) throws {
-        guard rename(candidate.path, plistURL.path) == 0 else {
+        try checkAgentPaths()
+        guard try Store.regularFileDate(candidate) != nil,
+              rename(candidate.path, plistURL.path) == 0 else {
             let reason = String(cString: strerror(errno))
             throw BackstopError(message: "backstop agent loaded but its plist could not be published to \(plistURL.path): \(reason)")
         }
@@ -229,26 +259,30 @@ struct LaunchdBackstop: BackstopScheduling {
     /// Best effort; after a successful publish the candidate is already gone
     /// and only the (then empty) staging directory is left to remove.
     private func discard(_ candidate: URL) {
-        if FileManager.default.fileExists(atPath: candidate.path) {
-            do {
-                try FileManager.default.removeItem(at: candidate)
-            } catch {
-                // Harmless to launchd (see stagingDirectory); swept by the next arm().
-                Log.error("could not remove backstop candidate plist \(candidate.lastPathComponent): \(error.localizedDescription)")
-            }
-        }
-        // Fails while a candidate is still inside; that is fine.
+        guard (try? checkAgentPaths()) != nil else { return }
+        removeCandidate(candidate.lastPathComponent, in: stagingDirectory)
         _ = rmdir(stagingDirectory.path)
     }
 
+    private func removeCandidate(_ name: String, in dir: URL) {
+        guard isCandidate(name) else { return }
+        let fd = open(dir.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(),
+              fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_nlink == 1 else { return }
+        // Never recursively remove a directory even if the entry changed.
+        if unlinkat(fd, name, 0) != 0 && errno != ENOENT {
+            Log.error("could not remove backstop candidate plist")
+        }
+    }
+
     private func sweepCandidates() {
-        let fm = FileManager.default
-        // The LaunchAgents directory itself too: an older build staged its
-        // candidates there, and a leftover makes launchd's directory load
-        // report an error at every login.
         for dir in [stagingDirectory, plistURL.deletingLastPathComponent()] {
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix(candidatePrefix) {
-                try? fm.removeItem(at: dir.appendingPathComponent(name))
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                removeCandidate(name, in: dir)
             }
         }
     }

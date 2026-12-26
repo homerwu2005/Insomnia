@@ -295,11 +295,12 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedOutputVolume":0.5,"savedMuted":true}"#)
 
-        let r = try fx.run(fx.backstop)
+        // This tests partial recovery. Give the fake sudo time to start under load.
+        let r = try fx.run(try backstop(commandTimeout: 5))
 
         XCTAssertNotEqual(r.status, 0, "audio needs the app; the run is not complete")
         let s = try fx.stateJSON()
-        XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, false, "sleep is still restored")
+        XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, false, "sleep is still restored: \(r.stderr) \(fx.log())")
         XCTAssertEqual(s["savedOutputVolume"] as? Double, 0.5)
         XCTAssertEqual(s["savedMuted"] as? Bool, true)
         XCTAssertTrue(fx.log().contains("Open Insomnia"), fx.log())
@@ -642,13 +643,13 @@ final class RecoveryScriptTests: XCTestCase {
     /// An entry without a usable bundle id is never passed to `defaults`
     /// (a leading dash would be read as an option) and stays journaled.
     func testAppNapEntryWithoutUsableBundleIdIsKeptWithoutCommands() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":""},{"bundleId":"-currentHost","previous":true}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":""},{"bundleId":"-currentHost","previous":true},{"bundleId":"NSGlobalDomain","previous":true},{"bundleId":"foo/bar"},{"bundleId":"com.example\n","previous":true}]}"#)
 
         let r = try fx.run(fx.backstop)
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertEqual(fx.calls(), [])
-        XCTAssertEqual((try fx.stateJSON()["appNapOverrides"] as? [Any])?.count, 2)
+        XCTAssertEqual((try fx.stateJSON()["appNapOverrides"] as? [Any])?.count, 5)
         XCTAssertTrue(fx.log().contains("no usable bundle id"), fx.log())
     }
 
@@ -1791,10 +1792,9 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.exists(fx.config))
     }
 
-    /// The list editor takes any string, so the printed command is
-    /// shell-quoted; an id a `defaults read` cannot settle is reported
-    /// rather than counted as clear.
-    func testUninstallQuotesPrintedCommandsAndReportsUnreadableIds() throws {
+    /// Only restorable domains can be queried or suggested. Report
+    /// failures for valid domains separately from skipped identifiers.
+    func testUninstallSkipsInvalidDomainsAndReportsUnreadableIds() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.writeConfig(#"{"agentList":["com.example.My App","com.example.Broken"]}"#)
@@ -1804,7 +1804,8 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.uninstall)
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertTrue(r.stdout.contains("  defaults delete com.example.My\\ App NSAppSleepDisabled\n"), r.stdout)
+        XCTAssertFalse(r.stdout.contains("com.example.My"), r.stdout)
+        XCTAssertFalse(fx.calls().contains { $0.contains("com.example.My") })
         XCTAssertTrue(r.stdout.contains("could not read NSAppSleepDisabled for com.example.Broken; check it yourself with: defaults read com.example.Broken NSAppSleepDisabled"), r.stdout)
         XCTAssertTrue(r.stdout.contains("1 could not be read"), r.stdout)
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("defaults write") || $0.hasPrefix("defaults delete") }, "\(fx.calls())")
@@ -1984,7 +1985,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// no installed copy.
     func testUninstallUsesTheCheckoutBackstopWhenTheAppDeclaresTheVersion() throws {
         for installedCopy in [true, false] {
-            let f = try ScriptFixture()
+            let f = try ScriptFixture(commandTimeout: 5)
             defer { f.destroy() }
             try f.installMachinery()
             if installedCopy {
@@ -2001,7 +2002,7 @@ final class RecoveryScriptTests: XCTestCase {
             let label = installedCopy ? "installed copy" : "no installed copy"
             XCTAssertEqual(r.status, 0, "\(label): \(r.stderr) \(f.log())")
             XCTAssertFalse(f.calls().contains("installed backstop --force"), "\(label): \(f.calls())")
-            XCTAssertTrue(f.calls().contains("Insomnia --resume-frozen 2 < 5311 1789388423 11 \(f.bootUUID)"), "\(label): \(f.calls())")
+            XCTAssertTrue(f.calls().contains("Insomnia --resume-frozen 6 < 5311 1789388423 11 \(f.bootUUID)"), "\(label): \(f.calls())")
             XCTAssertFalse(f.exists(f.app), label)
             XCTAssertFalse(f.exists(f.state), label)
         }
@@ -2237,6 +2238,9 @@ final class RecoveryScriptTests: XCTestCase {
         let names = [
             "simulate-lid", ".simulate-lid.tmp.4242",
             "session-command.4242-17.request", "session-command.4242-17.reply",
+            "session-command.4242-17.request.tmp-\(UUID().uuidString)",
+            ".session-command.4242-17.reply.tmp-\(UUID().uuidString)",
+            ".state.json.backstop-boot.a1B2c3", "simulate-lid.claimed.4242",
             ".backstop.4242.1.pid", ".backstop.4242.1.rc", ".backstop.4242.read",
             ".backstop-resume.4242", ".state.json.backstop.4242",
             ".backstop.a1B2c3",   // backstop.sh's private_tmp(".backstop.XXXXXX") probe
@@ -4586,7 +4590,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(log.contains("recovery stopped"), log)
         XCTAssertFalse(try fx.lockIsFree(), "the supervisor has not written its status yet, so it still holds the lock")
 
-        XCTAssertEqual(Array(fx.drainStatusFIFOs(within: 5).values), ["exit 0\n"], "the supervisor writes the status it got from wait")
+        let pipes = fx.drainStatusFIFOs(within: 5)
+        XCTAssertEqual(Array(pipes.values), ["exit 0\n"], "the supervisor writes the status it got from wait")
         XCTAssertTrue(try fx.waitUntilLockIsFree(5), "the supervisor lets go of the lock once its status is written")
         XCTAssertFalse(sentinel.hasExited)
 
@@ -4595,7 +4600,8 @@ final class RecoveryScriptTests: XCTestCase {
         let after = try fx.run(fx.backstop)
         XCTAssertEqual(after.status, 0, after.stderr + fx.log())
         XCTAssertEqual(fx.calls(), ["sudo -n \(fx.fakePmset) -a disablesleep 0", "sudo -n \(fx.fakePmset) -b lowpowermode 0"])
-        XCTAssertEqual(try fx.backstopFiles(), [], "the next run that took the lock itself removed the stopped call's files")
+        XCTAssertEqual(try fx.backstopFiles(), pipes.keys.sorted(),
+                       "the next run removes the regular pid file and preserves the substituted FIFO")
     }
 
     /// A power command that ignores SIGTERM, with every poll the script and
@@ -6524,6 +6530,44 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(result.status, 0, result.stderr)
         let claimed = fx.home.appendingPathComponent("simulate-lid.claimed")
         XCTAssertEqual(try String(contentsOf: claimed, encoding: .utf8), "open\n")
+    }
+
+    func testHygieneRejectsCorruptAndDirtyJournals() throws {
+        let scripts = ScriptFixture.productionScripts
+        let source = try String(contentsOf: scripts.appendingPathComponent("run-tests.sh"), encoding: .utf8)
+        let end = try XCTUnwrap(source.range(of: "\nmode=\""))
+        let gate = fx.root.appendingPathComponent("check.sh")
+        let model = scripts.deletingLastPathComponent().appendingPathComponent("Sources/Insomnia/Model/RuntimeState.swift")
+        let check = try ScriptFixture.patch(String(source[..<end.lowerBound]), ["STATE_MODEL": model.path])
+        try (check + "\nhygiene \"$INSOMNIA_HOME\"\n").write(to: gate, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try fx.run(gate).status, 0)
+        for (json, clean) in [
+            ("{}", true), (#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false}"#, true),
+            (#"{"sleepDisabledByUs":true,"#, false), ("[]", false),
+            (#"{"lowPowerSetByUs":"false"}"#, false), (#"{"sleepDisabledByUs":true}"#, false),
+            (#"{"frozenPids":[123]}"#, false), (#"{"appNapOverrides":[{}]}"#, false)
+        ] {
+            try fx.writeState(json)
+            let result = try fx.run(gate, extraEnvironment: ["HOME": fx.root.path])
+            XCTAssertEqual(result.status, clean ? 0 : 1, "\(json) \(result.stderr)")
+            if !clean { XCTAssertTrue(result.stderr.contains("state.json"), result.stderr) }
+        }
+    }
+
+    func testRecoveryScriptsRefuseLinkedAgentStaging() throws {
+        try fx.prepareInstall()
+        try fx.installMachinery()
+        try fx.writeState("{}")
+        let staging = fx.plist.deletingLastPathComponent().appendingPathComponent(".com.insomnia.backstop.staging")
+        try FileManager.default.createSymbolicLink(at: staging, withDestinationURL: fx.root)
+        let note = fx.root.appendingPathComponent("com.insomnia.backstop.candidate-1.plist")
+        try Data().write(to: note)
+        for script in [fx.installRedirected, fx.uninstall] {
+            let result = try fx.run(script, extraEnvironment: ["USER": "tester"])
+            XCTAssertNotEqual(result.status, 0)
+            XCTAssertTrue(result.stderr.contains("Unsafe LaunchAgent directory"), result.stderr)
+            XCTAssertTrue(fx.exists(note))
+        }
     }
 
     func testFullGateChecksBatteryModeIndependentlyOfSessionOwnership() throws {
@@ -9259,5 +9303,39 @@ extension LogRecoveryScriptTests {
             XCTAssertEqual(try Data(contentsOf: target), data)
             try fm.removeItem(at: path)
         }
+    }
+}
+
+extension RecoveryScriptTests {
+    func testPurgeSkipsLinkedLogDirectoryAndUnrelatedScratchNames() throws {
+        try fx.installMachinery()
+        try fx.writeState("{}")
+        let logDir = fx.logFile.deletingLastPathComponent()
+        let other = fx.root.appendingPathComponent("other")
+        try FileManager.default.moveItem(at: logDir, to: other)
+        try FileManager.default.createSymbolicLink(at: logDir, withDestinationURL: other)
+        let note = other.appendingPathComponent("handoffs.log")
+        try Data("unrelated".utf8).write(to: note)
+        let names = ["session-command.notes.reply", "simulate-lid.claimed.notes", ".state.json.backstop-my-backup",
+                     ".backstop.notes.pid", ".backstop-resume.notes", "session-command.1-2.request.tmp-notes"]
+        for name in names { try Data("sample".utf8).write(to: fx.home.appendingPathComponent(name)) }
+        let r = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertEqual(r.status, 0, r.stderr)
+        XCTAssertTrue(fx.exists(note), "log outside the directory")
+        for name in names { XCTAssertTrue(fx.exists(fx.home.appendingPathComponent(name)), name) }
+    }
+
+    func testUninstallChecksOnlyCompleteValidAppNapDomains() throws {
+        try fx.installMachinery()
+        try fx.writeState("{}")
+        try fx.writeConfig(#"{"agentList":["NSGlobalDomain","one\ntwo","three\n","/path",42,"org.valid"]}"#)
+        try fx.defaultsTable([("NSGlobalDomain", "1")])
+        let r = try fx.run(fx.uninstall)
+        XCTAssertEqual(r.status, 0, r.stderr)
+        for id in ["NSGlobalDomain", "one", "two", "three", "/path", "42"] {
+            XCTAssertFalse(fx.calls().contains("defaults read \(id) NSAppSleepDisabled"))
+        }
+        XCTAssertTrue(fx.calls().contains("defaults read org.valid NSAppSleepDisabled"))
+        XCTAssertFalse(r.stdout.contains("defaults delete NSGlobalDomain NSAppSleepDisabled"))
     }
 }

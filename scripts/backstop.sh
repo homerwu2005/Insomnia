@@ -525,7 +525,11 @@ run_bounded() { # command args...
   bounded_calls=$((bounded_calls + 1))
   base="$APP_SUPPORT/.backstop.$$.$bounded_calls"
   if (( bounded_calls == 1 && ! lock_shared )); then
-    "$RM" -f "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc
+    local old status_re='^\.backstop\.[0-9]+\.[0-9]+\.(pid|rc)$'
+    for old in "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc; do
+      [[ "${old##*/}" =~ $status_re && ! -L "$old" && -f "$old" ]] || continue
+      unsafe_regular "$old" || "$RM" -f "$old"
+    done
   fi
   # O_EXCL through noclobber, owner-only permissions, and no symlink: the
   # supervisor writes its status only into files this run created.
@@ -1445,21 +1449,16 @@ resume_via_app() {
   fi
   # A private directory with a fresh name for the binary's input and answer,
   # after removing any left by an earlier run that was itself killed
-  # mid-call. Only a real directory with that exact six-alphanumeric suffix
-  # is removed with its contents; an ordinary owned file goes through
-  # remove_owned, and symlinks and other names stay, as in uninstall.sh's
-  # --purge. One line per entry on standard input: there is no limit on its
+  # mid-call. Remove only in/out from owned directories and legacy
+  # numeric scratch files. One line per entry on standard input: no limit on
   # size, unlike the binary's argument list.
   resume_re='^\.backstop-resume\.[A-Za-z0-9]{6}$'
   for f in "$APP_SUPPORT"/.backstop-resume.*; do
     [[ -e "$f" || -L "$f" ]] || continue
-    if [[ -d "$f" && ! -L "$f" ]]; then
-      if [[ "${f##*/}" =~ $resume_re ]]; then
-        "$RM" -rf "$f"
-      else
-        log info "left $f: it is not a .backstop-resume directory with a six-character suffix" || true
-      fi
-    else
+    if [[ ! -L "$f" && -d "$f" && -O "$f" && "${f##*/}" =~ $resume_re ]]; then
+      remove_owned "$f/in" "$f/out"
+      /bin/rmdir "$f" 2>/dev/null || true
+    elif [[ "${f##*/}" =~ ^\.backstop-resume\.[0-9]+$ ]]; then
       remove_owned "$f"
     fi
   done
@@ -1631,9 +1630,12 @@ keep_app_nap_entry() { # index
 if (( app_nap_count > 0 )); then
   i=0
   while (( i < app_nap_count )); do
-    bundle="$(extract "$STATE" "appNapOverrides.$i.bundleId" || true)"
+    # Preserve trailing newlines so command substitution cannot turn an
+    # invalid identifier into a different, valid preferences domain.
+    bundle="$(extract "$STATE" "appNapOverrides.$i.bundleId" && printf .)" || bundle=""
+    bundle="${bundle%$'\n'.}"
     previous="$(extract "$STATE" "appNapOverrides.$i.previous" || true)"
-    if [[ -z "$bundle" || "$bundle" == -* ]]; then
+    if [[ "$bundle" == NSGlobalDomain || ! "$bundle" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
       log error "App Nap entry $i has no usable bundle id; kept, nothing written"
       failures+=("App Nap entry $i has no usable bundle id")
       keep_app_nap_entry "$i"

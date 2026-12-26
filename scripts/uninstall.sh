@@ -30,10 +30,9 @@
 # (record_text_problems), which reads keys at the top level only, with
 # their escapes decoded, as the app does.
 #
-# Deletion is by exact owned file, never by directory tree, with one
-# exception: the private .backstop-resume.XXXXXX directories backstop.sh
-# makes for the app binary (real directories with that exact six-character
-# suffix only, removed with their contents). Otherwise --purge removes
+# Deletion is by exact owned file, never by directory tree. Only in/out
+# are removed from owned .backstop-resume.XXXXXX directories, which are
+# then removed if empty. Otherwise --purge removes
 # the files Insomnia writes (see Paths.swift), the session.json/config.json
 # copies the app or backstop.sh moved aside (<file>.unreadable-<stamp>, only
 # that exact shape), and then rmdir's its own directories only if they are empty.
@@ -767,18 +766,27 @@ journal_problems() {
 # ends the check, since the rest would wait the same way, and uninstall
 # goes on.
 list_unrecorded_app_nap() {
+  local LC_ALL=C
   local ids="" i=0 id value rc found=0 checked=0 unreadable=0 stuck="" skipped=0
   for id in "${DEFAULT_AGENTS[@]}"; do ids="$ids$id"$'\n'; done
   local bytes
   if [[ -f "$CONFIG" && ! -L "$CONFIG" ]] && ! unsafe_regular "$CONFIG" &&
      bytes="$(/usr/bin/stat -f %z "$CONFIG")" && (( bytes <= MAX_STATE_BYTES )); then
-    while (( i < 1024 )) && id="$(extract "$CONFIG" "agentList.$i")"; do
+    while (( i < 1024 )); do
+      local key="agentList.$i" kind
       i=$((i + 1))
+      kind="$(type_of "$CONFIG" "$key")"
+      [[ -n "$kind" ]] || break
+      [[ "$kind" == string ]] || continue
+      # Check each complete value before joining the list with newlines.
+      id="$(extract "$CONFIG" "$key" && printf .)" || continue
+      id="${id%$'\n'.}"
+      [[ "$id" != NSGlobalDomain && "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
       ids="$ids$id"$'\n'
     done
   fi
   while IFS= read -r id; do
-    [[ -n "$id" && "$id" != -* ]] || continue
+    [[ "$id" != NSGlobalDomain && "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
     if [[ -n "$stuck" ]]; then skipped=$((skipped + 1)); continue; fi
     rc=0
     bounded "$DEFAULTS" read "$id" NSAppSleepDisabled || rc=$?
@@ -1012,6 +1020,25 @@ unsafe_regular() {
   [[ ! -L "$1" && -f "$1" && ( ! -O "$1" || "$(/usr/bin/stat -f %l "$1" 2>/dev/null)" != 1 ) ]]
 }
 
+# Never sweep candidates through a redirected or foreign directory.
+check_agent_dirs() {
+  local dir
+  for dir in "$LAUNCH_AGENTS" "$LAUNCH_AGENTS/.$LABEL.staging"; do
+    if [[ -L "$dir" || ( -e "$dir" && ( ! -d "$dir" || ! -O "$dir" ) ) ]]; then
+      echo "Unsafe LaunchAgent directory: $dir" >&2
+      exit 1
+    fi
+  done
+}
+
+owned_candidate() {
+  local suffix="${1##*/}"
+  suffix="${suffix#"$LABEL.candidate-"}"
+  local pattern='^([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(\.plist)?|([0-9]+|[A-Za-z0-9]{6})\.plist)$'
+  [[ "$suffix" =~ $pattern && ! -L "$1" && -f "$1" ]] && ! unsafe_regular "$1"
+}
+
+check_agent_dirs
 if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]] ||
    unsafe_regular "$APP_SUPPORT/session.json" || unsafe_regular "$APP_SUPPORT/state.json"; then
   echo "Refusing a symlink, multiple links or unexpected owner in the recovery files. Check the Insomnia support directory." >&2
@@ -1216,9 +1243,10 @@ step "Removing LaunchAgent plist"
 # $LAUNCH_AGENTS itself for older builds. Only files with the label's
 # candidate prefix, the same ones both of them sweep; the staging directory
 # goes only once empty.
+check_agent_dirs
 CANDIDATE_DIR="$LAUNCH_AGENTS/.$LABEL.staging"
 for candidate in "$CANDIDATE_DIR/$LABEL.candidate-"* "$LAUNCH_AGENTS/$LABEL.candidate-"*; do
-  if [[ -f "$candidate" && ! -L "$candidate" ]]; then "$RM" -f "$candidate"; fi
+  if owned_candidate "$candidate"; then "$RM" -f "$candidate"; fi
 done
 if [[ -d "$CANDIDATE_DIR" && ! -L "$CANDIDATE_DIR" ]]; then "$RMDIR" "$CANDIDATE_DIR" 2>/dev/null || true; fi
 
@@ -1245,9 +1273,14 @@ fi
 if (( PURGE == 1 )); then
   step "Purging Insomnia's files in $APP_SUPPORT and $LOG_DIR"
   remove_owned "$SESSION" "$APP_SUPPORT/config.json" "$APP_SUPPORT/backstop.sh" \
-        "$APP_SUPPORT/unfinished-command.json" \
-        "$LOG_DIR/insomnia.log" "$LOG_DIR/insomnia.log.1" \
-        "$LOG_DIR/handoffs.log" "$LOG_DIR/handoffs.log.1"
+        "$APP_SUPPORT/unfinished-command.json"
+  if [[ ! -L "$LOG_DIR" && -d "$LOG_DIR" && -O "$LOG_DIR" ]]; then
+    remove_owned "$LOG_DIR/insomnia.log" "$LOG_DIR/insomnia.log.1" \
+                 "$LOG_DIR/handoffs.log" "$LOG_DIR/handoffs.log.1"
+    "$RMDIR" "$LOG_DIR" 2>/dev/null || echo "Kept $LOG_DIR: it still holds files Insomnia did not create."
+  elif [[ -L "$LOG_DIR" || -e "$LOG_DIR" ]]; then
+    echo "Kept $LOG_DIR: it is not an owned directory or is a symlink."
+  fi
   (( ${#kept_brightness[@]} > 0 )) || remove_owned "$STATE"
   collect_moved_aside
   if (( ${#MOVED_ASIDE[@]} > 0 )); then
@@ -1258,39 +1291,31 @@ if (( PURGE == 1 )); then
       echo "Left $f: it is named like a moved-aside session.json but is not a regular file, so purge does not remove it. Remove it yourself if you do not need it."
     done
   fi
-  # Scratch files from the trigger, session command and backstop scripts.
-  # Only the exact prefixes this project writes; remove_owned refuses
-  # directories and symlinks, as it does for every other owned file.
-  for f in "$APP_SUPPORT"/simulate-lid "$APP_SUPPORT"/.simulate-lid.tmp.* \
-           "$APP_SUPPORT"/simulate-lid.claimed.* \
-           "$APP_SUPPORT"/session-command.*.request "$APP_SUPPORT"/session-command.*.reply \
-           "$APP_SUPPORT"/session-command.*.request.claimed.* \
-           "$APP_SUPPORT"/session-command.*.request.tmp-* \
-           "$APP_SUPPORT"/session-command.*.request.taken \
-           "$APP_SUPPORT"/.backstop.*.pid "$APP_SUPPORT"/.backstop.*.rc \
-           "$APP_SUPPORT"/.backstop.*.read \
-           "$APP_SUPPORT"/.backstop.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]] \
-           "$APP_SUPPORT"/.state.json.backstop*; do
-    [[ -e "$f" || -L "$f" ]] || continue
+  # Globs only locate candidates. Match the entire name before removal.
+  LC_ALL=C
+  token='[A-Za-z0-9]{6}'
+  uuid='[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}'
+  command_id='session-command\.[0-9]+(-[0-9]+)?'
+  command_re="^$command_id\.(request(\.claimed\.[0-9]+|\.tmp-$uuid|\.taken)?|reply)$"
+  reply_tmp_re="^\.$command_id\.reply\.tmp-$uuid$"
+  lid_re="^(simulate-lid(\.claimed\.[0-9]+)?|\.simulate-lid\.tmp\.([0-9]+|$token))$"
+  backstop_re="^\.backstop\.([0-9]+\.[0-9]+\.(pid|rc)|[0-9]+\.read|$token)$"
+  state_re="^\.state\.json\.backstop(\.([0-9]+|$token)|-boot\.$token)$"
+  for f in "$APP_SUPPORT"/simulate-lid* "$APP_SUPPORT"/.simulate-lid.tmp.* \
+           "$APP_SUPPORT"/session-command.* "$APP_SUPPORT"/.session-command.*.reply.tmp-* \
+           "$APP_SUPPORT"/.backstop.* "$APP_SUPPORT"/.state.json.backstop*; do
+    name="${f##*/}"
+    [[ "$name" =~ $command_re || "$name" =~ $reply_tmp_re || "$name" =~ $lid_re ||
+       "$name" =~ $backstop_re || "$name" =~ $state_re ]] || continue
     remove_owned "$f"
   done
-  # backstop.sh calls `mktemp -d "$APP_SUPPORT/.backstop-resume.XXXXXX"` to
-  # hand the app binary its input (`in`) and collect its answer (`out`).
-  # These directories are the one tree --purge removes: only a real directory
-  # with that exact six-alphanumeric suffix, never a symlink or another name.
   resume_re='^\.backstop-resume\.[A-Za-z0-9]{6}$'
   for f in "$APP_SUPPORT"/.backstop-resume.*; do
     [[ -e "$f" || -L "$f" ]] || continue
-    if [[ -d "$f" && ! -L "$f" ]]; then
-      if [[ "${f##*/}" =~ $resume_re ]]; then
-        if ! "$RM" -rf "$f"; then
-          echo "Could not remove $f; left in place." >&2
-          remove_failures=$((remove_failures + 1))
-        fi
-      else
-        echo "Left $f: it is not a .backstop-resume directory with a six-character suffix, so purge does not remove it."
-      fi
-    else
+    if [[ ! -L "$f" && -d "$f" && -O "$f" && "${f##*/}" =~ $resume_re ]]; then
+      remove_owned "$f/in" "$f/out"
+      "$RMDIR" "$f" 2>/dev/null || true
+    elif [[ "${f##*/}" =~ ^\.backstop-resume\.[0-9]+$ ]]; then
       remove_owned "$f"
     fi
   done
@@ -1299,10 +1324,8 @@ if (( PURGE == 1 )); then
   # launched after the check above) waits on this inode. Unlinking it would
   # let the next opener create a second lock nobody else sees. A leftover
   # empty lock file and its directory are the accepted cost.
-  "$RMDIR" "$LOG_DIR" 2>/dev/null || true
   (( OWN_LAUNCH_AGENTS_DIR == 1 )) && { "$RMDIR" "$LAUNCH_AGENTS" 2>/dev/null || true; }
   echo "Kept $LOCK (the recovery lock is never unlinked; delete $APP_SUPPORT by hand if you want it gone)."
-  [[ -d "$LOG_DIR" ]] && echo "Kept $LOG_DIR: it still holds files Insomnia did not create."
 else
   # unfinished-command.json names a sudo pmset that held the recovery lock;
   # this run holds it now, so that command has exited.

@@ -24,6 +24,7 @@ struct CommandStillRunningError: Error, LocalizedError, Sendable {
     enum Reason: Sendable, Equatable {
         case timeout(seconds: TimeInterval)
         case cancelled
+        case outputFailure
     }
 
     let command: UnfinishedCommand
@@ -35,6 +36,7 @@ struct CommandStillRunningError: Error, LocalizedError, Sendable {
         switch reason {
         case let .timeout(seconds): why = "did not finish within \(Int(seconds)) s"
         case .cancelled: why = "was cancelled"
+        case .outputFailure: why = "could not collect command output"
         }
         return "\(command.description) \(why) and did not stop on SIGTERM within \(Int(grace)) s; it is left running, not killed"
     }
@@ -104,8 +106,8 @@ final class UnfinishedCommand: @unchecked Sendable, CustomStringConvertible {
 /// and the call throws `CancellationError`. Cancellation cannot undo changes
 /// the child has already made.
 ///
-/// Only the direct child is signalled. A grandchild that keeps the output
-/// pipe open delays completion until it exits.
+/// Only the direct child is signalled. An inherited pipe cannot prolong
+/// the call past its deadline once that child has exited.
 ///
 /// With `holding`, the child's stdin is a descriptor on the locked recovery
 /// lock file instead of /dev/null, so the lock is not free while the child
@@ -172,10 +174,10 @@ struct CancellableCommand: Sendable {
                         break
                     }
 
+                    // The hook is only used by tests that need a signal handler
+                    // installed before the countdown begins.
                     let killer = DispatchWorkItem { state.deadline() }
                     if let beforeDeadline {
-                        // Not cancelled at the exit: `deadline()` finds no
-                        // running child then and does nothing.
                         Task {
                             await beforeDeadline()
                             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { state.deadline() }
@@ -184,23 +186,26 @@ struct CancellableCommand: Sendable {
                         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
                     }
 
-                    let group = DispatchGroup()
-                    nonisolated(unsafe) var errData = Data()
-                    let errHandle = err.fileHandleForReading
-                    group.enter()
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        errData = errHandle.readDataToEndOfFile()
-                        group.leave()
+                    let handles = [out.fileHandleForReading, err.fileHandleForReading]
+                    defer { for handle in handles { try? handle.close() } }
+                    var data = [Data(), Data()]
+                    do {
+                        // LaunchState owns the timer, cancellation and termination policy.
+                        data = try Shell.drain(handles, until: .distantFuture,
+                                               expired: .timedOut(exe: exe, seconds: timeout),
+                                               check: state.checkReading,
+                                               onOverflow: { state.stopForReadFailure(ShellTimeoutError.outputTooLarge) })
+                    } catch {
+                        state.stopForReadFailure(error)
                     }
-                    let outData = out.fileHandleForReading.readDataToEndOfFile()
-                    group.wait()
+                    // A privileged process may still be working. Preserve its
+                    // lock and grace handling even if output collection failed.
                     childExit.wait()
                     killer.cancel()
-
                     state.exited(ShellResult(
                         status: process.terminationStatus,
-                        stdout: String(decoding: outData, as: UTF8.self),
-                        stderr: String(decoding: errData, as: UTF8.self)
+                        stdout: String(decoding: data[0], as: UTF8.self),
+                        stderr: String(decoding: data[1], as: UTF8.self)
                     ))
                 }
             }
@@ -231,6 +236,7 @@ struct CancellableCommand: Sendable {
         private let lock = NSLock()
         private var cancelled = false
         private var timedOut = false
+        private var readFailure: Error?
         private var process: Process?
         private var continuation: CheckedContinuation<ShellResult, Error>?
         /// Set once the caller has been answered early with
@@ -270,13 +276,31 @@ struct CancellableCommand: Sendable {
             }
         }
 
-        /// The deadline handler. Counts as a timeout only if it found a
-        /// launched, still-running child that cancellation had not already
-        /// claimed.
+        /// A descendant may still hold a pipe after the direct child exits.
         func deadline() {
             lock.withLock {
-                guard !cancelled, let p = process, p.isRunning else { return }
+                guard continuation != nil, !cancelled, readFailure == nil else { return }
                 timedOut = true
+                stopRunningChild()
+            }
+        }
+
+        func checkReading() throws {
+            try lock.withLock {
+                guard cancelled || timedOut || readFailure != nil else { return }
+                // Do not strand a terminating child on a full pipe. Its
+                // termination policy independently enforces the grace period.
+                if process?.isRunning == true { return }
+                if cancelled { throw CancellationError() }
+                if let readFailure { throw readFailure }
+                throw ShellTimeoutError.timedOut(exe: exe, seconds: timeout)
+            }
+        }
+
+        func stopForReadFailure(_ error: Error) {
+            lock.withLock {
+                guard !cancelled, !timedOut, readFailure == nil else { return }
+                readFailure = error
                 stopRunningChild()
             }
         }
@@ -305,6 +329,8 @@ struct CancellableCommand: Sendable {
                     outcome = .failure(CancellationError())
                 } else if timedOut {
                     outcome = .failure(ShellTimeoutError.timedOut(exe: exe, seconds: timeout))
+                } else if let readFailure {
+                    outcome = .failure(readFailure)
                 } else {
                     outcome = .success(result)
                 }
@@ -342,7 +368,10 @@ struct CancellableCommand: Sendable {
                 if case let .present(found) = SignalProcessControl.processTableState(pid: pid) { identity = found.identity }
                 let handle = UnfinishedCommand(exe: exe, args: args, pid: pid, identity: identity)
                 unfinished = handle
-                let reason: CommandStillRunningError.Reason = cancelled ? .cancelled : .timeout(seconds: timeout)
+                let reason: CommandStillRunningError.Reason
+                if cancelled { reason = .cancelled }
+                else if readFailure != nil { reason = .outputFailure }
+                else { reason = .timeout(seconds: timeout) }
                 defer { continuation = nil }
                 return (continuation, CommandStillRunningError(command: handle, reason: reason, grace: grace))
             }

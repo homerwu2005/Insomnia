@@ -381,6 +381,38 @@ final class LaunchdBackstopTests: XCTestCase {
         XCTAssertEqual(home.paths.backstopScript.path, home.paths.appBundle.path + "/Contents/Resources/backstop.sh")
     }
 
+    func testSweepOnlyRemovesOwnedRegularCandidates() async throws {
+        let b = try makeBackstop()
+        let fm = FileManager.default
+        let prefix = home.paths.launchAgents.appendingPathComponent("com.insomnia.backstop.candidate-").path
+        let keep = URL(fileURLWithPath: prefix + "12.plist/keep.txt")
+        try fm.createDirectory(at: keep.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: keep)
+        try Data().write(to: URL(fileURLWithPath: prefix + "notes"))
+        try fm.createSymbolicLink(atPath: prefix + "13.plist", withDestinationPath: keep.path)
+        try fm.linkItem(atPath: keep.path, toPath: prefix + "14.plist")
+        try Data().write(to: URL(fileURLWithPath: prefix + "15.plist"))
+        try await b.arm()
+        XCTAssertTrue(fm.fileExists(atPath: keep.path))
+        XCTAssertTrue(fm.fileExists(atPath: prefix + "notes"))
+        XCTAssertTrue(fm.fileExists(atPath: prefix + "13.plist"))
+        XCTAssertTrue(fm.fileExists(atPath: prefix + "14.plist"))
+        XCTAssertFalse(fm.fileExists(atPath: prefix + "15.plist"))
+    }
+
+    func testArmRefusesLinkedStagingDirectory() async throws {
+        let b = try makeBackstop()
+        let fm = FileManager.default
+        let dir = home.paths.launchAgents
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: dir.appendingPathComponent(".com.insomnia.backstop.staging"), withDestinationURL: home.root)
+        let keep = home.root.appendingPathComponent("com.insomnia.backstop.candidate-1.plist")
+        try Data().write(to: keep)
+        do { try await b.arm(); XCTFail("accepted linked staging directory") } catch {}
+        XCTAssertTrue(fm.fileExists(atPath: keep.path))
+        XCTAssertTrue(calls.value.isEmpty)
+    }
+
     func testArmWritesPlistAndBootstrapsWhenNotLoaded() async throws {
         let b = try makeBackstop()
         try await b.arm()

@@ -38,14 +38,48 @@ app_support_dir() {
   fi
 }
 
-state_flag() {
-  local state="$1" key="$2" value
-  value="$(/usr/bin/plutil -extract "$key" raw -o - "$state" 2>/dev/null || echo false)"
-  if [[ -z "$value" || "$value" == "false" ]]; then
-    printf 'false\n'
-  else
-    printf '%s\n' "$value"
+# Decode with the same model as the app. A missing file is clean. An
+# unreadable file must never look like a pair of absent optional keys.
+STATE_MODEL="$ROOT/Sources/Insomnia/Model/RuntimeState.swift"
+journal_flags() {
+  local dir="$1" state="$1/state.json" flags
+  if [[ -L "$dir" || ( -e "$dir" && ( ! -d "$dir" || ! -x "$dir" ) ) ]]; then
+    echo "test hygiene: unsafe or inaccessible support directory" >&2
+    return 1
   fi
+  if [[ ! -e "$state" && ! -L "$state" ]]; then
+    echo 'false|false|false'
+    return
+  fi
+  if ! flags="$(/bin/cat "$STATE_MODEL" - <<'SWIFT' | /usr/bin/swift - "$state"
+import Darwin
+
+func flags(_ path: String) throws -> String {
+    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard fd >= 0 else { throw POSIXError(.EIO) }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? handle.close() }
+    var info = stat()
+    let limit = 1 << 20
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_uid == geteuid(), info.st_nlink == 1, info.st_size <= limit else {
+        throw POSIXError(.EINVAL)
+    }
+    var data = Data()
+    while let bytes = try handle.read(upToCount: limit + 1 - data.count), !bytes.isEmpty {
+        data.append(bytes)
+        guard data.count <= limit else { throw POSIXError(.EFBIG) }
+    }
+    let state = try JSONDecoder().decode(RuntimeState.self, from: data)
+    return "\(state.sleepDisabledByUs)|\(state.lowPowerSetByUs)|\(state.isDirty)"
+}
+do { print(try flags(CommandLine.arguments[1])) } catch { exit(1) }
+SWIFT
+  )" || [[ ! "$flags" =~ ^(true|false)\|(true|false)\|(true|false)$ ]]; then
+    echo "test hygiene: state.json is unreadable, unsafe or malformed" >&2
+    return 1
+  fi
+  echo "$flags"
 }
 
 pmset_disablesleep_lines() {
@@ -72,27 +106,26 @@ pmset_lowpower_state() {
   ' <<< "$output"
 }
 
-# session.json exists | sleepDisabledByUs | lowPowerSetByUs | pmset disablesleep non-zero | pmset low power state
+# session.json exists | sleepDisabledByUs | lowPowerSetByUs | journal dirty | pmset disablesleep non-zero | pmset low power state
 hygiene_snapshot() {
-  local dir="$1" session_exists=false sleep_held=false low_power=false pmset_held=false pmset_low
+  local dir="$1" session_exists=false flags pmset_held=false pmset_low disabled
   if [[ -e "$dir/session.json" || -L "$dir/session.json" ]]; then
     session_exists=true
   fi
-  if [[ -f "$dir/state.json" ]]; then
-    sleep_held="$(state_flag "$dir/state.json" sleepDisabledByUs)"
-    low_power="$(state_flag "$dir/state.json" lowPowerSetByUs)"
+  flags="$(journal_flags "$dir")" || return 1
+  if ! disabled="$(pmset_disablesleep_lines)"; then
+    echo "test hygiene: cannot read sleep prevention state" >&2
+    return 1
   fi
-  if [[ -n "$(pmset_disablesleep_lines)" ]]; then
-    pmset_held=true
-  fi
+  if [[ -n "$disabled" ]]; then pmset_held=true; fi
   pmset_low="$(pmset_lowpower_state)"
-  printf '%s|%s|%s|%s|%s\n' "$session_exists" "$sleep_held" "$low_power" "$pmset_held" "$pmset_low"
+  printf '%s|%s|%s|%s\n' "$session_exists" "$flags" "$pmset_held" "$pmset_low"
 }
 
 snapshot_has_active_sleep_prevention() {
   local snapshot="$1"
-  local session_exists sleep_held low_power pmset_held pmset_low
-  IFS='|' read -r session_exists sleep_held low_power pmset_held pmset_low <<< "$snapshot"
+  local session_exists sleep_held low_power dirty pmset_held pmset_low
+  IFS='|' read -r session_exists sleep_held low_power dirty pmset_held pmset_low <<< "$snapshot"
   # A stale session.json alone is not active sleep prevention and should fail
   # hygiene like any other leftover test state.
   [[ "$sleep_held" != false || "$low_power" != false || "$pmset_held" == true ]]
@@ -111,25 +144,17 @@ dir_entries() {
 hygiene() {
   local dir="${1:-$(app_support_dir)}"
   local rc=0
-  local state="$dir/state.json"
   local session="$dir/session.json"
 
   if [[ -e "$session" || -L "$session" ]]; then
     echo "test hygiene: session.json still exists: $session" >&2
     rc=1
   fi
-  if [[ -f "$state" ]]; then
-    local sleep_held low_power
-    sleep_held="$(state_flag "$state" sleepDisabledByUs)"
-    low_power="$(state_flag "$state" lowPowerSetByUs)"
-    if [[ "$sleep_held" != "false" ]]; then
-      echo "test hygiene: state.json still has sleepDisabledByUs=$sleep_held" >&2
-      rc=1
-    fi
-    if [[ "$low_power" != "false" ]]; then
-      echo "test hygiene: state.json still has lowPowerSetByUs=$low_power" >&2
-      rc=1
-    fi
+  local flags
+  flags="$(journal_flags "$dir")" || return 1
+  if [[ "$flags" != 'false|false|false' ]]; then
+    echo "test hygiene: state.json still contains pending recovery entries" >&2
+    rc=1
   fi
   return "$rc"
 }

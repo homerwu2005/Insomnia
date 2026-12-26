@@ -105,7 +105,11 @@ The defaults are worth knowing:
 - **App list limits** apply separately to Keep running and Freeze when
   lid closes. New additions stop at 128 entries per list,
   including saved apps that are no longer installed. Older lists with up
-  to 1,024 entries keep their rules. Reduce a list below 128 to add an app. If a list is full, remove an entry or move one to
+  to 1,024 entries keep their valid rules. App identifiers must be 1–256
+  UTF-8 bytes and free of control and bidirectional formatting characters.
+  Insomnia rejects invalid additions and skips invalid entries on load.
+  Truncating an identifier could change which app a rule affects.
+  If a list is full, reduce it below 128 by removing an entry or moving one to
   the other list before adding another. A refused move keeps the old rule.
 - **Recovery capacity** is 256 process entries across all selected apps,
   including helpers. Insomnia skips a group that would exceed the limit

@@ -64,8 +64,9 @@ extension Shell {
 
     /// Read at most one chunk per ready pipe per pass so a noisy writer
     /// cannot starve the other stream or keep us from checking the clock.
-    private static func drain(_ handles: [FileHandle], until deadline: DispatchTime,
-                              expired: ShellTimeoutError) throws -> [Data] {
+    static func drain(_ handles: [FileHandle], until deadline: DispatchTime,
+                      expired: ShellTimeoutError, check: (() throws -> Void)? = nil,
+                      onOverflow: (() -> Void)? = nil) throws -> [Data] {
         var fds = handles.map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }
         for pipe in fds {
             let flags = fcntl(pipe.fd, F_GETFL)
@@ -76,11 +77,15 @@ extension Shell {
         var output = [Data(), Data()]
         var buffer = [UInt8](repeating: 0, count: 16384)
         var remaining = maxOutputBytes
+        var discarding = false
         while fds.contains(where: { $0.fd >= 0 }) {
+            try check?()
             let now = DispatchTime.now()
             guard now < deadline else { throw expired }
             let ms = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
-            let ready = poll(&fds, 2, Int32(clamping: ms + 1))
+            // A cancellable caller may need to interrupt a completely silent pipe.
+            let wait = check == nil ? ms + 1 : min(ms + 1, 50)
+            let ready = poll(&fds, 2, Int32(clamping: wait))
             if ready < 0 {
                 if errno == EINTR { continue }
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -95,7 +100,15 @@ extension Shell {
                     fds[index].fd = -1
                     continue
                 }
-                guard n <= remaining else { throw ShellTimeoutError.outputTooLarge }
+                if discarding { continue }
+                guard n <= remaining else {
+                    guard let onOverflow else { throw ShellTimeoutError.outputTooLarge }
+                    // Keep draining without retaining bytes during graceful shutdown.
+                    // A privileged child may need to flush output before it can exit.
+                    onOverflow()
+                    discarding = true
+                    continue
+                }
                 remaining -= n
                 output[index].append(contentsOf: buffer.prefix(n))
             }
