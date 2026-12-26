@@ -74,8 +74,6 @@ struct FreezeGroup: Sendable, Equatable {
 
 /// Pure planning: denylist, lid-close scope, tree grouping. No process access.
 enum FreezePlanner {
-    static let dockerBundleId = "com.docker.docker"
-    private static let dockerIDs: Set<String> = [dockerBundleId, "com.electron.dockerdesktop"]
 
     /// Apps the automatic lid-close scope (`Config.freezeAllApps`) leaves
     /// alone even when they are not on the agent list: agent hosts, editors,
@@ -248,12 +246,11 @@ enum FreezePlanner {
         return out
     }
 
-    /// Spec section 4 hard denylist: `com.apple.*`, Insomnia itself, Docker
-    /// Desktop and everything in the agent list.
+    /// Spec section 4 hard denylist: `com.apple.*`, Insomnia itself
+    /// and everything in the agent list.
     static func isDenied(_ bundleId: String, config: Config, selfBundleId: String = Paths.bundleIdentifier) -> Bool {
         if bundleId.hasPrefix("com.apple.") { return true }
         if bundleId == selfBundleId { return true }
-        if dockerIDs.contains(bundleId) { return true }
         if config.agentList.contains(bundleId) { return true }
         return false
     }

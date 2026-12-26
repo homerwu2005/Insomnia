@@ -32,6 +32,10 @@ The app escapes control and bidirectional formatting characters in plain-text
 diagnostics. Power, launch agent and notification command failures are logged
 with an operation and status or error code. The verification fallback omits
 raw signature diagnostics. A logging failure does not stop recovery.
+The app checks JSON sizes before decoding and caps reads at 1 MiB plus
+one byte to detect growth. The recovery scripts reject links at the journal
+and lock. A linked session cannot postpone an otherwise valid recovery.
+The fallback verifier skips rotation while another writer holds the log lock.
 With the App Nap setting on (off by default), the
 app writes `NSAppSleepDisabled` into the preferences of each app on the agent
 list, after recording the previous value in its journal, and puts it back at

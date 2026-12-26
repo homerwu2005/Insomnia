@@ -84,7 +84,7 @@ The defaults are worth knowing:
   Configured agent apps are excluded from this ordinary list.
 - **Every other app:** "All other apps" in Edit Apps is set to keep running,
   so a fresh install pauses the freeze list only. Set it to freeze to also pause
-  every Dock app that is not an agent app, an Apple app, Docker Desktop or a
+  every Dock app that is not an agent app, an Apple app or a
   built-in protected app (editors, terminals, browsers, AI apps, password
   managers, local databases, Tailscale, local model servers; JetBrains IDEs by
   bundle-id prefix), so only agents keep running with the lid shut. Menu-bar
@@ -98,14 +98,13 @@ The defaults are worth knowing:
   meeting notes when the lid closes. Setting one to freeze in Edit Apps
   still freezes it, except FaceTime, which is an Apple app.
 - **Apps launched by other apps** keep their protection. The freeze list
-  cannot indirectly pause an Apple app, a configured agent, Docker Desktop
-  or Insomnia by selecting its parent. The same protection covers their
+  cannot indirectly pause an Apple app, a configured agent or
+  Insomnia by selecting its parent. The same protection covers their
   helpers. In automatic mode it also applies to built-in protected apps
   unless you explicitly select them for freezing.
-- **Docker Desktop** stays running even if an old freeze list names it.
-  Insomnia ignores the retired idle-pause setting and never calls the Docker
-  CLI or opens its socket. The recovery process can still resume verified
-  processes that an older version paused.
+- **Recovery capacity** is 256 process entries across all selected apps,
+  including helpers. Insomnia skips a group that would exceed the limit
+  before sending any stop signals to it. Smaller groups can still fit.
 - **Mute on close:** on, so sound stops when the lid closes. Lid open
   restores each output that was muted, even if another one is in use by then.
   An output that is not connected stays muted until it reconnects: Insomnia

@@ -402,6 +402,12 @@ final class LidActions {
             candidates.append(FrozenProcess(pid: pid, identity: identity))
         }
         guard !candidates.isEmpty else { return }
+        // Keep a process tree together. Skipping only its tail could leave
+        // a running helper waiting on a suspended parent.
+        guard manager.state.frozenProcesses.count + candidates.count <= Store.maxJournalEntries else {
+            Log.info("freeze: recovery journal capacity reached, leaving this group running")
+            return
+        }
         let candidatePids = Set(candidates.map(\.pid))
         // Journal first, without identity. Neither the app nor backstop.sh
         // ever signals an entry without identity, so until the kernel has

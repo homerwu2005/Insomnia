@@ -578,7 +578,21 @@ final class SessionManager {
     }
     private(set) var workdayCheck: WorkdayCheck?
 
-    @ObservationIgnored private var workdayStartPending = false
+    private var workdayStartPending = false
+
+    enum WorkdayStatus: Equatable {
+        case off, starting, waiting, next(Date), retry(Date)
+    }
+
+    func workdayStatus(at now: Date) -> WorkdayStatus {
+        guard workdayModeEnabled else { return .off }
+        if workdayStartPending && session == nil { return .starting }
+        switch workdayCheck {
+        case let .retry(date): return .retry(date)
+        case let .start(date) where date > now: return .next(date)
+        default: return .waiting
+        }
+    }
     /// Incremented whenever Workday mode stops (and when it starts fresh), so
     /// an automatic start already in flight can tell the mode was closed while
     /// it waited for the backstop or `pmset disablesleep 1`.
@@ -1526,13 +1540,14 @@ final class SessionManager {
         if let session, !session.isExpired(at: now) {
             return SessionCommandLine.describe(session, now: now, timeZone: zone)
         }
-        guard workdayModeEnabled else { return "no session is running" }
-        switch workdayCheck {
+        switch workdayStatus(at: now) {
+        case .off: return "no session is running"
+        case .starting: return "workday starting"
         case let .retry(date):
             return "workday start failed; retry at \(SessionMath.formatLocalDateTime(date, timeZone: zone, includeSeconds: true))"
-        case let .start(date) where date > now:
+        case let .next(date):
             return "workday waiting until \(SessionMath.formatLocalDateTime(date, timeZone: zone))"
-        default:
+        case .waiting:
             return "workday waiting"
         }
     }
@@ -2463,7 +2478,7 @@ final class SessionManager {
     }
 
     /// Undo every lid-close action recorded on disk: resume frozen pids,
-    /// clear the Docker marker, restore volume and mute. Used by lid open.
+    /// restore volume and mute. Used by lid open.
     /// Refused while an unfinished command runs, the lid event is replayed
     /// once it has exited.
     func undoLidActions() async {
@@ -2874,8 +2889,6 @@ final class SessionManager {
             }
             clearUndone("frozen processes resumed") { s in
                 s.frozenProcesses.removeAll { !keepEntries.contains($0) }
-                // Older versions tracked Docker stops by PID plus a legacy marker.
-                if s.frozenProcesses.isEmpty { s.dockerFrozen = false }
             }
             Log.info("resumed \(report.resumed.count) frozen pid(s); \(report.gone.count) gone, \(report.failed.count) failed, \(report.unverifiable.count) unverifiable, \(report.unobserved.count) unobserved")
             if !report.failed.isEmpty {
@@ -2888,8 +2901,6 @@ final class SessionManager {
                 let list = report.unverifiable.map(String.init).joined(separator: ", ")
                 errors.append(L10n.tr("pid(s) %@ are stopped but journaled without identity, so Insomnia cannot prove it froze them and will not resume them. Either an older build recorded the pid alone, or a freeze stopped the pid and Insomnia quit, crashed or failed to write before the stop was confirmed in the journal. Check each one first, for example `ps -o pid,stat,lstart,command -p <pid>`, and only if it is a process you expected Insomnia to freeze run `kill -CONT <pid>`; the entry stays in the journal until resumed or gone", list))
             }
-        } else if state.dockerFrozen {
-            clearUndone("Docker Desktop has no frozen process left") { $0.dockerFrozen = false }
         }
 
         if !state.savedAudioOutputs.isEmpty || state.savedOutputVolume != nil || state.savedMuted != nil {

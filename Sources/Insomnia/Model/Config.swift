@@ -65,7 +65,7 @@ struct Config: Codable, Equatable, Sendable {
     /// Bundle ids to SIGSTOP while the lid is closed.
     var freezeList: [String] = Config.defaultFreezeList
     /// Also SIGSTOP every other Dock app that is not an agent app, an Apple
-    /// app, Docker Desktop or built-in protected (`FreezePlanner.builtInProtected`).
+    /// app or built-in protected (`FreezePlanner.builtInProtected`).
     /// Off by default (and for a config.json without the key): a fresh
     /// install freezes only the freeze list until the user opts in. A
     /// config.json an earlier build saved with it on gets it turned off
@@ -182,7 +182,6 @@ struct Config: Codable, Equatable, Sendable {
         "com.google.Chrome",              // Google Chrome
         "org.chromium.Chromium",          // Chromium
         "company.thebrowser.Browser",     // Arc
-        "com.docker.docker",              // Docker Desktop
         "com.microsoft.VSCode",           // Visual Studio Code
         "com.todesktop.230313mzl4w4u92",  // Cursor
         "dev.zed.Zed",                    // Zed
@@ -500,7 +499,7 @@ extension Config {
     /// The rule Settings shows for `id`, or nil when neither list names it:
     /// what the freeze planner does with it. An id on both lists keeps
     /// running, and so does one the planner never freezes from the list
-    /// (`FreezePlanner.isDenied`: Apple apps, Insomnia, Docker Desktop),
+    /// (`FreezePlanner.isDenied`: Apple apps and Insomnia),
     /// which an older config.json can have on the freeze list alone.
     func rule(for id: String) -> AppRule? {
         guard agentList.contains(id) || freezeList.contains(id) else { return nil }

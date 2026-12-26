@@ -276,6 +276,13 @@ extension WorkdayRaceTests {
             h.clock.now = Self.monday(10)
             m.updateConfig { $0.defaultEndsWorkday = true }
             m.startWorkdayMode()
+            XCTAssertEqual(m.commandStatus, "workday starting")
+            withLanguage(.english) {
+                XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now), "Workday starting")
+            }
+            withLanguage(.chinese) {
+                XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: h.clock.now), "工作日会话启动中")
+            }
             // The MainActor start task has not yet entered the transaction.
             h.clock.now = Self.monday(hour)
             let settled = await waitUntil { scheduler.isScheduled }

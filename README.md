@@ -138,7 +138,9 @@ file and explains how upgrades replace them.
    `status` prints one line. A running session shows its deadline and time
    remaining. Between sessions, Workday mode reports `workday waiting` and
    includes the next scheduled check when available, for example
-   `workday waiting until 2026-12-21 07:00`. If an automatic start fails,
+   `workday waiting until 2026-12-21 07:00`. While an automatic start is
+   in progress the CLI reports `workday starting` and the menu shows
+   **Workday starting**. If an automatic start fails,
    the menu and CLI show the same local retry time down to the second,
    for example `workday start failed; retry at 2026-12-21 10:00:30`.
    With both off, the result is
@@ -192,10 +194,10 @@ to undo them. The timer keeps counting down while the lid is closed.
   keep running or to freeze, and "All other apps" keeps running by default.
   Set to freeze, it still skips meeting, recording and dictation apps: Zoom,
   Teams, Webex, FaceTime, Wispr Flow, Granola, Otter, OBS and Loom.
-  If a selected app launched an Apple app, a configured agent, Insomnia or
-  Docker Desktop, freezing stops at that protected app and skips its helpers.
-  Docker Desktop always stays running. Insomnia never queries containers
-  or connects to the Docker socket.
+  If a selected app launched an Apple app, a configured agent or Insomnia,
+  freezing stops at that protected app and skips its helpers.
+  Insomnia can record up to 256 frozen processes. If the next app and
+  its helpers cannot all fit, that group keeps running.
 - **The screen can lock.** Off by default. With "Lock the screen" on in
   Settings, closing the lid locks the screen and opening it asks for your
   login password. Apps, command-line agents and browser automation keep

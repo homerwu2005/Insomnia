@@ -148,8 +148,6 @@ struct RuntimeState: Codable, Equatable, Sendable {
     var sleepDisabledByUs: Bool = false
     var lowPowerSetByUs: Bool = false
     var frozenProcesses: [FrozenProcess] = []
-    /// Legacy recovery marker. Keep the journal format shared with the backstop.
-    var dockerFrozen: Bool = false
     /// Output devices lid close muted, one entry per device, each restored
     /// on its own device. Empty when mute is off or nothing is owed.
     var savedAudioOutputs: [SavedAudioOutput] = []
@@ -321,10 +319,10 @@ struct RuntimeState: Codable, Equatable, Sendable {
     }
 
     /// True when a lid close left something to undo on lid open: freezes,
-    /// the Docker marker, saved audio, saved display or keyboard brightness
+    /// saved audio, saved display or keyboard brightness
     /// other than one kept after a refused restore.
     var hasLidActions: Bool {
-        !frozenProcesses.isEmpty || dockerFrozen
+        !frozenProcesses.isEmpty
             || !savedAudioOutputs.isEmpty || savedOutputVolume != nil || savedMuted != nil
             || (savedDisplayBrightness != nil && !displayRestoreRefused)
             || (savedKeyboardBrightness != nil && !keyboardRestoreRefused)
@@ -353,7 +351,7 @@ struct RuntimeState: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sleepDisabledByUs, lowPowerSetByUs, frozenProcesses, frozenPids, dockerFrozen
+        case sleepDisabledByUs, lowPowerSetByUs, frozenProcesses, frozenPids
         case savedAudioOutputs, savedOutputVolume, savedMuted
         case savedDisplayBrightness, savedKeyboardBrightness, displayRestoredUnderLowPower
         case displayRestoreRefused, keyboardRestoreRefused
@@ -376,7 +374,6 @@ struct RuntimeState: Codable, Equatable, Sendable {
         for pid in legacy where !known.contains(pid) {
             frozenProcesses.append(FrozenProcess(pid: pid, identity: nil))
         }
-        dockerFrozen = try c.decodeIfPresent(Bool.self, forKey: .dockerFrozen) ?? false
         savedAudioOutputs = try c.decodeIfPresent([SavedAudioOutput].self, forKey: .savedAudioOutputs) ?? []
         savedOutputVolume = try c.decodeIfPresent(Float.self, forKey: .savedOutputVolume)
         savedMuted = try c.decodeIfPresent(Bool.self, forKey: .savedMuted)
@@ -398,7 +395,6 @@ struct RuntimeState: Codable, Equatable, Sendable {
         try c.encode(sleepDisabledByUs, forKey: .sleepDisabledByUs)
         try c.encode(lowPowerSetByUs, forKey: .lowPowerSetByUs)
         try c.encode(frozenProcesses, forKey: .frozenProcesses)
-        try c.encode(dockerFrozen, forKey: .dockerFrozen)
         try c.encode(savedAudioOutputs, forKey: .savedAudioOutputs)
         try c.encodeIfPresent(savedOutputVolume, forKey: .savedOutputVolume)
         try c.encodeIfPresent(savedMuted, forKey: .savedMuted)

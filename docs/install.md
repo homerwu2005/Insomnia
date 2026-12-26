@@ -63,6 +63,11 @@ does not store the administrator password or access Keychain passwords.
 Even `--purge` leaves credentials saved by older releases untouched.
 See [network monitoring and manual cleanup](extras.md#network-monitoring).
 
+Installation and removal stop if the recovery directory, journal, session
+or lock is a symlink. The lock must be a regular file owned by the current
+user with a single hard link. Check these paths if a script reports an
+unsafe lock. Keep the journal until [recovery](recovery.md) finishes.
+
 The recovery agent runs at login and every 60 seconds. Its command line pins
 the installed bundle's code requirement (for an ad-hoc build, the cdhash of
 that build) and verifies its signature and resources before executing the

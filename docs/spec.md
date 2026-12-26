@@ -75,7 +75,6 @@ RuntimeState {                // everything Insomnia changed and must undo
   sleepDisabledByUs:  Bool
   lowPowerSetByUs:    Bool
   frozenProcesses:    [{pid, startedAt, startedAtMicros, bootSession}]
-  dockerFrozen:       Bool  // legacy recovery marker, never newly set
   savedAudioOutputs:  [{deviceUID, name?, volume, noVolume?, muted, saveID?}]  // each output device a lid close muted, with what it had; saveID is a UUID drawn for each save; empty when mute is off or every device is restored
   savedOutputVolume:  Float?  // legacy: an earlier build's entry, restored on the default output; never written now
   savedMuted:         Bool?   // legacy, the same
@@ -171,9 +170,10 @@ recovery; newly written journals use `frozenProcesses`.
   is taken back, because the app is not running, and a request older than
   5 s when the app reads it is dropped, so one left behind never starts a
   session later. In protocol version 2, `status` asks the running app for
-  the active session, Workday waiting, a failed start awaiting retry, or
-  idle. Both the menu and CLI use the scheduled check to distinguish
-  normal starts from retries and show seconds on retry timestamps. Without a compatible running app it reads only
+  the active session, Workday waiting, startup in progress, a failed start
+  awaiting retry, or idle. The menu and CLI share one status calculation.
+  During a pending automatic start they show “Workday starting” and
+  `workday starting`, respectively. Retry timestamps include seconds. Without a compatible running app it reads only
   session.json. Workday mode is never persisted. The
   file is the same trust boundary as config.json: only this user can write
   the directory, and anyone who can write it already controls the app. The
@@ -509,15 +509,11 @@ Freeze scope rules:
   automatically; they can be put on the explicit list by hand. With the
   toggle off the explicit list is the whole scope.
 - Hard denylist that can never be frozen, from either scope: `com.apple.*`,
-  Insomnia itself, Docker Desktop (including its Electron front end), and any bundle
+  Insomnia itself and any bundle
   id in the agent list (below). When walking a selected app’s descendants,
   the planner stops at each known denied app root and skips its subtree.
   In automatic mode it also skips built-in protected roots unless explicitly
   selected. The signal check independently excludes Insomnia’s own PID.
-  Insomnia never runs
-  Docker CLI commands or opens a Docker socket. Old journals keep the
-  `dockerFrozen` marker until the recorded processes are resolved. This
-  marker alone never authorizes a resume signal.
 - Built-in protected set (`FreezePlanner.builtInProtected`, checked through
   `isBuiltInProtected`): editors and agent hosts (VS Code and Insiders,
   VSCodium, Cursor, Windsurf, Zed, Antigravity and Antigravity IDE, Android
@@ -689,7 +685,7 @@ last held while it was on was the battery or thermal floor, not the lid.
 ### 5. Agent apps: keep them fast
 
 - Agent list (bundle ids, default: T3 Code, Conductor, Terminal, iTerm,
-  Ghostty, Warp, Chrome, Chromium, Arc, Docker Desktop, VS Code, Cursor, Zed,
+  Ghostty, Warp, Chrome, Chromium, Arc, VS Code, Cursor, Zed,
   Antigravity, Claude, ChatGPT/Codex, Tailscale, LM Studio, Ollama). Editable.
 - Built-in protection (section 4): the same editors, agent hosts, terminals,
   browsers, VPN and local model runtimes, plus password managers, local
@@ -984,6 +980,13 @@ Backstop, independent of the app:
 
 - The agent reads the saved deadline; recurring recovery checks avoid replacing
   the loaded job between sessions and allow retries after a failure.
+- The app limits each JSON file to 1 MiB and each new journal list to 256
+  entries. The session decoder accepts up to 256 legacy extensions. Freeze
+  groups that cannot fit stay running. An existing over-capacity journal
+  can shrink during recovery. The backstop checks array bounds before
+  iterating. For a journal within the byte limit with an overlong list,
+  it can undo a validated sleep claim independently, preserving the lists
+  and reporting incomplete recovery. See [recovery](recovery.md).
 - Between sessions the agent's run ends early. With no `session.json` and a
   `state.json` that is exactly the clean journal the app writes,
   `backstop.sh` exits 0 before the lock and without `plutil`. Any other
@@ -1280,7 +1283,7 @@ older build is tightened when the app reads it:
   config.json names on both lists keeps running, as the freeze planner
   treats it: Edit Apps and the summary lines on the page show it once, as
   Keep running, and picking either rule for it takes it off the other list.
-  An Apple app, Insomnia or Docker Desktop on the freeze list alone shows as
+  An Apple app or Insomnia on the freeze list alone shows as
   Keep running too, since the planner never freezes it from the list, and
   its row's Remove button clears the entry.
 - `lowPowerFloor`, `endFloor`, thermal rules on/off, the heat hold
@@ -1563,8 +1566,8 @@ validation record.
    every session at login. Saved audio requires the app to reopen.
 5. **Freeze.** Slack and WhatsApp on list, close lid, `ps -o stat` shows `T`
    for their whole trees. Open lid → running, reconnected, no relaunch.
-6. **Protected apps.** With an empty agent list and both Docker Desktop
-   bundle IDs on the freeze list, verify neither enters the freeze plan.
+6. **Protected apps.** Put a test app on both the agent and freeze lists.
+   Verify the app and its helpers stay out of the freeze plan.
    An older journal still uses the normal identity checks for resumption.
 7. **Mute.** Volume 60%, close lid → muted. Open → 60%, unmuted. With a
    headset as the output, close the lid, unplug the headset, open the lid

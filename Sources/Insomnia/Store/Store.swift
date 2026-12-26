@@ -11,6 +11,9 @@ import Foundation
 /// reads, writes and removals refuse it and leave the link and its target
 /// untouched.
 struct Store: Sendable {
+    // Keep these aligned with backstop.sh and uninstall.sh.
+    static let maxJournalEntries = 256
+    static let maxFileBytes = 1 << 20
     let paths: Paths
 
     init(paths: Paths) {
@@ -92,6 +95,8 @@ struct Store: Sendable {
     /// Returns nil when the file does not exist. Throws on a symlink, an
     /// unreadable or an undecodable content.
     func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+        let parent = url.deletingLastPathComponent().path
+        if OwnerOnly.isSymlink(parent) { throw StoreError.symlink(file: parent) }
         // lstat(2) does not follow a symlink, so the target is never opened.
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
@@ -106,8 +111,21 @@ struct Store: Sendable {
         // which reads as a permissions problem; this check names the real
         // cause and does not rely on that.
         guard kind == S_IFREG else { throw StoreError.notRegularFile(file: url.path) }
-        if let problem = OwnerOnly.tighten(path: url.path) { OwnerOnly.reportOnce(problem) }
-        let data = try Data(contentsOf: url)
+        guard info.st_size <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw StoreError.notRegularFile(file: url.path)
+        }
+        if let problem = OwnerOnly.tighten(fd: fd, path: url.path) { OwnerOnly.reportOnce(problem) }
+        // Bound the actual read too, even if the file grows after lstat.
+        var data = Data()
+        while let chunk = try handle.read(upToCount: Self.maxFileBytes + 1 - data.count), !chunk.isEmpty {
+            data.append(chunk)
+            guard data.count <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
+        }
         return try Store.makeDecoder().decode(T.self, from: data)
     }
 
@@ -122,6 +140,7 @@ struct Store: Sendable {
             throw StoreError.symlink(file: link)
         }
         let data = try Store.makeEncoder().encode(value)
+        guard data.count <= Self.maxFileBytes else { throw StoreError.tooLarge(file: url.path) }
         if let problem = try OwnerOnly.createDirectory(dir) { OwnerOnly.reportOnce(problem) }
         let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
@@ -153,6 +172,8 @@ struct Store: Sendable {
     /// Removes the file; a missing file is not an error. A symlink is refused
     /// so neither the link nor its target is touched.
     func remove(at url: URL) throws {
+        let parent = url.deletingLastPathComponent().path
+        if OwnerOnly.isSymlink(parent) { throw StoreError.symlink(file: parent) }
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return }
         if (info.st_mode & S_IFMT) == S_IFLNK { throw StoreError.symlink(file: url.path) }
@@ -195,6 +216,9 @@ struct Store: Sendable {
     /// Never overwrites: a taken name gets -1, -2, ..., and the rename
     /// itself fails rather than replace a file that appeared meanwhile.
     private func moveAside(_ file: URL, prefix: String, now: Date) throws -> URL {
+        if let link = OwnerOnly.symlinkInPath(paths.appSupport.path, file.path) {
+            throw StoreError.symlink(file: link)
+        }
         let base = prefix + Self.stamp(now)
         var dest = paths.appSupport.appendingPathComponent(base)
         var n = 0
@@ -226,7 +250,21 @@ struct Store: Sendable {
             throw StoreError.corrupt(file: paths.stateFile.path, detail: Self.brief(error))
         }
     }
-    func saveState(_ s: RuntimeState) throws { try write(s, to: paths.stateFile) }
+    func saveState(_ s: RuntimeState) throws {
+        // Older builds could exceed the limit. Let recovery remove entries
+        // and clear the power flags without adding new items to a full list.
+        let limit = Self.maxJournalEntries
+        if max(s.frozenProcesses.count, s.savedAudioOutputs.count, s.appNapOverrides.count) > limit {
+            guard let previous = try loadState(),
+                  s.frozenProcesses.count <= max(limit, previous.frozenProcesses.count),
+                  s.savedAudioOutputs.count <= max(limit, previous.savedAudioOutputs.count),
+                  s.appNapOverrides.count <= max(limit, previous.appNapOverrides.count),
+                  !s.sleepDisabledByUs || previous.sleepDisabledByUs else {
+                throw StoreError.journalCapacity
+            }
+        }
+        try write(s, to: paths.stateFile)
+    }
 
     func loadConfig() throws -> Config? {
         do {
@@ -269,6 +307,8 @@ enum StoreError: Error, LocalizedError {
     case unreadable(file: String, detail: String)
     case notRegularFile(file: String)
     case symlink(file: String)
+    case tooLarge(file: String)
+    case journalCapacity
 
     var errorDescription: String? {
         switch self {
@@ -284,6 +324,10 @@ enum StoreError: Error, LocalizedError {
             return "\(file) could not be decoded (\(detail))"
         case let .notRegularFile(file):
             return "\(file) is not a regular file; it was not opened"
+        case let .tooLarge(file):
+            return "\(file) exceeds the \(Store.maxFileBytes)-byte limit"
+        case .journalCapacity:
+            return "Recovery journal exceeds \(Store.maxJournalEntries) entries in one list"
         case let .symlink(file):
             return "\(file) is a symlink; it was neither followed nor replaced"
         }

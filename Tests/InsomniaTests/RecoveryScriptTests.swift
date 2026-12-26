@@ -50,7 +50,7 @@ final class RecoveryScriptTests: XCTestCase {
         let started = 1_789_388_423
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":false,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[{"pid":4242,"startedAt":\(started),"startedAtMicros":17,"bootSession":"\(fx.bootUUID)"}]}
         """)
 
@@ -64,7 +64,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testPrivilegedCommandFailureExitsNonzeroAndKeepsJournal() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false,"extra":"keep"}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"extra":"keep"}"#)
         fx.setMode("sudo", "fail")
 
         let r = try fx.run(fx.backstop)
@@ -85,7 +85,7 @@ final class RecoveryScriptTests: XCTestCase {
     }
 
     func testCleanIdleRunsNoCommandsAndTouchesNothing() throws {
-        let clean = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"someFutureKey":[1,2]}"#
+        let clean = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"someFutureKey":[1,2]}"#
         try fx.writeState(clean)
 
         let r = try fx.run(fx.backstop)
@@ -97,7 +97,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.exists(fx.logFile), "an idle minute must not spam the log")
     }
 
-    private static let compactCleanJournal = #"{"appNapOverrides":[],"dockerFrozen":false,"frozenProcesses":[],"lowPowerSetByUs":false,"savedAudioOutputs":[],"sleepDisabledByUs":false}"#
+    private static let compactCleanJournal = #"{"appNapOverrides":[],"frozenProcesses":[],"lowPowerSetByUs":false,"savedAudioOutputs":[],"sleepDisabledByUs":false}"#
 
     /// The run launchd makes every minute between sessions ends before the
     /// lock: it returns 0 while another process holds it. A full run would
@@ -134,7 +134,7 @@ final class RecoveryScriptTests: XCTestCase {
 
         let others = [
             "one more key": String(clean.dropLast()) + #","someFutureKey":1}"#,
-            "keys in another order": #"{"sleepDisabledByUs":false,"appNapOverrides":[],"dockerFrozen":false,"frozenProcesses":[],"lowPowerSetByUs":false,"savedAudioOutputs":[]}"#,
+            "keys in another order": #"{"sleepDisabledByUs":false,"appNapOverrides":[],"frozenProcesses":[],"lowPowerSetByUs":false,"savedAudioOutputs":[]}"#,
             "a flag set": clean.replacingOccurrences(of: #""sleepDisabledByUs":false"#, with: #""sleepDisabledByUs":true"#),
             "an entry": clean.replacingOccurrences(of: #""frozenProcesses":[]"#, with: #""frozenProcesses":[{"pid":1}]"#),
             "a NUL byte at the end": clean + "\u{0}",
@@ -160,7 +160,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testValidFutureSessionIsNoOpWithoutForce() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
-        let dirty = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#
+        let dirty = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#
         try fx.writeState(dirty)
 
         let r = try fx.run(fx.backstop)
@@ -173,7 +173,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testForceEndsValidSession() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop, ["--force"])
 
@@ -187,7 +187,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":true,"lowPowerSetByUs":true,"dockerFrozen":true,"keepMe":{"x":1},
+        {"sleepDisabledByUs":true,"lowPowerSetByUs":true,"keepMe":{"x":1},
          "frozenProcesses":[{"pid":4242,"startedAt":\(started),"startedAtMicros":17,"bootSession":"\(fx.bootUUID)"}]}
         """)
         try fx.psTable([(4242, fx.lstart(started), "T", fx.uid)])
@@ -203,7 +203,6 @@ final class RecoveryScriptTests: XCTestCase {
         let s = try fx.stateJSON()
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, false)
         XCTAssertEqual(s["lowPowerSetByUs"] as? Bool, false)
-        XCTAssertEqual(s["dockerFrozen"] as? Bool, false)
         XCTAssertEqual((s["frozenProcesses"] as? [Any])?.count, 0)
         XCTAssertEqual((s["keepMe"] as? [String: Any])?["x"] as? Int, 1, "unknown keys survive the rewrite")
         XCTAssertFalse(fx.exists(fx.session))
@@ -214,7 +213,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":true,"lowPowerSetByUs":false,"dockerFrozen":true,
+        {"sleepDisabledByUs":true,"lowPowerSetByUs":false,
          "frozenProcesses":[
            {"pid":111,"startedAt":\(started),"startedAtMicros":1,"bootSession":"\(fx.bootUUID)"},
            {"pid":222,"startedAt":\(started),"startedAtMicros":2,"bootSession":"\(fx.bootUUID)","note":"custom"}]}
@@ -237,14 +236,13 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(frozen.first?["startedAtMicros"] as? Int, 2)
         XCTAssertEqual(frozen.first?["bootSession"] as? String, fx.bootUUID)
         XCTAssertEqual(frozen.first?["note"] as? String, "custom")
-        XCTAssertEqual(s["dockerFrozen"] as? Bool, true, "dockerFrozen clears only once no frozen process remains")
         XCTAssertTrue(fx.exists(fx.session))
         XCTAssertTrue(fx.log().contains("222"), fx.log())
     }
 
     func testLegacyAndIdentitylessPidsAreNeverSignaledAndStayDirty() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"dockerFrozen":false,"frozenPids":[333],"frozenProcesses":[{"pid":444}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenPids":[333],"frozenProcesses":[{"pid":444}]}"#)
         // Both look stopped right now; that still proves nothing about ownership.
         try fx.psTable([(333, fx.lstart(1_700_000_000), "T", fx.uid), (444, fx.lstart(1_700_000_000), "T", fx.uid)])
 
@@ -267,7 +265,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":true,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[
            {"pid":301,"startedAt":\(started),"bootSession":"\(fx.bootUUID)"},
            {"pid":302,"startedAt":\(started),"bootSession":"\(fx.bootUUID)"},
@@ -290,13 +288,12 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.calls().contains("ps -o lstart=,stat=,uid= -p 304"), "another boot needs no lookup")
         let s = try fx.stateJSON()
         XCTAssertEqual((s["frozenProcesses"] as? [Any])?.count, 0)
-        XCTAssertEqual(s["dockerFrozen"] as? Bool, false)
         XCTAssertFalse(fx.exists(fx.session))
     }
 
     func testSavedAudioIsPreservedAndReportedAsUnresolved() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedOutputVolume":0.5,"savedMuted":true}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedOutputVolume":0.5,"savedMuted":true}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -315,7 +312,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// does not log an error every minute, and an expired session goes.
     func testSavedOutputDeviceAudioIsKeptAndAloneLeavesTheJournalClean() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false,"saveID":"5F2C9A10-7B3E-4D21-A8C4-0E6F1B2D3C4A"},{"deviceUID":"BuiltInSpeakerDevice","name":null,"volume":1,"muted":true,"saveID":null},{"deviceUID":"LG-HDMI","name":"LG UltraGear","volume":0,"muted":false,"noVolume":true}]}"#
+        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false,"saveID":"5F2C9A10-7B3E-4D21-A8C4-0E6F1B2D3C4A"},{"deviceUID":"BuiltInSpeakerDevice","name":null,"volume":1,"muted":true,"saveID":null},{"deviceUID":"LG-HDMI","name":"LG UltraGear","volume":0,"muted":false,"noVolume":true}]}"#
         try fx.writeState(json)
 
         let r = try fx.run(fx.backstop)
@@ -337,7 +334,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// it was.
     func testSavedOutputDeviceAudioSurvivesTheUndoOfSleep() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false,"saveID":"5F2C9A10-7B3E-4D21-A8C4-0E6F1B2D3C4A"}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false,"saveID":"5F2C9A10-7B3E-4D21-A8C4-0E6F1B2D3C4A"}]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -361,7 +358,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the rest, and says so.
     func testSavedDisplayAndKeyboardArePreservedAndReportedAsUnresolved() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.75,"savedKeyboardBrightness":0.25}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.75,"savedKeyboardBrightness":0.25}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -384,7 +381,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// relaunch when it finds the mode cleared.
     func testDisplayRestoredUnderLowPowerIsIgnoredAndPreserved() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false,"displayRestoredUnderLowPower":0.75}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"displayRestoredUnderLowPower":0.75}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -399,7 +396,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the backstop must not report it clean and must keep retrying.
     func testSavedDisplayBrightnessAloneKeepsTheJournalDirty() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedKeyboardBrightness":0.5}"#
+        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedKeyboardBrightness":0.5}"#
         try fx.writeState(json)
 
         let r = try fx.run(fx.backstop)
@@ -417,7 +414,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// app, which could not restore it either.
     func testRefusedBrightnessIsKeptWithoutKeepingTheJournalDirty() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.75,"displayRestoreRefused":true,"savedKeyboardBrightness":0.25,"keyboardRestoreRefused":true}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.75,"displayRestoreRefused":true,"savedKeyboardBrightness":0.25,"keyboardRestoreRefused":true}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -440,7 +437,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// session the periodic run exits 0 without a word, instead of failing
     /// every minute for something it can never restore.
     func testRefusedBrightnessAloneIsNotDirty() throws {
-        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.6,"displayRestoreRefused":true}"#
+        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.6,"displayRestoreRefused":true}"#
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState(json)
 
@@ -465,7 +462,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// next to a refused display still needs the app.
     func testAnUnflaggedEntryNextToARefusedOneStillNeedsTheApp() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.6,"displayRestoreRefused":true,"savedKeyboardBrightness":0.4}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.6,"displayRestoreRefused":true,"savedKeyboardBrightness":0.4}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -484,7 +481,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testAppNapOverridesAreRestoredWithDefaultsAndCleared() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState("""
-        {"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"keepMe":1,
+        {"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"keepMe":1,
          "appNapOverrides":[
            {"bundleId":"com.google.Chrome"},
            {"bundleId":"com.apple.Terminal","previous":false},
@@ -515,7 +512,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// A journal whose only entries are App Nap overrides is dirty: the
     /// backstop restores them instead of calling the machine clean.
     func testAppNapOverridesAloneKeepTheJournalDirtyUntilRestored() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1")])
 
         let r = try fx.run(fx.backstop)
@@ -532,7 +529,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testFailedDefaultsKeepsAppNapEntryVerbatim() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],
          "appNapOverrides":[
            {"bundleId":"com.google.Chrome","previous":false,"note":"custom"},
            {"bundleId":"com.apple.Terminal"}]}
@@ -564,7 +561,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// That is the wanted state: the entry clears after a read confirms the
     /// key is absent. A delete that fails with the key still set is kept.
     func testDeleteOfAlreadyAbsentKeyCountsAsRestored() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome"},{"bundleId":"com.apple.Terminal"}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"},{"bundleId":"com.apple.Terminal"}]}"#)
         try fx.defaultsTable([("com.apple.Terminal", "1")])
         fx.setMode("defaults", "fail:com.apple.Terminal")
 
@@ -591,7 +588,7 @@ final class RecoveryScriptTests: XCTestCase {
         for wording in ["27-key", "27-domain"] {
             fx.destroy()
             fx = try ScriptFixture()
-            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.aone.keka"}]}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.aone.keka"}]}"#)
             try fx.defaultsTable([])
             try fx.setDefaultsWording(wording)
 
@@ -614,7 +611,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// once `defaults` answers again.
     func testDeleteAndReadBothFailingKeepsTheEntryForTheNextRun() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1")])
         fx.setMode("defaults", "unreachable")
 
@@ -645,7 +642,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// An entry without a usable bundle id is never passed to `defaults`
     /// (a leading dash would be read as an option) and stays journaled.
     func testAppNapEntryWithoutUsableBundleIdIsKeptWithoutCommands() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":""},{"bundleId":"-currentHost","previous":true}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":""},{"bundleId":"-currentHost","previous":true}]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -674,9 +671,9 @@ final class RecoveryScriptTests: XCTestCase {
     static func nonJSONJournalBytes() throws -> [(name: String, bytes: Data, appRefuses: Bool)] {
         let journal: [String: Any] = [
             "sleepDisabledByUs": true, "lowPowerSetByUs": false,
-            "frozenProcesses": [], "dockerFrozen": false,
+            "frozenProcesses": [],
         ]
-        let json = Data(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#.utf8)
+        let json = Data(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#.utf8)
         return [
             ("XML plist", try PropertyListSerialization.data(fromPropertyList: journal, format: .xml, options: 0), true),
             ("binary plist", try PropertyListSerialization.data(fromPropertyList: journal, format: .binary, options: 0), true),
@@ -713,7 +710,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// Both journal checks and the final publish use the fixed HEAD, not one
     /// from PATH; a PATH head that fails must not change the run.
     func testBackstopDoesNotUseHeadFromPATH() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false,"keptDisplayUnderLowPower":0.8,"keptDisplayReadLit":0.6,"keptDisplayUnderLowPowerBoot":"old"}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"keptDisplayUnderLowPower":0.8,"keptDisplayReadLit":0.6,"keptDisplayUnderLowPowerBoot":"old"}"#)
         let shadow = fx.root.appendingPathComponent("path-head", isDirectory: true)
         try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: true)
         try TestScripts.write("#!/bin/bash\nprintf 'PATH head %s\\n' \"$*\" >> \"\(fx.callsLog.path)\"\nexec /usr/bin/head \"$@\"\n", to: shadow.appendingPathComponent("head"))
@@ -757,7 +754,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// sees no session, and that next run is idle.
     func testMalformedSessionWithCleanJournalIsMovedAsideAndNextRunIsIdle() throws {
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -780,7 +777,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// not hold back the move; it stays in the journal, and the log says
     /// why, as it does when an expired session is removed.
     func testMalformedSessionNextToARefusedBrightnessIsMovedAsideAndTheValueKept() throws {
-        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.6,"displayRestoreRefused":true}"#
+        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.6,"displayRestoreRefused":true}"#
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
         try fx.writeState(json)
 
@@ -799,7 +796,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// pending.
     func testMalformedSessionIsKeptWhileTheJournalStaysDirty() throws {
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
 
         let r = try fx.run(fx.backstop)
@@ -814,7 +811,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// aside in the same run instead of being left for a person.
     func testMalformedSessionIsMovedAsideAfterASuccessfulUndo() throws {
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -831,7 +828,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// so the names taken first are exactly the ones the script tries.
     func testMalformedSessionNeverOverwritesAnEarlierMovedAsideFile() throws {
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("date", "20260101-000000")
         let taken = ["session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-1"]
         for name in taken {
@@ -858,7 +855,7 @@ final class RecoveryScriptTests: XCTestCase {
         let f = ISO8601DateFormatter()
         let json = #"{"endsAt":"\#(f.string(from: Date(timeIntervalSinceNow: 3600)))"}"#
         try json.write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -898,7 +895,7 @@ final class RecoveryScriptTests: XCTestCase {
         let problems = ["startedAt is a JSON integer, not a date string", "extensions[0] is a JSON string, not a number", "endsAt is not a date in the form 2027-01-15T08:00:00Z or 2027-01-15T10:00:00+02:00", "extensions is a JSON dictionary, not an array", "session.json is not a JSON object", "session.json is not a JSON object"]
         for (json, problem) in zip(cases, problems) {
             try json.write(to: fx.session, atomically: true, encoding: .utf8)
-            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             for name in try movedAsideSessions() { try FileManager.default.removeItem(at: fx.home.appendingPathComponent(name)) }
 
             let r = try fx.run(fx.backstop)
@@ -955,8 +952,8 @@ final class RecoveryScriptTests: XCTestCase {
 
     /// MAX_STATE_BYTES alone is not enough: a 1 MB journal can still hold
     /// thousands of short array entries. The detailed journal loops stop at
-    /// MAX_JOURNAL_ENTRIES too, so plutil calls stay bounded and nothing is
-    /// undone when an array has too many entries.
+    /// MAX_JOURNAL_ENTRIES too. Only the independently validated sleep
+    /// claim is restored, with every array kept for the app.
     func testBackstopBoundsDetailedJournalLoops() throws {
         let countingPlutil = fx.bin.appendingPathComponent("plutil-counting")
         try TestScripts.write("""
@@ -967,7 +964,7 @@ final class RecoveryScriptTests: XCTestCase {
         try ScriptFixture.patch(try String(contentsOf: fx.backstop, encoding: .utf8),
                                 ["PLUTIL": countingPlutil.path, "MAX_JOURNAL_ENTRIES": "4"])
             .write(to: fx.backstop, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"frozenPids":["# + Array(repeating: "1", count: 300).joined(separator: ",") + #"]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"frozenPids":["# + Array(repeating: "1", count: 300).joined(separator: ",") + #"]}"#)
 
         let started = Date()
         let r = try fx.run(fx.backstop)
@@ -976,8 +973,9 @@ final class RecoveryScriptTests: XCTestCase {
 
         XCTAssertNotEqual(r.status, 0, r.stderr + fx.log())
         XCTAssertTrue(fx.log().contains("frozenPids has more than 4 entries"), "\(fx.log())\(r.stderr)")
-        XCTAssertTrue(fx.log().contains("is unreadable or malformed; nothing undone"), fx.log())
-        XCTAssertEqual(fx.calls().filter { $0.hasPrefix("sudo") }, [], "\(fx.calls())")
+        XCTAssertTrue(fx.calls().contains { $0.hasSuffix("disablesleep 0") })
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+        XCTAssertEqual((try fx.stateJSON()["frozenPids"] as? [Int])?.count, 300)
         XCTAssertLessThan(plutilCalls, 150, "\(plutilCalls) plutil calls")
         XCTAssertLessThan(elapsed, 10, "took \(elapsed)s")
     }
@@ -986,7 +984,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// is a session: a future one keeps sleep disabled and nothing runs.
     func testCompleteSessionWithAFutureEndsAtIsValid() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -1070,7 +1068,7 @@ final class RecoveryScriptTests: XCTestCase {
         ])
         XCTAssertNil(try? Store.makeDecoder().decode(Session.self, from: data), "the app reads it")
         try data.write(to: fx.session)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -1086,7 +1084,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// future one keeps sleep disabled and nothing runs, a past one is
     /// undone like any expired session.
     func testSessionWithOffsetDatesIsReadLikeTheApp() throws {
-        let dirty = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#
+        let dirty = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(secondsFromGMT: -5 * 3600 - 1800)
@@ -1124,7 +1122,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testSessionThatCannotBeReadAtAllIsTreatedAsExpiredAndMovedAside() throws {
         try FileManager.default.createDirectory(at: fx.session, withIntermediateDirectories: true)
         try "inside".write(to: fx.session.appendingPathComponent("note"), atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -1152,7 +1150,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// still renamed aside, so the agent does not report it every minute.
     func testSessionThatCannotBeReadWithACleanJournalIsMovedAsideAndNothingRuns() throws {
         try FileManager.default.createDirectory(at: fx.session, withIntermediateDirectories: true)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -1170,7 +1168,7 @@ final class RecoveryScriptTests: XCTestCase {
         try FileManager.default.createDirectory(at: fx.session, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: fx.session.path)
         defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: fx.session.path) }
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -1199,7 +1197,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
         let bytes = try Data(contentsOf: fx.session)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: fx.session.path)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.backstop)
 
@@ -1223,7 +1221,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.installMachinery()
         try FileManager.default.createDirectory(at: fx.session, withIntermediateDirectories: true)
         try "inside".write(to: fx.session.appendingPathComponent("note"), atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -1244,7 +1242,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallStopsWhenSessionCannotBeReadAndTheUndoFails() throws {
         try fx.installMachinery()
         try FileManager.default.createDirectory(at: fx.session, withIntermediateDirectories: true)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
 
         let r = try fx.run(fx.uninstall)
@@ -1264,7 +1262,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// a later run could recover. It counts as expired, so the dirty journal
     /// is undone, and then the FIFO is renamed aside, still a FIFO.
     func testSessionThatIsAFIFOIsNeverOpenedByTheBackstopAndIsMovedAside() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let fifo = try FIFOWatch(at: fx.session)
         defer { fifo.stop() }
 
@@ -1330,7 +1328,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallProceedsPastAnUnreadableSessionWithACleanJournalAndKeepsTheCopy() throws {
         try fx.installMachinery()
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -1445,7 +1443,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallAbortMessageIsAccurateAboutAnUnreadableSessionWhileTheJournalIsDirty() throws {
         try fx.installMachinery()
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
 
         let r = try fx.run(fx.uninstall)
@@ -1462,7 +1460,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testLockContentionFailsClosed() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        let dirty = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#
+        let dirty = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#
         try fx.writeState(dirty)
 
         let holder = try fx.holdLock()
@@ -1480,7 +1478,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testSecondRunAfterSuccessIsIdle() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         XCTAssertEqual(try fx.run(fx.backstop).status, 0)
         fx.clearCalls()
 
@@ -1495,7 +1493,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallAbortsWhenRestoreFailsAndKeepsEverything() throws {
         try fx.installMachinery()
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
 
         let r = try fx.run(fx.uninstall)
@@ -1517,7 +1515,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallAbortsOnSavedAudioAndExplainsReopeningTheApp() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedOutputVolume":0.25,"savedMuted":true}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedOutputVolume":0.25,"savedMuted":true}"#)
 
         let r = try fx.run(fx.uninstall, ["--purge"])
 
@@ -1541,7 +1539,7 @@ final class RecoveryScriptTests: XCTestCase {
             defer { f.destroy() }
             try f.installMachinery()
             try f.writeConfig(#"{"agentList":[]}"#)
-            try f.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.6,"displayRestoreRefused":true}"#)
+            try f.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.6,"displayRestoreRefused":true}"#)
 
             let r = try f.run(f.uninstall, purge ? ["--purge"] : [])
 
@@ -1562,7 +1560,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// names the device and says how to get it back or let it go.
     func testUninstallAbortsOnAnOutputDeviceStillMutedAndNamesIt() throws {
         try fx.installMachinery()
-        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false},{"deviceUID":"70-8C-F2:output","volume":0.5,"muted":false},{"deviceUID":"LG-HDMI","name":"LG UltraGear","volume":0,"muted":false,"noVolume":true}]}"#
+        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false},{"deviceUID":"70-8C-F2:output","volume":0.5,"muted":false},{"deviceUID":"LG-HDMI","name":"LG UltraGear","volume":0,"muted":false,"noVolume":true}]}"#
         try fx.writeState(json)
 
         let r = try fx.run(fx.uninstall, ["--purge"])
@@ -1580,7 +1578,7 @@ final class RecoveryScriptTests: XCTestCase {
     }
     func testUninstallAbortsOnSavedDisplayBrightnessAndExplainsReopeningTheApp() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.6}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.6}"#)
 
         let r = try fx.run(fx.uninstall, ["--purge"])
 
@@ -1629,7 +1627,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx = try ScriptFixture(commandTimeout: 5)
             try fx.installMachinery()
             try fx.writeSession(endsAt: endsAt)
-            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
             let r = try fx.run(fx.backstop, extraEnvironment: ["TZ": name])
             XCTAssertEqual(r.status, 0, r.stderr + fx.log())
@@ -1646,7 +1644,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// could not put back, and stops before removing anything.
     func testUninstallAbortsOnAppNapEntriesWhenDefaultsFails() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome","previous":false}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome","previous":false}]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1")])
         fx.setMode("defaults", "fail")
 
@@ -1669,7 +1667,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// instead of treating the key as gone.
     func testUninstallAbortsWhenDeleteAndReadBothFail() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1")])
         fx.setMode("defaults", "unreachable")
 
@@ -1694,7 +1692,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallRejectsAppNapEntriesEvenWhenBackstopExitsZero() throws {
         try fx.installMachinery()
         try TestScripts.write("#!/bin/bash\nexit 0\n", to: fx.backstop, executable: false)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"}]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -1708,7 +1706,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// uninstall's lock, the check passes, and everything is removed.
     func testUninstallRestoresAppNapViaBackstopThenRemoves() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[{"bundleId":"com.google.Chrome"},{"bundleId":"com.apple.Terminal","previous":false}]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"},{"bundleId":"com.apple.Terminal","previous":false}]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1"), ("com.apple.Terminal", "1")])
 
         let r = try fx.run(fx.uninstall)
@@ -1727,7 +1725,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// no journal entry, prints the exact command to undo it, and goes on.
     func testUninstallListsUnrecordedAppNapAndContinues() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"appNapOverrides":[]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[]}"#)
         try fx.writeConfig(#"{"agentList":["com.google.Chrome","com.apple.Terminal","dev.zed.Zed","com.todesktop.230313mzl4w4u92"]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1"), ("com.apple.Terminal", "0"), ("com.todesktop.230313mzl4w4u92", "1")])
 
@@ -1760,7 +1758,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx.destroy()
             fx = try ScriptFixture()
             try fx.installMachinery()
-            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             try fx.writeConfig(#"{"agentList":["com.google.Chrome","com.example.extra"]}"#)
             try fx.setDefaultsWording(wording)
 
@@ -1780,7 +1778,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// build set. The shipped list is checked as well, so it is listed.
     func testUninstallListsUnrecordedAppNapForAgentsRemovedFromTheList() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.writeConfig(#"{"agentList":["com.apple.Terminal"]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1")])
 
@@ -1798,7 +1796,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// rather than counted as clear.
     func testUninstallQuotesPrintedCommandsAndReportsUnreadableIds() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.writeConfig(#"{"agentList":["com.example.My App","com.example.Broken"]}"#)
         try fx.defaultsTable([("com.example.My App", "1")])
         fx.setMode("defaults", "unreachable:com.example.Broken")
@@ -1819,7 +1817,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// uninstall finishes, and nothing left running holds the lock.
     func testUninstallStopsAHungDefaultsReadAndFinishes() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.writeConfig(#"{"agentList":["com.google.Chrome"]}"#)
         fx.setMode("defaults", "hang:com.google.Chrome")
         let index = try XCTUnwrap(Config.defaultAgentList.firstIndex(of: "com.google.Chrome"))
@@ -1850,7 +1848,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// instead of holding the lock while it waits.
     func testUninstallStopsAHungLaunchctlPrintAndKeepsEverything() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "print-hangs")
 
         let started = Date()
@@ -1878,7 +1876,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// closed and removes nothing.
     func testUninstallTreatsAPgrepErrorAsRunning() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("pgrep", "2\n")
 
         let r = try fx.run(fx.uninstall, ["--purge"])
@@ -1898,7 +1896,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the lock.
     func testUninstallTreatsAHungPgrepAsRunning() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("pgrep", "1\nhang\n")   // not running at the quit step, then no answer
 
         let started = Date()
@@ -1967,7 +1965,7 @@ final class RecoveryScriptTests: XCTestCase {
                 let copy = sealed ? f.installedBackstop : f.legacyBackstop
                 if !sealed { try FileManager.default.removeItem(at: f.installedBackstop) }
                 try TestScripts.write("printf 'installed backstop %s\\n' \"$*\" >> '\(f.callsLog.path)'\n", to: copy, executable: false)
-                try f.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+                try f.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
                 let r = try f.run(f.uninstall)
 
@@ -2043,7 +2041,7 @@ final class RecoveryScriptTests: XCTestCase {
     private func writeFrozenEntryForUninstall(_ f: ScriptFixture) throws {
         try f.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try f.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":false,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[{"pid":5311,"startedAt":1789388423,"startedAtMicros":11,"bootSession":"\(f.bootUUID)"}]}
         """)
     }
@@ -2065,7 +2063,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallAbortsOnLegacyPidsAndExplainsManualResolution() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"frozenPids":[555]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"frozenPids":[555]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -2081,7 +2079,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.installMachinery()
         // An older backstop that claims success without restoring anything.
         try TestScripts.write("#!/bin/bash\nexit 0\n", to: fx.backstop, executable: false)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -2099,10 +2097,10 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallRefusesOversizedJournalAndTooManyEntries() throws {
         let cases: [(label: String, state: String, expected: String)] = [
             ("bytes",
-             #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"pad":"# + String(repeating: "x", count: 600) + #""}"#,
+             #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"pad":"# + String(repeating: "x", count: 600) + #""}"#,
              "state.json exceeds 512 bytes"),
             ("entries",
-             #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"frozenPids":[1,2,3,4,5]}"#,
+             #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"frozenPids":[1,2,3,4,5]}"#,
              "frozenPids has more than 4 entries"),
         ]
         for item in cases {
@@ -2131,7 +2129,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallSuccessRemovesMachineryAndKeepsConfig() throws {
         try fx.installMachinery()
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -2157,7 +2155,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallBootsOutByServiceTargetWhenThePlistIsMissing() throws {
         try fx.installMachinery()
         try FileManager.default.removeItem(at: fx.plist)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -2171,7 +2169,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallChecksAMissingSudoersRuleWithoutAPasswordPrompt() throws {
         try fx.installMachinery()
         try FileManager.default.removeItem(at: fx.sudoers)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -2211,7 +2209,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallPurgeRemovesOwnedFilesAndEmptyDirectoriesOnly() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         for rotated in ["Logs/handoffs.log", "Logs/insomnia.log.1", "Logs/handoffs.log.1"] {
             try "older lines\n".write(to: fx.home.appendingPathComponent(rotated), atomically: true, encoding: .utf8)
         }
@@ -2235,7 +2233,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallPurgeRemovesScriptScratchFiles() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let names = [
             "simulate-lid", ".simulate-lid.tmp.4242",
             "session-command.4242-17.request", "session-command.4242-17.reply",
@@ -2263,7 +2261,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// directories, ordinary files and symlinks are not removed by it.
     func testUninstallPurgeRemovesBackstopResumeDirectories() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let resume = fx.home.appendingPathComponent(".backstop-resume.ABC123", isDirectory: true)
         try FileManager.default.createDirectory(at: resume, withIntermediateDirectories: true)
         try "in\n".write(to: resume.appendingPathComponent("in"), atomically: true, encoding: .utf8)
@@ -2296,7 +2294,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallPurgeIgnoresLegacyHotspot() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try #"{"hotspotSSID":"Test Hotspot"}"#.write(to: fx.config, atomically: true, encoding: .utf8)
 
         let r = try fx.run(fx.uninstall, ["--purge"])
@@ -2311,7 +2309,7 @@ final class RecoveryScriptTests: XCTestCase {
         // INSOMNIA_HOME pointing at a directory that also holds other things:
         // the exact owned files go, everything else and the directories stay.
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let stray = fx.home.appendingPathComponent("photos.txt")
         let strayLog = fx.home.appendingPathComponent("Logs/other-app.log")
         let strayDir = fx.home.appendingPathComponent("Documents", isDirectory: true)
@@ -2345,7 +2343,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the agent plist, and only those.
     func testUninstallRemovesTheInstallersLeftoversByTheirExactNames() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let leftovers = try writeInstallerLeftovers()
         fx.setMode("kill.fail", "4242")   // the fake kill: 4242 is gone, 4343 is alive
 
@@ -2378,7 +2376,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx.destroy()
             fx = try ScriptFixture()
             try fx.installMachinery()
-            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             let leftovers = try writeInstallerLeftovers()
             fx.setMode("kill.fail", "4242 4343")   // every staging run is gone
             if stop == "recovery fails" {
@@ -2438,7 +2436,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// before that layout. Each marker records which one ran.
     func testUninstallRunsTheSealedCopyWhenTheCheckoutHasNoBackstop() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
         try fx.writeMarkerBackstop(at: fx.installedBackstop, name: "sealed")
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
@@ -2461,7 +2459,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// copy after verifying the bundle and never one from the parent.
     func testUninstallFromAZipRunsTheSealedCopyNotABackstopInTheParentFolder() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.writeMarkerBackstop(at: fx.installedBackstop, name: "sealed")
         let shared = fx.root.appendingPathComponent("shared-tmp", isDirectory: true)
         let unpacked = shared.appendingPathComponent("Insomnia-0.1.0-macos", isDirectory: true)
@@ -2493,7 +2491,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx.destroy()
             fx = try ScriptFixture()
             try fx.installMachinery()
-            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             try fx.writeMarkerBackstop(at: fx.installedBackstop, name: "sealed")
             let unpacked = fx.root.appendingPathComponent(folder, isDirectory: true)
             try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
@@ -2522,7 +2520,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// see testUninstallRunsTheLegacyCopyWhenNeitherCheckoutNorBundleHasOne).
     func testUninstallFromAZipRunsNoOtherCopyWhenTheBundleHasNoSealedOne() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.installedBackstop)
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
         let unpacked = fx.root.appendingPathComponent("shared-tmp/Insomnia-0.1.0-macos", isDirectory: true)
@@ -2549,7 +2547,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// checkout's copy is not verified: it is the source.
     func testUninstallRefusesTheSealedCopyWhenTheBundleFailsVerification() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
         try fx.writeMarkerBackstop(at: fx.installedBackstop, name: "sealed")
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
@@ -2576,7 +2574,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// and exits instead of holding the lock while it waits.
     func testUninstallStopsAHungCodesignVerifyAndKeepsEverything() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
         try fx.writeMarkerBackstop(at: fx.installedBackstop, name: "sealed")
         fx.setMode("codesign", "verify-hangs")
@@ -2606,7 +2604,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// minutes here, and up to 36 s on a loaded test host.
     func testUninstallStopsAHungCallOnTimeWhenEveryPollIsSlow() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
         try fx.writeMarkerBackstop(at: fx.installedBackstop, name: "sealed")
         fx.setMode("codesign", "verify-hangs")
@@ -2674,7 +2672,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// confirms once it can take the lock.
     func testAKilledUninstallKeepsTheLockUntilItsBootoutIsStopped() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "bootout-hangs")
 
         let pid = try killDuringHungBootout(fx.uninstall)
@@ -2686,7 +2684,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallRunsTheLegacyCopyWhenNeitherCheckoutNorBundleHasOne() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
         try FileManager.default.removeItem(at: fx.installedBackstop)
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
@@ -2701,7 +2699,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallStopsBeforeRemovingAnythingWhenNoBackstopExists() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
         try FileManager.default.removeItem(at: fx.installedBackstop)
 
@@ -2720,7 +2718,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallPurgeKeepsADirectoryNamedLikeARotatedLogAndFinishes() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let rotatedDir = fx.home.appendingPathComponent("Logs/insomnia.log.1", isDirectory: true)
         try FileManager.default.createDirectory(at: rotatedDir, withIntermediateDirectories: true)
         try "theirs".write(to: rotatedDir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
@@ -2744,7 +2742,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// started from was world-readable.
     func testBackstopCreatesOwnerOnlyFilesAndRepublishesTheJournalOwnerOnly() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fx.state.path)
         XCTAssertFalse(fx.exists(fx.lock), "the fixture starts without a lock file")
 
@@ -2763,7 +2761,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// since it may run before the upgraded app has opened them.
     func testBackstopTightensWhatAnOlderBuildLeftLoose() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let logsDir = fx.logFile.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
         try "old line\n".write(to: fx.logFile, atomically: true, encoding: .utf8)
@@ -2790,7 +2788,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// write-only (0244 becomes 0200, not 0600) and a Logs directory the
     /// owner cannot list stays unlistable (0355 becomes 0300, not 0700).
     func testBackstopTighteningNeverAddsAPermission() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let logsDir = fx.logFile.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
         try "old line\n".write(to: fx.logFile, atomically: true, encoding: .utf8)
@@ -2816,7 +2814,7 @@ final class RecoveryScriptTests: XCTestCase {
     // The journal is kept for the next run, so the exit status is not
     // checked here.
     func testBackstopKeepsAnOwnerACLAndStillUndoesTheJournal() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         XCTAssertEqual(chmod(fx.state.path, 0o200), 0)
         try TestACL.grantOwnerRead(fx.state)
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: fx.state.path))
@@ -2829,7 +2827,7 @@ final class RecoveryScriptTests: XCTestCase {
     }
 
     func testBackstopLogsAFailedTighteningAndStillRecovers() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fx.state.path)
         try fx.state.path.write(to: fx.root.appendingPathComponent("chmod.fail"), atomically: true, encoding: .utf8)
 
@@ -2900,7 +2898,7 @@ final class RecoveryScriptTests: XCTestCase {
         defer { f.destroy() }
         try f.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let entries = (0..<257).map { #"{"pid":\#($0)}"# }.joined(separator: ",")
-        let json = #"{"sleepDisabledByUs":false,"frozenProcesses":["# + entries + #"],"dockerFrozen":false}"#
+        let json = #"{"sleepDisabledByUs":false,"frozenProcesses":["# + entries + #"]}"#
         try f.writeState(json)
 
         let r = try f.run(f.backstop)
@@ -2909,7 +2907,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(f.calls(), [])
         XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json)
         XCTAssertTrue(f.exists(f.session))
-        XCTAssertTrue(f.log().contains("malformed"), f.log())
+        XCTAssertTrue(f.log().contains("frozenProcesses has more than 256 entries"), f.log())
     }
 
     /// Output device entries the app's decoder refuses too (StoreTests
@@ -2932,7 +2930,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testNullOptionalFieldsCountAsAbsent() throws {
         // Swift's decodeIfPresent treats null as nil; the shell must agree.
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":null,"frozenProcesses":[],"dockerFrozen":false,"savedOutputVolume":null,"savedMuted":null,"savedDisplayBrightness":null,"savedKeyboardBrightness":null,"frozenPids":null,"appNapOverrides":null,"savedAudioOutputs":null,"displayRestoreRefused":null,"keyboardRestoreRefused":null,"displayRestoredUnderLowPower":null,"keptDisplayUnderLowPower":null,"keptDisplayUnderLowPowerBoot":null,"keptDisplayReadLit":null}"#
+        let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":null,"frozenProcesses":[],"savedOutputVolume":null,"savedMuted":null,"savedDisplayBrightness":null,"savedKeyboardBrightness":null,"frozenPids":null,"appNapOverrides":null,"savedAudioOutputs":null,"displayRestoreRefused":null,"keyboardRestoreRefused":null,"displayRestoredUnderLowPower":null,"keptDisplayUnderLowPower":null,"keptDisplayUnderLowPowerBoot":null,"keptDisplayReadLit":null}"#
         try fx.writeState(json)
 
         let r = try fx.run(fx.backstop)
@@ -2945,7 +2943,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testPublishedJournalStaysJsonWithTypedValues() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedOutputVolume":0.5,"custom":{"nested":["x"]}}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedOutputVolume":0.5,"custom":{"nested":["x"]}}"#)
 
         _ = try fx.run(fx.backstop)
 
@@ -3015,7 +3013,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// sleep and Low Power Mode still ours: a run that took it for clean
     /// would call pmset twice and republish it.
     static func keptDisplayJournal(_ records: String, ours: Bool = true) -> String {
-        #"{"sleepDisabledByUs":\#(ours),"lowPowerSetByUs":\#(ours),"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.8,"displayRestoreRefused":true"#
+        #"{"sleepDisabledByUs":\#(ours),"lowPowerSetByUs":\#(ours),"frozenProcesses":[],"savedDisplayBrightness":0.8,"displayRestoreRefused":true"#
             + (records.isEmpty ? "" : "," + records) + "}"
     }
 
@@ -3680,7 +3678,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":true,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[{"pid":777,"startedAt":\(started),"bootSession":"\(fx.bootUUID)"}]}
         """)
         fx.setMode("ps", "fail")
@@ -3691,7 +3689,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("kill") }, "\(fx.calls())")
         let s = try fx.stateJSON()
         XCTAssertEqual((s["frozenProcesses"] as? [[String: Any]])?.first?["pid"] as? Int, 777, "unobservable is not gone")
-        XCTAssertEqual(s["dockerFrozen"] as? Bool, true)
         XCTAssertTrue(fx.exists(fx.session))
         XCTAssertTrue(fx.log().contains("could not be observed"), fx.log())
     }
@@ -3700,7 +3697,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":false,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[{"pid":778,"startedAt":\(started),"bootSession":"\(fx.bootUUID)"}]}
         """)
         fx.setMode("ps", "garbage")
@@ -3717,7 +3714,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":false,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[{"pid":779,"startedAt":\(started),"startedAtMicros":0,"bootSession":"\(fx.bootUUID)"}]}
         """)
         try FileManager.default.removeItem(at: fx.root.appendingPathComponent("boot.uuid"))
@@ -3735,7 +3732,7 @@ final class RecoveryScriptTests: XCTestCase {
     private func writeMicrosecondEntry(pid: Int, started: Int, micros: Int, boot: String? = nil, extra: String = "") throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":true,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[{"pid":\(pid),"startedAt":\(started),"startedAtMicros":\(micros),"bootSession":"\(boot ?? fx.bootUUID)"\(extra)}]}
         """)
     }
@@ -3770,7 +3767,6 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(r.status, 0, r.stderr)
         XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 2 < 5100 \(started) 654321 \(fx.bootUUID)"])
         XCTAssertEqual((try fx.stateJSON()["frozenProcesses"] as? [Any])?.count, 0)
-        XCTAssertEqual(try fx.stateJSON()["dockerFrozen"] as? Bool, false)
         XCTAssertTrue(fx.log().contains("SIGCONT sent to pid 5100 by the app binary"), fx.log())
         let parent = try String(contentsOf: fx.root.appendingPathComponent("insomnia.ppid"), encoding: .utf8)
         XCTAssertEqual(parent.trimmingCharacters(in: .whitespacesAndNewlines), String(fx.lastPid), "the binary is not a direct child of the backstop shell")
@@ -3862,7 +3858,6 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertEqual(entry["pid"] as? Int, 5103, word)
             XCTAssertEqual(entry["startedAtMicros"] as? Int, 9, "\(word): identity must survive for the next attempt")
             XCTAssertEqual(entry["note"] as? String, "custom", word)
-            XCTAssertEqual(try fx.stateJSON()["dockerFrozen"] as? Bool, true, word)
             XCTAssertTrue(fx.exists(fx.session), word)
             XCTAssertTrue(fx.log().contains(expectation), "\(word): \(fx.log())")
         }
@@ -3922,7 +3917,6 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertNotEqual(r.status, 0, label)
             XCTAssertEqual(fx.calls().filter { !$0.hasPrefix("Insomnia --resume-frozen") }, [], label)
             XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5105, label)
-            XCTAssertEqual(try fx.stateJSON()["dockerFrozen"] as? Bool, true, label)
             XCTAssertTrue(fx.exists(fx.session), label)
             XCTAssertTrue(fx.log().contains("unexpected answer from \(fx.fakeInsomnia.path) for pid(s) 5105 (exit \(status))"), "\(label): \(fx.log())")
         }
@@ -3961,7 +3955,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":false,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[
            {"pid":5108,"startedAt":\(started),"startedAtMicros":8,"bootSession":"\(fx.bootUUID)"},
            {"pid":5109,"startedAt":\(started),"bootSession":"\(fx.bootUUID)"}]}
@@ -3986,7 +3980,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":true,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[
            {"pid":5201,"startedAt":\(started),"startedAtMicros":1,"bootSession":"\(fx.bootUUID)","note":"a"},
            {"pid":5202},
@@ -4025,7 +4019,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         let started = 1_789_388_423
         try fx.writeState("""
-        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,"dockerFrozen":true,
+        {"sleepDisabledByUs":false,"lowPowerSetByUs":false,
          "frozenProcesses":[
            {"pid":5301,"startedAt":\(started),"startedAtMicros":1,"bootSession":"\(fx.bootUUID)"},
            {"pid":5302,"startedAt":\(started),"startedAtMicros":2,"bootSession":"\(fx.bootUUID)"}]}
@@ -4198,7 +4192,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallRefusesWhileRecoveryLockIsHeld() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let holder = try fx.holdLock()
         defer { holder.stop() }
 
@@ -4215,7 +4209,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallRunsRecoveryUnderItsOwnLockAndKeepsLockInode() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try Data().write(to: fx.lock)
         let before = try fx.inode(fx.lock)
 
@@ -4233,7 +4227,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallRefusesDeletionWhenAppRelaunchesAfterRecovery() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         // Not running at the first check, not running under the lock, then
         // running again by the time deletion is about to start.
         fx.setMode("pgrep", "1\n1\n0\n")
@@ -4251,7 +4245,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallRefusesWhenAppRelaunchesBeforeRecovery() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("pgrep", "1\n0\n")
 
         let r = try fx.run(fx.uninstall)
@@ -4266,7 +4260,7 @@ final class RecoveryScriptTests: XCTestCase {
         // A caller that happens to pass some other file as fd 9 must not be
         // mistaken for a lock holder: the backstop opens the real lock itself.
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let holder = try fx.holdLock()
         defer { holder.stop() }
         let other = fx.root.appendingPathComponent("other.file")
@@ -4282,7 +4276,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testBackstopSharesLockHandedDownOnFd9() throws {
         // The uninstall path: the caller holds the lock and passes its handle.
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try Data().write(to: fx.lock)
         // A bash wrapper that takes the lock on fd 9 and then runs the backstop.
         let wrapper = fx.root.appendingPathComponent("holder-then-backstop.sh")
@@ -4310,7 +4304,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// prints, never runs.
     func testBackstopSharesLockHandedDownOnFd9WithGNUStatFirstOnPath() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try Data().write(to: fx.lock)
         let shadow = fx.root.appendingPathComponent("shadow", isDirectory: true)
         try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: true)
@@ -4336,7 +4330,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testHungPowerCommandTimesOutReleasesLockAndKeepsJournalDirty() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "hang")
         let started = Date()
 
@@ -4356,7 +4350,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testHungCommandDoesNotBlockTheNextRunOrTheApp() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "hang")
         XCTAssertNotEqual(try fx.run(fx.backstop).status, 0)
         fx.setMode("sudo", "ok")
@@ -4371,7 +4365,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallNeverForceKillsAnAppThatRefusesToQuit() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("pgrep", "0\n")   // running, and it stays running
 
         let r = try fx.run(fx.uninstall)
@@ -4390,7 +4384,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallAbortsWhenAgentIsStillLoadedAfterBootout() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "bootout-fails-still-loaded")
 
         let r = try fx.run(fx.uninstall, ["--purge"])
@@ -4411,7 +4405,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallPurgeKeepsLockInode() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try Data().write(to: fx.lock)
         let before = try fx.inode(fx.lock)
 
@@ -4436,7 +4430,7 @@ final class RecoveryScriptTests: XCTestCase {
         // and must not SIGKILL it (that would orphan a root pmset outside the
         // transaction).
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ignore-term")
 
         let r = try fx.run(fx.backstop)
@@ -4469,7 +4463,7 @@ final class RecoveryScriptTests: XCTestCase {
         // must stop right there: no second privileged command while the first
         // is alive, no flag cleared, and the retry later clears both.
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ignore-term")
 
         let r = try fx.run(fx.backstop)
@@ -4502,7 +4496,7 @@ final class RecoveryScriptTests: XCTestCase {
         // like uninstall.sh's helpers or a pipe) must get EOF when the script
         // exits, even though the supervisor and its live command go on.
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ignore-term")
         let capture = fx.root.appendingPathComponent("capture.sh")
         try TestScripts.write(#"""
@@ -4530,7 +4524,7 @@ final class RecoveryScriptTests: XCTestCase {
         // must stay held by the script's supervisor until then, and no new
         // transaction may start in the meantime.
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "closes-fd9")
 
         let r = try fx.run(fx.backstop)
@@ -4567,7 +4561,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// posix_spawned and reaps only at the end, so its pid stays its own.
     func testALateStatusNeverLeadsToSignalingThePidInTheStatusFiles() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
         let sentinelScript = fx.root.appendingPathComponent("sentinel.sh")
         try TestScripts.write("exec /bin/sleep 120\n", to: sentinelScript, executable: false)
         let sentinel = try fx.spawn(sentinelScript)
@@ -4613,7 +4607,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// second) the two took about 20 s here.
     func testALiveCommandIsReportedOnTimeWhenEveryPollIsSlow() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "logs-term")
 
         let started = Date()
@@ -4654,7 +4648,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// id can name another process.
     func testTheSupervisorOutlivesItsRunAndGroupSignalsAndHoldsTheLockUntilItReapsTheCommand() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "drops-fd9-logs-signals")
 
         let shell = try fx.spawn(try backstop(commandTimeout: 3), ownProcessGroup: true)
@@ -4706,7 +4700,7 @@ final class RecoveryScriptTests: XCTestCase {
         fx.setMode("sudo", "signals-self")
         for ignoringTerm in [false, true] {
             try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             fx.clearCalls()
 
             let r = try fx.run(fx.backstop, ignoringTerm: ignoringTerm)
@@ -4740,7 +4734,7 @@ final class RecoveryScriptTests: XCTestCase {
 
         for (mode, expected) in [("ok", Int32(0)), ("fail", 1), ("hang", 1)] {
             try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             fx.setMode("sudo", mode)
 
             let r = try fx.run(sharing)
@@ -4752,7 +4746,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.log().contains("terminated with SIGTERM"), fx.log())
 
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ok")
         let r = try fx.run(fx.backstop)
         XCTAssertEqual(r.status, 0, r.stderr + fx.log())
@@ -4777,7 +4771,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallAbortsWhenBootoutAndPrintBothFailAmbiguously() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "ambiguous")
 
         let r = try fx.run(fx.uninstall, ["--purge"])
@@ -4798,7 +4792,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")          // pmset undo fails; `sudo -n -l` still passes
         fx.setMode("launchctl", "loaded")   // an older agent is loaded
 
@@ -4825,7 +4819,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testInstallDoesNotClaimAnAgentRetriesWhenNoneIsLoaded() throws {
         try fx.prepareInstall()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
         // launchctl mode ok: `print` exits 113, nothing is loaded
 
@@ -4846,7 +4840,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try fx.writeAgentPlist()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let checkout = fx.root.appendingPathComponent(#"My "src" $HOME"#, isDirectory: true)
         try FileManager.default.copyItem(at: fx.repoScripts.deletingLastPathComponent(), to: checkout)
         let install = checkout.appendingPathComponent("scripts/install.redirected.sh")
@@ -4898,7 +4892,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-bootstrap-fails-once")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -4931,7 +4925,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         let fakePlutil = fx.bin.appendingPathComponent("plutil-lint-fails")
         try TestScripts.write("""
@@ -4962,7 +4956,7 @@ final class RecoveryScriptTests: XCTestCase {
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
         try Data().write(to: fx.lock)
         let lockInode = try fx.inode(fx.lock)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5006,7 +5000,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// folders; the installed bundle has none.
     func testInstallFromSourceUnderAGroupWritableUmaskLeavesNothingGroupWritable() throws {
         try fx.prepareInstall()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         let wrapper = fx.root.appendingPathComponent("umask-002.sh")
         try TestScripts.write("umask 0002\nexec /bin/bash \"\(fx.installRedirected.path)\" \"$@\"\n", to: wrapper, executable: false)
@@ -5169,7 +5163,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-bootstrap-fails-once")
 
         let failed = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5199,7 +5193,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("codesign", "requirement-verify-fails")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5224,7 +5218,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("codesign", "designated-fails")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5242,7 +5236,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// no bundle at $APP, rather than a bundle no agent pins.
     func testInstallWithNoPreviousAppLeavesNoneWhenTheAgentCannotLoad() throws {
         try fx.prepareInstall()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "bootstrap-fails")   // nothing loaded, before or after the failed bootstrap
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5263,7 +5257,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp(at: fx.appsDir.appendingPathComponent(".Insomnia.app.previous", isDirectory: true))
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
         fx.setMode("launchctl", "loaded")
 
@@ -5290,7 +5284,7 @@ final class RecoveryScriptTests: XCTestCase {
 
         // Recovery unresolved: the branch describing an interrupted swap
         // must not claim the symlink is a set-aside bundle.
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
         fx.setMode("launchctl", "loaded")
 
@@ -5306,7 +5300,7 @@ final class RecoveryScriptTests: XCTestCase {
 
         // Recovery clean, nothing at $APP: the install succeeds and leaves
         // the symlink and its target alone.
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ok")
         let clean = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
 
@@ -5343,7 +5337,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeBundle(at: fx.app, marker: "interrupted")
         try fx.writeAgentPlist()
         try fx.rejectSignature(of: fx.app)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         // launchctl mode ok: nothing is loaded, and a bootstrap's job is never listed
 
         let pinsPrevious = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5393,7 +5387,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// then goes on from that pair.
     func testInstallUnloadsTheInterruptedRunsJobBeforePuttingThePreviousBundleBack() throws {
         try writeInterruptedSwap()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")   // the interrupted run's job
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5423,7 +5417,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// other bundle.
     func testInstallLeavesAnInterruptedSwapAloneWhileRecoveryIsUnresolved() throws {
         let previous = try writeInterruptedSwap()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
         fx.setMode("launchctl", "loaded")   // the interrupted run's job
         let plistBefore = try Data(contentsOf: fx.plist)
@@ -5457,7 +5451,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx.destroy()
             fx = try ScriptFixture()
             try writeInterruptedSwap()
-            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             fx.setMode("launchctl", mode)
             let plistBefore = try Data(contentsOf: fx.plist)
 
@@ -5503,7 +5497,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// lose the bundle the plist may pin.
     func testInstallMovesNeitherBundleWhenCodesignDoesNotAnswerDuringTheRepair() throws {
         let previous = try writeInterruptedSwap()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         fx.setMode("codesign", "verify-hangs-under-lock")
 
@@ -5528,7 +5522,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the run stops and says how to finish.
     func testInstallMovesNoBundleWhenTheInterruptedRunsJobCannotBeUnloaded() throws {
         let previous = try writeInterruptedSwap()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "bootout-fails-still-loaded")
         let plistBefore = try Data(contentsOf: fx.plist)
 
@@ -5560,7 +5554,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("kill.fail", "4242")   // the fake kill: 4242 is gone, 4343 is alive
         let dead = ".Insomnia.app.staging.4242.AAAAAA"
         let live = ".Insomnia.app.staging.4343.BBBBBB"
@@ -5603,7 +5597,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
         try fx.writeMarkerBackstop(at: fx.legacyBackstop, name: "legacy")
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         fx.setMode("kill.fail", "4242")   // the fake kill: 4242 is gone
         let dead = fx.appsDir.appendingPathComponent(".Insomnia.app.staging.4242.AAAAAA")
@@ -5650,7 +5644,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// file in place.
     func testInstallAssemblesTheBundleOnlyThroughItsFixedPathTools() throws {
         try fx.prepareInstall()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         let shadow = fx.root.appendingPathComponent("shadow", isDirectory: true)
         try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: true)
@@ -5692,7 +5686,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         let agents = fx.plist.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: agents.appendingPathComponent(".com.insomnia.backstop.staging"), withIntermediateDirectories: true)
@@ -5728,7 +5722,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testInstallRefusesToPublishOverADirectoryAtThePlistPath() throws {
         try fx.prepareInstall()
         try fx.writePreviousApp()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         try fx.writeAgentPlist()
         try FileManager.default.removeItem(at: fx.plist)
@@ -5756,7 +5750,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-unload-fails-after-bootstrap")
         let agents = fx.plist.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: agents.appendingPathComponent(".com.insomnia.backstop.staging"), withIntermediateDirectories: true)
@@ -5792,7 +5786,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-print-fails-once-after-bootstrap")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5825,7 +5819,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-print-fails-after-bootstrap")
         let previous = fx.appsDir.appendingPathComponent(".Insomnia.app.previous", isDirectory: true)
 
@@ -5853,7 +5847,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "bootout-fails-still-loaded")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -5882,7 +5876,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
     }
 
@@ -6015,7 +6009,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// left was unloaded and that the next login would not match.
     func testInstallStopsWhenTheRepairCannotMoveTheInterruptedBuildAside() throws {
         let previous = try writeInterruptedSwap()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         try fx.failMoves([(fx.app.path, "*/Interrupted.app")])
 
@@ -6035,7 +6029,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the message gives the commands that restore the previous pair.
     func testInstallDeletesNoBundleWhenTheRepairCannotPutThePreviousAppBack() throws {
         let previous = try writeInterruptedSwap()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         try fx.failMoves([(previous.path, fx.app.path)])
 
@@ -6058,7 +6052,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writeBundle(at: setAside, marker: "previous")
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
         try fx.failMoves([(setAside.path, fx.app.path)])
 
@@ -6339,7 +6333,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// and the installer says so.
     func testInstallCompilesTheLidSimulationInOnlyWhenAsked() throws {
         try fx.prepareInstall()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
 
         let plain = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6369,7 +6363,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testInstallLeavesTrustedPlistWhenBootstrapAndReloadBothFail() throws {
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-then-lost")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6389,7 +6383,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.prepareInstall()
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "ambiguous")   // print and bootout fail with errors; bootstrap fails
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6413,7 +6407,7 @@ final class RecoveryScriptTests: XCTestCase {
         // unload is not confirmed either the new build stays with it.
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "no-then-error")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6440,7 +6434,7 @@ final class RecoveryScriptTests: XCTestCase {
         // from the previous plist".
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded-reload-fails-yet-listed")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6459,7 +6453,7 @@ final class RecoveryScriptTests: XCTestCase {
         // Mode ok: bootstrap reports success but `print` never lists the job.
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
 
@@ -6473,7 +6467,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testInstallRefusesWhileRecoveryLockIsHeld() throws {
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let holder = try fx.holdLock()
         defer { holder.stop() }
 
@@ -6491,7 +6485,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testInstallStopsWhenAppStartsAgainUnderTheLock() throws {
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("pgrep", "1\n0\n")   // not running at the quit step, running again under the lock
         fx.setMode("launchctl", "loaded")
 
@@ -6536,7 +6530,7 @@ final class RecoveryScriptTests: XCTestCase {
     func testInstallCandidateIsALaunchdLoadablePlistThatLoginCannotPickUp() throws {
         try fx.prepareInstall()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("launchctl", "loaded")
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6751,7 +6745,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the client and ignores it.
     func testUninstallIgnoresTheInsomniaAPIClient() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.insomniaProcesses([(clientPid, 0)])
         fx.setMode("pgrep", "0\n")   // the client runs the whole time
 
@@ -6775,7 +6769,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// goes out, and an app that keeps running still stops the uninstall.
     func testUninstallStillRefusesWhenThisAppRunsBesideTheAPIClient() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.insomniaProcesses([(clientPid, 0), (fx.appPid, 3)])
         fx.setMode("pgrep", "0\n")   // both run, and both stay
 
@@ -6801,7 +6795,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx.destroy()
             fx = try ScriptFixture()
             try fx.installMachinery()
-            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+            try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
             try setUp()
             fx.setMode("pgrep", "0\n")
 
@@ -6824,7 +6818,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// not running at the quit step and started before the lock was taken.
     func testUninstallIgnoresTheAPIClientStartedBeforeTheLock() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.insomniaProcesses([(clientPid, 0)])
         fx.setMode("pgrep", "1\n0\n")   // none at the quit step, then the client
 
@@ -6846,7 +6840,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// the lock.
     func testUninstallCountsACodesignThatDoesNotAnswerUnderTheLockAsThisApp() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try fx.insomniaProcesses([(clientPid, 0)])
         fx.setMode("pgrep", "1\n0\n")   // none at the quit step, then the client
         fx.setMode("codesign-pid", "hang")
@@ -8965,7 +8959,7 @@ final class AppEncodedJournalScriptTests: XCTestCase {
     /// undone each time.
     func testWhatTheAppReadsAroundTheRecordsDoesNotStopTheAgent() throws {
         let b = backslash
-        let base = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false"#
+        let base = #"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]"#
         let tails: [(label: String, tail: String)] = [
             ("an escaped backslash in a value", #","unrelated":"Device \#(b)\#(b)u0041"}"#),
             ("an escape in a value", #","unrelated":"Device \#(b)u0041"}"#),
@@ -9011,7 +9005,7 @@ final class LogRecoveryScriptTests: XCTestCase {
     }
 
     private func recoverWithLogFixture() throws {
-        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         let result = try fx.run(fx.backstop)
         XCTAssertEqual(result.status, 0, result.stderr)
         XCTAssertTrue(fx.calls().contains { $0.hasSuffix("disablesleep 0") }, "recovery never ran")
@@ -9084,5 +9078,85 @@ final class LogRecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.mode(previous), 0o600)
         XCTAssertEqual(try fx.mode(fx.logFile), 0o600)
         XCTAssertTrue(fx.log().contains("disablesleep 0 ok"))
+    }
+}
+
+extension LogRecoveryScriptTests {
+    func testOverCapacityRestoresOnlySleepAndKeepsAllProcesses() throws {
+        let processes = (1...257).map { ["pid": $0] }
+        let state: [String: Any] = ["sleepDisabledByUs": true, "lowPowerSetByUs": true, "frozenProcesses": processes]
+        try JSONSerialization.data(withJSONObject: state).write(to: fx.state)
+        try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
+        XCTAssertEqual(try fx.run(fx.backstop).status, 0)
+        XCTAssertEqual(fx.calls(), [])
+        try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
+        XCTAssertEqual(try fx.run(fx.backstop).status, 1, fx.log())
+        XCTAssertEqual(fx.calls().filter { $0.hasPrefix("sudo") }, ["sudo -n \(fx.fakePmset) -a disablesleep 0"])
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+        XCTAssertEqual(try fx.stateJSON()["lowPowerSetByUs"] as? Bool, true)
+        XCTAssertEqual(try fx.stateJSON()["frozenProcesses"] as? [[String: Int]], processes)
+        fx.clearCalls()
+        XCTAssertEqual(try fx.run(fx.backstop).status, 1)
+        XCTAssertEqual(fx.calls(), [])
+    }
+
+    func testOverCapacityWithInvalidSleepFlagNeverRunsPowerCommand() throws {
+        let state: [String: Any] = ["sleepDisabledByUs": "true", "frozenPids": Array(1...257)]
+        try JSONSerialization.data(withJSONObject: state).write(to: fx.state)
+        XCTAssertEqual(try fx.run(fx.backstop).status, 1)
+        XCTAssertEqual(fx.calls(), [])
+    }
+
+    func testSessionLinkCannotDeferRecovery() throws {
+        let fm = FileManager.default
+        try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
+        let target = fx.root.appendingPathComponent("other")
+        try fm.moveItem(at: fx.session, to: target)
+        let original = try Data(contentsOf: target)
+        try fm.createSymbolicLink(at: fx.session, withDestinationURL: target)
+        try fx.writeState(#"{"sleepDisabledByUs":true}"#)
+        XCTAssertEqual(try fx.run(fx.backstop).status, 1)
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+        XCTAssertTrue(OwnerOnly.isSymlink(fx.session.path))
+        XCTAssertEqual(try Data(contentsOf: target), original)
+    }
+
+    func testInstallerRefusesLinkedLockBeforeReplacingAgent() throws {
+        try fx.prepareInstall()
+        try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: fx.lock, withDestinationURL: fx.plist)
+        let result = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains("Unsafe recovery lock"), result.stderr)
+        XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "trusted")
+        XCTAssertTrue(OwnerOnly.isSymlink(fx.lock.path))
+    }
+
+    func testUninstallRefusesDanglingSessionLinkBeforePurge() throws {
+        try fx.installMachinery()
+        let missing = fx.root.appendingPathComponent("missing")
+        try FileManager.default.createSymbolicLink(at: fx.session, withDestinationURL: missing)
+        let result = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains("symlink"), result.stderr)
+        XCTAssertTrue(OwnerOnly.isSymlink(fx.session.path))
+        XCTAssertTrue(fx.exists(fx.app))
+        XCTAssertTrue(fx.exists(fx.plist))
+        XCTAssertFalse(fx.exists(missing))
+    }
+
+    func testJournalAndLockLinksAreRefused() throws {
+        let fm = FileManager.default
+        let target = fx.root.appendingPathComponent("other")
+        let data = Data(#"{"sleepDisabledByUs":true}"#.utf8)
+        try data.write(to: target)
+        for path in [fx.state, fx.lock] {
+            try fm.createSymbolicLink(at: path, withDestinationURL: target)
+            XCTAssertEqual(try fx.run(fx.backstop).status, 1)
+            XCTAssertEqual(fx.calls(), [])
+            XCTAssertTrue(OwnerOnly.isSymlink(path.path))
+            XCTAssertEqual(try Data(contentsOf: target), data)
+            try fm.removeItem(at: path)
+        }
     }
 }

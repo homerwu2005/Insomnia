@@ -155,8 +155,9 @@
 #     bytes with at most MAX_SESSION_ENTRIES extensions, and state.json at
 #     most MAX_STATE_BYTES bytes with at most MAX_JOURNAL_ENTRIES entries in
 #     each array. An oversized or too-long session.json is malformed (moved
-#     aside once the journal is clean); an oversized or too-long journal is
-#     malformed, so nothing is undone and the evidence stays.
+#     aside once the journal is clean). A journal above the byte limit is
+#     never parsed. For an overlong array only a validated sleep claim
+#     is handled. The other entries stay for the app.
 #
 # For an entry without startedAtMicros the shell never signals: a start
 # second is not enough to rule out a reused pid, and the app does not signal
@@ -203,7 +204,6 @@ RM=/bin/rm
 MV=/bin/mv
 CP=/bin/cp
 MKTEMP=/usr/bin/mktemp
-WC=/usr/bin/wc
 CAT=/bin/cat
 GREP=/usr/bin/grep
 HEAD=/usr/bin/head
@@ -342,18 +342,22 @@ log() { # level message
 # --- Idle ---------------------------------------------------------------------
 # launchd runs this every 60 s, and between sessions there is nothing to do:
 # no session.json, and the clean journal the app leaves behind. That run ends
-# here, before the lock and without starting a process. The journal must match
+# here, before the lock after a size check. The journal must match
 # token for token; anything else, and every --force run, goes the full way.
 #
 # No lock is needed: the app publishes each file with one rename, and this
 # pair means nothing to undo on either side of a transaction. tighten is
 # skipped too; install.sh's --force run and every non-idle run still do it.
-if (( force == 0 )) && [[ ! -e "$SESSION" && ! -L "$SESSION" && -f "$STATE" ]]; then
+if [[ -L "$APP_SUPPORT" || -L "$STATE" ]]; then
+  log error "refusing symlinked recovery directory or journal"
+  exit 1
+fi
+if (( force == 0 )) && [[ ! -L "$SESSION" && ! -e "$SESSION" && -f "$STATE" ]] &&
+   idle_size="$("$STAT" -f %z "$STATE")" && (( idle_size <= MAX_STATE_BYTES )); then
   idle_ws=$'[ \t\r\n]*'
   idle_clean="^$idle_ws"
   for idle_token in '\{' \
       '"appNapOverrides"' : '\[' '\]' ',' \
-      '"dockerFrozen"' : false ',' \
       '"frozenProcesses"' : '\[' '\]' ',' \
       '"lowPowerSetByUs"' : false ',' \
       '"savedAudioOutputs"' : '\[' '\]' ',' \
@@ -364,7 +368,7 @@ if (( force == 0 )) && [[ ! -e "$SESSION" && ! -L "$SESSION" && -f "$STATE" ]]; 
   idle_clean+='$'
   idle_journal=""
   # read returns non-zero at end of file; zero means it stopped at a NUL byte.
-  if ! { IFS= read -r -d '' idle_journal < "$STATE"; } 2>/dev/null && [[ "$idle_journal" =~ $idle_clean ]]; then
+  if ! { IFS= read -r -n $((MAX_STATE_BYTES + 1)) -d '' idle_journal < "$STATE"; } 2>/dev/null && [[ "$idle_journal" =~ $idle_clean ]]; then
     exit 0
   fi
 fi
@@ -400,6 +404,10 @@ if [[ -d "$LOG_DIR" && ! -L "$LOG_DIR" ]]; then
     fi
   done
 fi
+if [[ -L "$LOCK" || ( -e "$LOCK" && ( ! -f "$LOCK" || ! -O "$LOCK" || "$(/usr/bin/stat -f %l "$LOCK" 2>/dev/null)" != 1 ) ) ]]; then
+  echo "Unsafe recovery lock. Nothing will be recovered through this path." >&2
+  exit 1
+fi
 tighten "$LOCK" "$STATE" "$SESSION"
 inode() { "$STAT" -f %i "$1" 2>/dev/null; }
 lock_shared=0
@@ -407,6 +415,15 @@ if [[ -e /dev/fd/9 && -e "$LOCK" && -n "$(inode "$LOCK")" && "$(inode /dev/fd/9)
   lock_shared=1 # fd 9 is the caller's handle on the lock file; share its lock.
 else
   exec 9<>"$LOCK"
+fi
+# macOS exposes /dev/fd on a different device. Compare inode numbers,
+# as for the inherited lock, instead of Bash's device-sensitive -ef.
+if [[ -L "$LOCK" || ! -f /dev/fd/9 ]] ||
+   ! named_inode="$(/usr/bin/stat -f %i "$LOCK")" ||
+   ! held_inode="$(/usr/bin/stat -f %i /dev/fd/9)" ||
+   [[ "$named_inode" != "$held_inode" ]]; then
+  echo "Recovery lock changed while opening it." >&2
+  exit 1
 fi
 lock_rc=0
 "$LOCKF" -t "$LOCK_TIMEOUT_SECONDS" 9 2>/dev/null || lock_rc=$?
@@ -843,28 +860,15 @@ is_json_object_file() { # file
 
 # Prints one line per way the journal does not have the shape the app writes
 # (RuntimeState.swift). Present keys must have the right type; a JSON null is
-# the same as an absent optional (Swift decodeIfPresent). Detailed loops check
-# at most MAX_JOURNAL_ENTRIES entries each: the array-length check above
-# already called out longer arrays, so this never becomes an unbounded series
-# of plutil forks.
+# the same as an absent optional (Swift decodeIfPresent). The caller checks
+# array limits first. Overlong arrays bypass all per-entry operations.
 journal_shape_problems() { # file
   local f="$1" key t i n
   if ! is_json_object_file "$f"; then
     echo "state.json is not a JSON object"
     return 0
   fi
-  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
-    [[ "$(type_of "$f" "$key")" == array ]] || continue
-    i=0
-    while [[ -n "$(type_of "$f" "$key.$i")" ]]; do
-      i=$((i + 1))
-      if (( i > MAX_JOURNAL_ENTRIES )); then
-        echo "$key has more than $MAX_JOURNAL_ENTRIES entries"
-        break
-      fi
-    done
-  done
-  for key in sleepDisabledByUs lowPowerSetByUs dockerFrozen savedMuted displayRestoreRefused keyboardRestoreRefused; do
+  for key in sleepDisabledByUs lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
   done
@@ -882,6 +886,8 @@ journal_shape_problems() { # file
   t="$(type_of "$f" keptDisplayUnderLowPowerBoot)"
   [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "keptDisplayUnderLowPowerBoot is a $t, not a string"
   record_text_problems "$f"
+  # Only the top-level power claim is used for an over-capacity journal.
+  [[ -z "$over_limit" ]] || return 0
   t="$(type_of "$f" frozenProcesses)"
   if [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
@@ -1051,18 +1057,23 @@ session_shape_problems() { # file
 session_state=none
 unreadable_why=""
 session_problems=""
-if [[ -e "$SESSION" ]]; then
+if [[ -L "$SESSION" ]]; then
+  session_state=linked
+elif [[ -e "$SESSION" ]]; then
   # Only a regular file is opened: open(2) on a FIFO with no writer, or on
   # some devices, blocks, and this run holds the recovery lock.
   if [[ ! -f "$SESSION" ]]; then
     session_state=unreadable
     unreadable_why="it is not a regular file, so it is not opened"
+  elif ! bytes="$("$STAT" -f %z "$SESSION")"; then
+    session_state=unreadable
+    unreadable_why="size unavailable"
+  elif (( bytes > MAX_SESSION_BYTES )); then
+    session_state=malformed
+    session_problems="session.json exceeds $MAX_SESSION_BYTES bytes"
   elif ! "$CAT" "$SESSION" >/dev/null 2>&1; then
     session_state=unreadable
     unreadable_why="permissions or I/O"
-  elif (( $("$WC" -c < "$SESSION") > MAX_SESSION_BYTES )); then
-    session_state=malformed
-    session_problems="session.json exceeds $MAX_SESSION_BYTES bytes"
   else
     session_problems="$(session_shape_problems "$SESSION")"
     if [[ -n "$session_problems" ]]; then
@@ -1083,19 +1094,31 @@ fi
 
 # --- Read the journal --------------------------------------------------------
 # journal_state: missing | malformed | clean | dirty
-if [[ ! -e "$STATE" ]]; then
+over_limit=""
+if [[ -L "$STATE" ]]; then
+  journal_state=malformed
+  shape_problems="journal is a symlink"
+elif [[ ! -e "$STATE" ]]; then
   journal_state=missing
 elif [[ ! -f "$STATE" ]]; then
   # Never opened, for the same reason as session.json above.
   journal_state=malformed
   shape_problems="not a regular file"
-elif (( $("$WC" -c < "$STATE") > MAX_STATE_BYTES )); then
+elif ! bytes="$("$STAT" -f %z "$STATE")" || (( bytes > MAX_STATE_BYTES )); then
   journal_state=malformed
   shape_problems="journal exceeds $MAX_STATE_BYTES bytes"
 elif ! "$PLUTIL" -convert json -o /dev/null "$STATE" >/dev/null 2>&1; then
   journal_state=malformed
   shape_problems="not valid JSON"
 else
+  # Probe the first disallowed index directly. Never enumerate an oversized
+  # list or send signals using only a prefix of its entries.
+  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
+    if [[ "$(type_of "$STATE" "$key")" == array && -n "$(type_of "$STATE" "$key.$MAX_JOURNAL_ENTRIES")" ]]; then
+      over_limit="$key has more than $MAX_JOURNAL_ENTRIES entries"
+      break
+    fi
+  done
   shape_problems="$(journal_shape_problems "$STATE")"
   if [[ -n "$shape_problems" ]]; then journal_state=malformed; else journal_state=clean; fi
 fi
@@ -1108,13 +1131,17 @@ if [[ "$journal_state" == malformed ]]; then
   exit 1
 fi
 
-sleep_held=false; low_power=false; docker_frozen=false; has_audio=0
+sleep_held=false; low_power=false; has_audio=0
 has_display=0; has_keyboard=0; refused_display=0; refused_keyboard=0
 frozen_count=0; legacy_count=0; app_nap_count=0; output_count=0
-if [[ "$journal_state" == clean ]]; then
+if [[ -n "$over_limit" ]]; then
+  # The regular publish path will only replace sleepDisabledByUs. Leave
+  # all other keys for the app, and report incomplete recovery even on success.
+  journal_state=dirty
+  is_true "$STATE" sleepDisabledByUs && sleep_held=true
+elif [[ "$journal_state" == clean ]]; then
   is_true "$STATE" sleepDisabledByUs && sleep_held=true
   is_true "$STATE" lowPowerSetByUs && low_power=true
-  is_true "$STATE" dockerFrozen && docker_frozen=true
   extract "$STATE" savedOutputVolume >/dev/null && has_audio=1
   extract "$STATE" savedMuted >/dev/null && has_audio=1
   if extract "$STATE" savedDisplayBrightness >/dev/null; then
@@ -1136,7 +1163,7 @@ if [[ "$journal_state" == clean ]]; then
   while extract_json "$STATE" "savedAudioOutputs.$output_count" >/dev/null; do
     output_count=$((output_count + 1))
   done
-  if [[ "$sleep_held" == true || "$low_power" == true || "$docker_frozen" == true ]] \
+  if [[ "$sleep_held" == true || "$low_power" == true ]] \
      || (( has_audio == 1 || has_display == 1 || has_keyboard == 1 || frozen_count > 0 || legacy_count > 0 || app_nap_count > 0 )); then
     journal_state=dirty
   fi
@@ -1190,6 +1217,7 @@ if [[ "$session_state" == valid || "$session_state" == expired ]]; then
   fi
 fi
 case "$session_state" in
+  linked)     session_note="session.json is a symlink, ignored and left in place" ;;
   none)       session_note="no session" ;;
   valid)      session_note="forced end of session (endsAt=$local_ends_at)" ;;
   expired)    session_note="session expired (endsAt=$local_ends_at)" ;;
@@ -1200,6 +1228,10 @@ esac
 outputs_note="saved audio for $output_count output device(s), kept for the app, which restores each once it is connected"
 
 if [[ "$journal_state" != dirty ]]; then
+  if [[ "$session_state" == linked ]]; then
+    log error "$session_note"
+    exit 1
+  fi
   # Nothing journaled: nothing to undo, and nothing privileged runs.
   if [[ "$session_state" != none ]] && (( output_count > 0 )); then
     log info "journal clean apart from $outputs_note"
@@ -1229,6 +1261,8 @@ log info "$session_note; restoring from journal"
 
 failures=()   # what is still journaled after this run
 changed=0     # whether the journal needs republishing
+if [[ -n "$over_limit" ]]; then failures+=("$over_limit; only sleep recovery attempted, open Insomnia"); fi
+if [[ "$session_state" == linked ]]; then failures+=("$session_note"); fi
 
 new_sleep="$sleep_held"
 if [[ "$sleep_held" == true ]]; then
@@ -1554,7 +1588,6 @@ if (( frozen_count > 0 )); then
 fi
 
 kept_frozen=""
-kept_frozen_count=0
 for (( i = 0; i < frozen_count; i++ )); do
   [[ -n "${kept[i]:-}" ]] || continue
   if ! entry="$(extract_json "$STATE" "frozenProcesses.$i")" || [[ -z "$entry" ]]; then
@@ -1562,18 +1595,12 @@ for (( i = 0; i < frozen_count; i++ )); do
     exit 1
   fi
   if [[ -n "$kept_frozen" ]]; then kept_frozen="$kept_frozen,$entry"; else kept_frozen="$entry"; fi
-  kept_frozen_count=$((kept_frozen_count + 1))
 done
 
 if (( legacy_count > 0 )); then
   legacy_json="$(extract_json "$STATE" frozenPids || true)"
   log error "legacy frozenPids $legacy_json have no identity; not signaled and not cleared here, the app must resolve them"
   failures+=("legacy frozenPids $legacy_json were not resumed (identity unknown; only the app resolves these)")
-fi
-
-new_docker="$docker_frozen"
-if [[ "$docker_frozen" == true ]] && (( kept_frozen_count == 0 && legacy_count == 0 )); then
-  new_docker=false; changed=1
 fi
 
 # App Nap. The app set NSAppSleepDisabled to YES in each listed agent app's
@@ -1674,9 +1701,6 @@ if (( changed == 1 )); then
   fi
   if (( publish_ok == 1 )) && [[ "$new_low" != "$low_power" ]]; then
     "$PLUTIL" -replace lowPowerSetByUs -bool "$new_low" "$tmp" >/dev/null 2>&1 || publish_ok=0
-  fi
-  if (( publish_ok == 1 )) && [[ "$new_docker" != "$docker_frozen" ]]; then
-    "$PLUTIL" -replace dockerFrozen -bool "$new_docker" "$tmp" >/dev/null 2>&1 || publish_ok=0
   fi
   if (( publish_ok == 1 && frozen_count > 0 )); then
     "$PLUTIL" -replace frozenProcesses -json "[$kept_frozen]" "$tmp" >/dev/null 2>&1 || publish_ok=0

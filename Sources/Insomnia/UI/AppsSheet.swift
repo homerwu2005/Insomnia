@@ -107,7 +107,7 @@ struct AppsSheet: View {
                 }
                 .labelsHidden()
                 .fixedSize()
-                // Apple apps and Docker Desktop never freeze from the list
+                // Apple apps and Insomnia never freeze from the list
                 // (`FreezePlanner.isDenied`).
                 .disabled(!freezable(id))
                 Button(L10n.tr("Remove"), systemImage: "minus.circle.fill") {
@@ -154,9 +154,8 @@ struct AppsSheet: View {
         manager.updateConfig { $0.addApp(id) }
     }
 
-    /// Whether the freeze list can freeze `id` at all: not an Apple app,
-    /// Insomnia or Docker Desktop, the denylist entries a row's rule does
-    /// not decide.
+    /// Whether the freeze list can freeze `id` at all: Apple apps and
+    /// Insomnia always keep running.
     private func freezable(_ id: String) -> Bool {
         var config = manager.config
         config.agentList = []
@@ -165,7 +164,7 @@ struct AppsSheet: View {
 
     private var otherAppsNote: String {
         let now = wouldFreeze.isEmpty ? L10n.tr("nothing else") : wouldFreeze.joined(separator: ", ")
-        return L10n.tr("Apple apps, Docker Desktop and apps agents rely on, such as editors, terminals, browsers and meeting apps, keep running. Would freeze now: %@", now)
+        return L10n.tr("Apple apps and apps agents rely on, such as editors, terminals, browsers and meeting apps, keep running. Would freeze now: %@", now)
     }
 
     /// Same planner as the lid-close action, over the apps running now.

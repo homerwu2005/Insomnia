@@ -23,7 +23,6 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(c.freezeList, ["com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp", "com.hnc.Discord"])
         XCTAssertTrue(c.agentList.contains("com.apple.Terminal"))
         XCTAssertTrue(c.agentList.contains("com.t3tools.t3code"))
-        XCTAssertTrue(c.agentList.contains("com.docker.docker"))
         XCTAssertTrue(c.agentList.contains("com.microsoft.VSCode"))
         XCTAssertTrue(c.agentList.contains("com.todesktop.230313mzl4w4u92"))
         XCTAssertTrue(c.agentList.contains("io.tailscale.ipn.macsys"))
@@ -57,7 +56,7 @@ final class ConfigTests: XCTestCase {
     }
 
     func testRetiredSettingsAreIgnoredAndDroppedOnSave() throws {
-        let legacy = #"{"hotspotSSID":"Phone","dockerRule":true,"defaultPreset":900}"#
+        let legacy = #"{"hotspotSSID":"Phone","retiredOption":true,"defaultPreset":900}"#
         let config = try Store.makeDecoder().decode(Config.self, from: Data(legacy.utf8))
         let current = try Store.makeDecoder().decode(Config.self, from: Data(#"{"defaultPreset":900}"#.utf8))
         XCTAssertEqual(config, current)
@@ -65,7 +64,7 @@ final class ConfigTests: XCTestCase {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
         XCTAssertEqual(fields["defaultPreset"] as? Int, 900)
         XCTAssertNil(fields["hotspotSSID"])
-        XCTAssertNil(fields["dockerRule"])
+        XCTAssertNil(fields["retiredOption"])
     }
 
     /// Hand-edited strings cannot smuggle terminal escapes into logs or
@@ -228,20 +227,20 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.freezeList.filter { $0 == "com.conductor.app" }.count, 1)
     }
 
-    /// An older config.json can name an Apple app or Docker Desktop on the
+    /// An older config.json can name an Apple app or Insomnia on the
     /// freeze list alone. The freeze planner never freezes them from the
     /// list, so Edit Apps and the summaries show Keep running, and the
     /// row's Remove button (`setRule(nil, for:)`) clears the entry.
     func testAppsThePlannerNeverFreezesShowAsKeepRunning() {
         var config = Config()
         config.agentList = ["com.conductor.app"]
-        config.freezeList = ["com.apple.TextEdit", FreezePlanner.dockerBundleId, "com.hnc.Discord"]
+        config.freezeList = ["com.apple.TextEdit", Paths.bundleIdentifier, "com.hnc.Discord"]
         XCTAssertEqual(config.rule(for: "com.apple.TextEdit"), .keepRunning)
-        XCTAssertEqual(config.rule(for: FreezePlanner.dockerBundleId), .keepRunning)
+        XCTAssertEqual(config.rule(for: Paths.bundleIdentifier), .keepRunning)
         XCTAssertEqual(config.apps(with: .freeze), ["com.hnc.Discord"])
         XCTAssertEqual(
             config.apps(with: .keepRunning),
-            ["com.conductor.app", "com.apple.TextEdit", FreezePlanner.dockerBundleId])
+            ["com.conductor.app", "com.apple.TextEdit", Paths.bundleIdentifier])
 
         config.setRule(nil, for: "com.apple.TextEdit")
         XCTAssertNil(config.rule(for: "com.apple.TextEdit"))

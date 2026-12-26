@@ -17,7 +17,6 @@ final class ReconcileLidGatingTests: XCTestCase {
         var st = RuntimeState()
         st.sleepDisabledByUs = true
         st.frozenProcesses = [FrozenProcess(pid: 111, startedAt: 5), FrozenProcess(pid: 222, startedAt: 6)]
-        st.dockerFrozen = true
         st.savedOutputVolume = 0.4
         st.savedMuted = false
         st.savedDisplayBrightness = 0.8
@@ -42,7 +41,6 @@ final class ReconcileLidGatingTests: XCTestCase {
         let after = try XCTUnwrap(try h.store.loadState())
         XCTAssertEqual(after.frozenPids, [111, 222])
         XCTAssertEqual(after.frozenProcesses.map { $0.identity?.startedAt }, [5, 6], "identity lost across reconcile")
-        XCTAssertTrue(after.dockerFrozen)
         XCTAssertEqual(after.savedOutputVolume, 0.4)
         XCTAssertEqual(after.savedDisplayBrightness, 0.8)
         XCTAssertEqual(after.savedKeyboardBrightness, 0.3)
@@ -92,7 +90,6 @@ final class ReconcileLidGatingTests: XCTestCase {
         XCTAssertEqual(h.keyboard.sets, [0.3])
         let after = try XCTUnwrap(try h.store.loadState())
         XCTAssertEqual(after.frozenPids, [])
-        XCTAssertFalse(after.dockerFrozen)
         XCTAssertNil(after.savedOutputVolume)
         XCTAssertNil(after.savedMuted)
         XCTAssertNil(after.savedDisplayBrightness)

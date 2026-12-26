@@ -17,7 +17,7 @@ final class LidActionsTests: XCTestCase {
     ]
     let apps: [RunningApp] = [
         RunningApp(pid: 100, bundleId: "com.tinyspeck.slackmacgap", name: "Slack"),
-        RunningApp(pid: 400, bundleId: "com.docker.docker", name: "Docker"),
+        RunningApp(pid: 400, bundleId: "com.example.worker", name: "Worker"),
     ]
 
     override func setUp() async throws {
@@ -1174,7 +1174,6 @@ final class LidActionsTests: XCTestCase {
             FrozenProcess(pid: 101, startedAt: 1001),
             FrozenProcess(pid: 102, startedAt: 1002),
         ])
-        XCTAssertFalse(s.dockerFrozen)
         XCTAssertEqual(s.savedAudioOutputs.map(\.withoutSaveID), [Self.speakersSaved])
         XCTAssertNotNil(s.savedAudioOutputs.first?.saveID, "each save has an ID of its own")
         XCTAssertNil(s.savedOutputVolume, "a lid close no longer writes the entry without a device")
@@ -1197,7 +1196,6 @@ final class LidActionsTests: XCTestCase {
         XCTAssertFalse(h.audio.muted)
         let s = try XCTUnwrap(try h.store.loadState())
         XCTAssertEqual(s.frozenProcesses, [])
-        XCTAssertFalse(s.dockerFrozen)
         XCTAssertEqual(s.savedAudioOutputs, [])
         XCTAssertTrue(s.sleepDisabledByUs)
         XCTAssertTrue(m.isActive)
@@ -1938,13 +1936,13 @@ final class LidActionsTests: XCTestCase {
         XCTAssertEqual(h.audio.applied.count, 0)
     }
 
-    func testExplicitFreezeListCannotPauseDocker() async throws {
+    func testExplicitFreezeListIncludesWorkerAndHelpers() async throws {
         let (m, actions) = await make()
         m.config.agentList = []
-        m.config.freezeList.append(FreezePlanner.dockerBundleId)
+        m.config.freezeList.append("com.example.worker")
         await m.start(duration: 3600)
         await actions.onClose()
-        XCTAssertEqual(h.procs.suspended, [[100, 101, 102]])
+        XCTAssertEqual(h.procs.suspended, [[100, 101, 102], [400, 401]])
     }
 
     func testSessionEndWhileClosedRestoresEverything() async throws {
@@ -2079,15 +2077,15 @@ final class LidActionsTests: XCTestCase {
         await actions.onClose()
 
         XCTAssertTrue(sawPids.value, "SIGSTOP ran before the pids were journaled")
-        XCTAssertEqual(h.procs.suspended, [[100, 101, 102], [600, 601], [700]])
+        XCTAssertEqual(h.procs.suspended, [[100, 101, 102], [600, 601], [700], [400, 401]])
         XCTAssertFalse(h.procs.suspended.flatMap { $0 }.contains(800), "accessory app frozen")
         let s = try XCTUnwrap(try store.loadState())
-        XCTAssertEqual(s.frozenPids, [100, 101, 102, 600, 601, 700])
+        XCTAssertEqual(s.frozenPids, [100, 101, 102, 600, 601, 700, 400, 401])
         XCTAssertTrue(s.frozenProcesses.allSatisfy { $0.identity != nil })
         XCTAssertEqual(m.state, s)
 
         await actions.onOpen()
-        XCTAssertEqual(h.procs.resumed, [[100, 101, 102, 600, 601, 700]])
+        XCTAssertEqual(h.procs.resumed, [[100, 101, 102, 600, 601, 700, 400, 401]])
         XCTAssertEqual(try h.store.loadState()?.frozenProcesses, [])
     }
 
@@ -2130,10 +2128,10 @@ final class LidActionsTests: XCTestCase {
 
         await actions.onClose()
 
-        XCTAssertEqual(h.procs.suspended, [[100, 101, 102], [600, 601], [700]])
+        XCTAssertEqual(h.procs.suspended, [[100, 101, 102], [600, 601], [700], [400, 401]])
         let meeting = Set(wisprFlow + [1100, 1101, 1200])
         XCTAssertTrue(meeting.isDisjoint(with: h.procs.suspended.flatMap { $0 }), "a meeting or dictation process was stopped")
-        XCTAssertEqual(try h.store.loadState()?.frozenPids, [100, 101, 102, 600, 601, 700])
+        XCTAssertEqual(try h.store.loadState()?.frozenPids, [100, 101, 102, 600, 601, 700, 400, 401])
     }
 
     /// A helper that was already stopped before the lid closed (a debugger,
@@ -2217,7 +2215,6 @@ final class LidActionsTests: XCTestCase {
             FrozenProcess(pid: 100, startedAt: 1000),
             FrozenProcess(pid: 102, startedAt: 1002),
         ])
-        XCTAssertFalse(s.dockerFrozen)
         XCTAssertEqual(m.state, s)
     }
 
@@ -2283,7 +2280,6 @@ final class LidActionsTests: XCTestCase {
         XCTAssertEqual(h.procs.suspended, [], "SIGSTOP sent although the freeze could not be journaled")
         let s = try XCTUnwrap(try h.store.loadState())
         XCTAssertEqual(s.frozenProcesses, [])
-        XCTAssertFalse(s.dockerFrozen)
         XCTAssertEqual(m.state, s)
         let log = logText()
         XCTAssertTrue(log.contains("could not journal the freeze"), log)
@@ -2503,5 +2499,22 @@ final class Locked<T: Sendable>: @unchecked Sendable {
     var value: T {
         get { lock.withLock { _v } }
         set { lock.withLock { _v = newValue } }
+    }
+}
+
+extension LidActionsTests {
+    func testOversizedFreezeGroupStaysRunning() async throws {
+        let children = (0..<Store.maxJournalEntries).map {
+            ProcessEntry(pid: Int32(1000 + $0), ppid: 100, startedAt: 1001)
+        }
+        freezer = FakeFreezer(apps: apps, processes: processes + children, control: h.procs)
+        let (m, actions) = await make()
+        await m.start(duration: 3600)
+        await actions.onClose()
+        XCTAssertTrue(h.procs.suspended.isEmpty)
+        let state = try XCTUnwrap(h.store.loadState())
+        XCTAssertTrue(state.frozenProcesses.isEmpty)
+        XCTAssertTrue(state.sleepDisabledByUs)
+        await m.end(reason: .user)
     }
 }

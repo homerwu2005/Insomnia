@@ -168,6 +168,7 @@ final class UIStatusTests: XCTestCase {
             XCTAssertTrue(StatusItemController.menuItems(manager: manager, status: status)
                 .contains { $0.kind == .startSession })
 
+            h.clock.now = Date(timeIntervalSince1970: 1_798_272_000) // Saturday UTC
             manager.startWorkdayMode()
             let line = StatusItemController.workdayStatus(manager: manager, now: h.clock.now)
             let zone = manager.workdayTimeZone()

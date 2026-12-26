@@ -278,6 +278,13 @@ final class PackagingTests: XCTestCase {
         try files.removeItem(at: log)
         let oversized = Data(repeating: 65, count: Int(OwnerOnly.maxLogBytes) + 1)
         try oversized.write(to: log)
+        let held = try FileHandle(forWritingTo: log)
+        defer { try? held.close() }
+        XCTAssertEqual(flock(held.fileDescriptor, LOCK_EX | LOCK_NB), 0)
+        XCTAssertEqual(try runAgent(.shell, requirement: "invalid", bundle: bundle, home: home).status, 1)
+        XCTAssertEqual(try Data(contentsOf: log), oversized)
+        XCTAssertFalse(files.fileExists(atPath: log.appendingPathExtension("1").path))
+        XCTAssertEqual(flock(held.fileDescriptor, LOCK_UN), 0)
         XCTAssertEqual(try runAgent(.shell, requirement: "invalid", bundle: bundle, home: home).status, 1)
         XCTAssertEqual(try Data(contentsOf: log.appendingPathExtension("1")), oversized)
         XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("bundle verification failed"))

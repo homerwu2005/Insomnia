@@ -83,8 +83,16 @@ struct RecoveryLock: Sendable {
         // keep it is given its own descriptor (`descriptorForChild()`).
         // Owner-only like every other file here; an older 0644 lock is
         // tightened in place, never replaced (same inode for both sides).
-        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, OwnerOnly.fileMode)
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        guard !OwnerOnly.isSymlink(parent) else { throw RecoveryLockError.open(path: path, errno: ELOOP) }
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, OwnerOnly.fileMode)
         guard fd >= 0 else { throw RecoveryLockError.open(path: path, errno: errno) }
+        var entry = stat()
+        guard fstat(fd, &entry) == 0, (entry.st_mode & S_IFMT) == S_IFREG,
+              entry.st_uid == geteuid(), entry.st_nlink == 1 else {
+            close(fd)
+            throw RecoveryLockError.open(path: path, errno: EINVAL)
+        }
         if let problem = OwnerOnly.tighten(fd: fd, path: path) { OwnerOnly.reportOnce(problem) }
         if flock(fd, LOCK_EX | LOCK_NB) == 0 { return RecoveryLockHandle(fd: fd) }
         let err = errno

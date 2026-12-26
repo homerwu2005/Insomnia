@@ -585,7 +585,24 @@ step "Creating $APP_SUPPORT, $LOG_DIR and $LAUNCH_AGENTS"
 #    replaced, so every party keeps locking the same inode.
 step "Taking the recovery lock"
 LOCK="$APP_SUPPORT/.recovery.lock"
+if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]]; then
+  echo "Refusing a symlink in the recovery files. Check the Insomnia support directory." >&2
+  exit 1
+fi
+if [[ -L "$LOCK" || ( -e "$LOCK" && ( ! -f "$LOCK" || ! -O "$LOCK" || "$(/usr/bin/stat -f %l "$LOCK" 2>/dev/null)" != 1 ) ) ]]; then
+  echo "Unsafe recovery lock. Nothing will be recovered through this path." >&2
+  exit 1
+fi
 exec 9<>"$LOCK"
+# macOS exposes /dev/fd on a different device. Compare inode numbers,
+# as for the inherited lock, instead of Bash's device-sensitive -ef.
+if [[ -L "$LOCK" || ! -f /dev/fd/9 ]] ||
+   ! named_inode="$(/usr/bin/stat -f %i "$LOCK")" ||
+   ! held_inode="$(/usr/bin/stat -f %i /dev/fd/9)" ||
+   [[ "$named_inode" != "$held_inode" ]]; then
+  echo "Recovery lock changed while opening it." >&2
+  exit 1
+fi
 lock_rc=0
 "$LOCKF" -t "$LOCK_TIMEOUT_SECONDS" 9 2>/dev/null || lock_rc=$?
 if (( lock_rc != 0 )); then
@@ -951,7 +968,7 @@ done
 before="$(loaded_state)"
 
 # shellcheck disable=SC2016  # the $1/$2/$HOME/$r below are for the agent's shell, not this one
-AGENT_PROGRAM='/usr/bin/codesign --verify --strict "-R=$1" "$2" >/dev/null 2>&1 && exec /bin/bash "$2/Contents/Resources/backstop.sh"; umask 077; /bin/zsh -dfc "set -e; zmodload zsh/system; d=\$1; f=insomnia.log; [[ ! -L \$d ]] || exit 1; /bin/mkdir -p \$d; cd -P -- \$d; [[ -O . ]] || exit 1; /bin/chmod go-rwx .; for i in \$f \$f.1; do [[ ! -L \$i ]] || exit 1; if [[ -e \$i ]]; then [[ -f \$i && -O \$i && \$(/usr/bin/stat -f %l \$i) == 1 ]] || exit 1; /bin/chmod u-x,go-rwx \$i; fi; done; if [[ -f \$f && \$(/usr/bin/stat -f %z \$f) -gt 1048576 ]]; then /bin/mv -f \$f \$f.1; fi; sysopen -a -o nofollow,nonblock,creat -m 600 -u 3 \$f; print -r -u 3 -- \$2" sh "$HOME/Library/Logs/Insomnia" "$(/bin/date +%Y-%m-%d\ %H:%M:%S) [error] backstop agent: bundle verification failed. Reinstall Insomnia (scripts/install.sh)." 2>/dev/null; exit 1'
+AGENT_PROGRAM='/usr/bin/codesign --verify --strict "-R=$1" "$2" >/dev/null 2>&1 && exec /bin/bash "$2/Contents/Resources/backstop.sh"; umask 077; /bin/zsh -dfc "set -e; zmodload zsh/system; d=\$1; f=insomnia.log; [[ ! -L \$d ]] || exit 1; /bin/mkdir -p \$d; cd -P -- \$d; [[ -O . ]] || exit 1; /bin/chmod go-rwx .; for i in \$f \$f.1; do [[ ! -L \$i ]] || exit 1; if [[ -e \$i ]]; then [[ -f \$i && -O \$i && \$(/usr/bin/stat -f %l \$i) == 1 ]] || exit 1; /bin/chmod u-x,go-rwx \$i; fi; done; if [[ -f \$f && \$(/usr/bin/stat -f %z \$f) -gt 1048576 ]]; then sysopen -a -o nofollow,nonblock -u 8 \$f; /usr/bin/lockf -t 0 8 || exit 1; [[ \$f -ef /dev/fd/8 ]] || exit 1; /bin/mv -f \$f \$f.1; fi; sysopen -a -o nofollow,nonblock,creat -m 600 -u 3 \$f; print -r -u 3 -- \$2" sh "$HOME/Library/Logs/Insomnia" "$(/bin/date +%Y-%m-%d\ %H:%M:%S) [error] backstop agent: bundle verification failed. Reinstall Insomnia (scripts/install.sh)." 2>/dev/null; exit 1'
 AGENT_ARGUMENTS=(/bin/sh -c "$AGENT_PROGRAM" sh "$REQUIREMENT" "$APP")
 # Only complete cdhash requirements can become a pre-execution constraint.
 # Unknown clauses keep the external verifier, as in LaunchdBackstop.swift.

@@ -19,7 +19,13 @@ struct Session: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         startedAt = try values.decode(Date.self, forKey: .startedAt)
         endsAt = try values.decode(Date.self, forKey: .endsAt)
-        _ = try values.decode([TimeInterval].self, forKey: .extensions)
+        var history = try values.nestedUnkeyedContainer(forKey: .extensions)
+        while !history.isAtEnd {
+            guard history.currentIndex < 256 else {
+                throw DecodingError.dataCorruptedError(in: history, debugDescription: "Too many legacy session extensions")
+            }
+            _ = try history.decode(TimeInterval.self)
+        }
     }
 
     func encode(to encoder: Encoder) throws {

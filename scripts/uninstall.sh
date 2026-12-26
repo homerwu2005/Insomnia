@@ -81,12 +81,13 @@ BASENAME=/usr/bin/basename
 HEAD=/usr/bin/head
 TR=/usr/bin/tr
 AWK=/usr/bin/awk
-WC=/usr/bin/wc
 SLEEP=/bin/sleep
 # Same limits as backstop.sh: refuse an oversized journal or an array with
 # too many entries before per-entry forks, so one local file cannot keep the
 # recovery lock for an unbounded amount of work.
 MAX_STATE_BYTES=1048576
+MAX_SESSION_BYTES=1048576
+MAX_SESSION_ENTRIES=256
 MAX_JOURNAL_ENTRIES=256
 # The folder this script is in. backstop.sh is taken from there only when it
 # is the scripts/ folder of a source checkout, with Package.swift one level
@@ -158,7 +159,6 @@ DEFAULT_AGENTS=(
   com.google.Chrome               # Google Chrome
   org.chromium.Chromium           # Chromium
   company.thebrowser.Browser      # Arc
-  com.docker.docker               # Docker Desktop
   com.microsoft.VSCode            # Visual Studio Code
   com.todesktop.230313mzl4w4u92   # Cursor
   dev.zed.Zed                     # Zed
@@ -487,7 +487,7 @@ journal_shape_problems() { # file
       fi
     done
   done
-  for key in sleepDisabledByUs lowPowerSetByUs dockerFrozen savedMuted displayRestoreRefused keyboardRestoreRefused; do
+  for key in sleepDisabledByUs lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
   done
@@ -661,6 +661,10 @@ session_shape_problems() { # file
   else
     i=0
     while [[ -n "$(type_of "$f" "extensions.$i")" ]]; do
+      if (( i >= MAX_SESSION_ENTRIES )); then
+        echo "extensions has more than $MAX_SESSION_ENTRIES entries"
+        break
+      fi
       t="$(type_of "$f" "extensions.$i")"
       [[ "$t" == integer || "$t" == float ]] || echo "extensions[$i] is a JSON $t, not a number"
       i=$((i + 1))
@@ -671,13 +675,19 @@ session_shape_problems() { # file
 # Independent check of the journal: prints one line per unresolved item.
 # Trusts nothing about the backstop that just ran (it may be an older copy).
 journal_problems() {
-  local key value shape i
+  local key value shape i bytes
+  if [[ -L "$SESSION" || -L "$STATE" ]]; then
+    echo "Recovery file is a symlink"
+    return 0
+  fi
   if [[ -e "$SESSION" ]]; then
     shape=""
     # Only a regular file is opened: open(2) on a FIFO with no writer
     # blocks, and this check runs while the recovery lock is held.
     if [[ ! -f "$SESSION" ]]; then
       echo "session.json is still present and cannot be read: it is not a regular file, so it was not opened"
+    elif ! bytes="$(/usr/bin/stat -f %z "$SESSION")" || (( bytes > MAX_SESSION_BYTES )); then
+      echo "session.json exceeds $MAX_SESSION_BYTES bytes or cannot be inspected"
     elif ! "$CAT" "$SESSION" >/dev/null 2>&1; then
       echo "session.json is still present and cannot be read (permissions or I/O)"
     elif shape="$(session_shape_problems "$SESSION")" && [[ -n "$shape" ]]; then
@@ -691,7 +701,7 @@ journal_problems() {
     echo "state.json is not a regular file, so it was not opened"
     return 0
   fi
-  if (( $("$WC" -c < "$STATE") > MAX_STATE_BYTES )); then
+  if ! bytes="$(/usr/bin/stat -f %z "$STATE")" || (( bytes > MAX_STATE_BYTES )); then
     echo "state.json exceeds $MAX_STATE_BYTES bytes, so it was not read"
     return 0
   fi
@@ -705,7 +715,7 @@ journal_problems() {
     echo "$shape"
     return 0
   fi
-  for key in sleepDisabledByUs lowPowerSetByUs dockerFrozen; do
+  for key in sleepDisabledByUs lowPowerSetByUs; do
     if [[ "$(extract "$STATE" "$key" || true)" == "true" ]]; then
       echo "$key is still true"
     fi
@@ -984,7 +994,24 @@ fi
 # 2. Take the recovery lock and keep it to the end ---------------------------
 step "Taking the recovery lock"
 "$MKDIR" -p "$APP_SUPPORT"
+if [[ -L "$APP_SUPPORT" || -L "$APP_SUPPORT/session.json" || -L "$APP_SUPPORT/state.json" ]]; then
+  echo "Refusing a symlink in the recovery files. Check the Insomnia support directory." >&2
+  exit 1
+fi
+if [[ -L "$LOCK" || ( -e "$LOCK" && ( ! -f "$LOCK" || ! -O "$LOCK" || "$(/usr/bin/stat -f %l "$LOCK" 2>/dev/null)" != 1 ) ) ]]; then
+  echo "Unsafe recovery lock. Nothing will be recovered through this path." >&2
+  exit 1
+fi
 exec 9<>"$LOCK"
+# macOS exposes /dev/fd on a different device. Compare inode numbers,
+# as for the inherited lock, instead of Bash's device-sensitive -ef.
+if [[ -L "$LOCK" || ! -f /dev/fd/9 ]] ||
+   ! named_inode="$(/usr/bin/stat -f %i "$LOCK")" ||
+   ! held_inode="$(/usr/bin/stat -f %i /dev/fd/9)" ||
+   [[ "$named_inode" != "$held_inode" ]]; then
+  echo "Recovery lock changed while opening it." >&2
+  exit 1
+fi
 lock_rc=0
 "$LOCKF" -t "$LOCK_TIMEOUT_SECONDS" 9 2>/dev/null || lock_rc=$?
 if (( lock_rc != 0 )); then

@@ -61,7 +61,6 @@ final class StoreTests: XCTestCase {
             FrozenProcess(pid: 12, identity: ProcessIdentity(startedAt: 1_700_000_000, startedAtMicros: 123_456, bootSession: "boot-A")),
             FrozenProcess(pid: 34, identity: nil),
         ]
-        st.dockerFrozen = true
         st.savedAudioOutputs = [
             SavedAudioOutput(deviceUID: "usb-headset", name: "USB Headset", volume: 0.25, muted: false, saveID: "save-1"),
             SavedAudioOutput(deviceUID: "LG-HDMI", name: nil, volume: nil, muted: true, saveID: nil),
@@ -194,7 +193,7 @@ final class StoreTests: XCTestCase {
     /// A journal written before App Nap was journaled has no key; a null
     /// previous value means absent, the same as backstop.sh reads it.
     func testLegacyJournalWithoutAppNapKeyDecodesAndNullPreviousIsAbsent() throws {
-        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false}"#.utf8)
+        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#.utf8)
         let st = try Store.makeDecoder().decode(RuntimeState.self, from: legacy)
         XCTAssertEqual(st.appNapOverrides, [])
         XCTAssertFalse(st.isDirty)
@@ -209,7 +208,7 @@ final class StoreTests: XCTestCase {
 
     /// A journal written before display darkening existed has neither key.
     func testLegacyJournalWithoutBrightnessKeysDecodes() throws {
-        let data = Data(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedOutputVolume":0.5,"savedMuted":true}"#.utf8)
+        let data = Data(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"savedOutputVolume":0.5,"savedMuted":true}"#.utf8)
         let st = try Store.makeDecoder().decode(RuntimeState.self, from: data)
         XCTAssertNil(st.savedDisplayBrightness)
         XCTAssertNil(st.savedKeyboardBrightness)
@@ -230,7 +229,7 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(st.isDirty)
         XCTAssertFalse(st.hasLidActions)
 
-        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":true,"frozenProcesses":[],"dockerFrozen":false}"#.utf8)
+        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":true,"frozenProcesses":[]}"#.utf8)
         XCTAssertNil(try Store.makeDecoder().decode(RuntimeState.self, from: legacy).displayRestoredUnderLowPower)
     }
 
@@ -256,7 +255,7 @@ final class StoreTests: XCTestCase {
         try store.saveState(RuntimeState())
         let bare = try String(contentsOf: home.paths.stateFile, encoding: .utf8)
         XCTAssertFalse(bare.contains("keptDisplayUnderLowPower"), bare)
-        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.8,"displayRestoreRefused":true}"#.utf8)
+        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.8,"displayRestoreRefused":true}"#.utf8)
         let decoded = try Store.makeDecoder().decode(RuntimeState.self, from: legacy)
         XCTAssertNil(decoded.keptDisplayUnderLowPower)
         XCTAssertFalse(decoded.keptDisplayReadUnderLowPower(inBoot: "boot-a"), "a journal from before the record is no doubt")
@@ -383,7 +382,7 @@ final class StoreTests: XCTestCase {
         try store.saveState(RuntimeState())
         let bare = try String(contentsOf: home.paths.stateFile, encoding: .utf8)
         XCTAssertFalse(bare.contains("keptDisplayReadLit"), bare)
-        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"dockerFrozen":false,"savedDisplayBrightness":0.8,"displayRestoreRefused":true}"#.utf8)
+        let legacy = Data(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedDisplayBrightness":0.8,"displayRestoreRefused":true}"#.utf8)
         let decoded = try Store.makeDecoder().decode(RuntimeState.self, from: legacy)
         XCTAssertNil(decoded.keptDisplayReadLit)
         XCTAssertFalse(decoded.keptDisplayReadLitHolds, "a journal from before the record has no reading above 0")
@@ -484,9 +483,6 @@ final class StoreTests: XCTestCase {
         var frozen = RuntimeState()
         frozen.frozenProcesses = [FrozenProcess(pid: 1, startedAt: nil)]
         XCTAssertTrue(frozen.hasLidActions)
-        var docker = RuntimeState()
-        docker.dockerFrozen = true
-        XCTAssertTrue(docker.hasLidActions)
         var volume = RuntimeState()
         volume.savedOutputVolume = 0.5
         XCTAssertTrue(volume.hasLidActions)
@@ -515,6 +511,19 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(text.contains("\"startedAtMicros\" : 0"), text)
         XCTAssertTrue(text.contains("\"bootSession\" : \"boot\""), text)
         XCTAssertFalse(text.contains("frozenPids"), text)
+    }
+
+    func testUnknownLegacyFlagCannotAuthorizeOrPreventProcessRecovery() throws {
+        let flagOnly = Data(#"{"retiredFlag":true}"#.utf8)
+        let decoder = Store.makeDecoder()
+        XCTAssertFalse(try decoder.decode(RuntimeState.self, from: flagOnly).isDirty)
+        let recorded = Data(#"{"retiredFlag":true,"frozenProcesses":[{"pid":42,"startedAt":1000,"startedAtMicros":1,"bootSession":"old"}]}"#.utf8)
+        let state = try decoder.decode(RuntimeState.self, from: recorded)
+        XCTAssertTrue(state.hasLidActions)
+        XCTAssertEqual(state.frozenPids, [42])
+        XCTAssertEqual(state.frozenProcesses.first?.identity?.bootSession, "old")
+        let saved = try Store.makeEncoder().encode(state)
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("retiredFlag"))
     }
 
     /// A journal written by an older build lists bare pids. They decode as
@@ -819,5 +828,57 @@ final class StoreTests: XCTestCase {
         }
         XCTAssertEqual(fileType(home.paths.sessionFile), S_IFLNK)
         XCTAssertEqual(try Data(contentsOf: target), Data("keep".utf8))
+    }
+}
+
+extension StoreTests {
+    func testJournalCapacityAndByteLimitPreserveExistingFiles() throws {
+        var state = RuntimeState.clean
+        state.frozenProcesses = (1...Store.maxJournalEntries).map { FrozenProcess(pid: Int32($0), identity: nil) }
+        try store.saveState(state)
+        state.frozenProcesses.append(FrozenProcess(pid: 500, identity: nil))
+        XCTAssertThrowsError(try store.saveState(state))
+        XCTAssertEqual(try store.loadState()?.frozenProcesses.count, Store.maxJournalEntries)
+        let big = Data(repeating: 32, count: Store.maxFileBytes + 1)
+        for file in [store.paths.configFile, store.paths.stateFile, store.paths.sessionFile] {
+            try big.write(to: file)
+            XCTAssertThrowsError(try store.read(String.self, from: file)) {
+                guard case StoreError.tooLarge = $0 else { return XCTFail(String(describing: $0)) }
+            }
+            XCTAssertEqual(try Data(contentsOf: file), big)
+        }
+    }
+
+    func testLegacyOverCapacityJournalCanShrinkDuringRecovery() throws {
+        var old = RuntimeState.clean
+        old.sleepDisabledByUs = true
+        old.frozenProcesses = (1...258).map { FrozenProcess(pid: Int32($0), identity: nil) }
+        try store.write(old, to: store.paths.stateFile)
+        old.sleepDisabledByUs = false
+        old.frozenProcesses.removeLast()
+        try store.saveState(old)
+        XCTAssertEqual(try store.loadState(), old)
+        old.sleepDisabledByUs = true
+        XCTAssertThrowsError(try store.saveState(old))
+    }
+
+    func testLegacySessionHistoryLengthMatchesBackstop() throws {
+        for count in [256, 257] {
+            let json = #"{"startedAt":"2027-01-15T08:00:00Z","endsAt":"2027-01-15T09:00:00Z","extensions":["# +
+                Array(repeating: "1", count: count).joined(separator: ",") + "]}"
+            let session = try? Store.makeDecoder().decode(Session.self, from: Data(json.utf8))
+            XCTAssertEqual(session != nil, count == 256)
+        }
+    }
+
+    func testLockRefusesLinksAndPipes() throws {
+        try store.saveState(.clean)
+        let lock = store.paths.recoveryLock
+        let fm = FileManager.default
+        try fm.createSymbolicLink(at: lock, withDestinationURL: store.paths.stateFile)
+        XCTAssertThrowsError(try RecoveryLock(url: lock).tryAcquire())
+        try fm.removeItem(at: lock)
+        XCTAssertEqual(mkfifo(lock.path, 0o600), 0)
+        XCTAssertThrowsError(try RecoveryLock(url: lock).tryAcquire())
     }
 }

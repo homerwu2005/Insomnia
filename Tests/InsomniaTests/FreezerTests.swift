@@ -20,7 +20,7 @@ final class FreezerTests: XCTestCase {
         RunningApp(pid: 100, bundleId: "com.tinyspeck.slackmacgap", name: "Slack"),
         RunningApp(pid: 200, bundleId: "com.apple.Safari", name: "Safari"),
         RunningApp(pid: 300, bundleId: Paths.bundleIdentifier, name: "Insomnia"),
-        RunningApp(pid: 400, bundleId: "com.docker.docker", name: "Docker"),
+        RunningApp(pid: 400, bundleId: "com.example.worker", name: "Worker"),
     ]
 
     func testTreeIncludesMainAndAllHelpersOnly() {
@@ -54,24 +54,19 @@ final class FreezerTests: XCTestCase {
         XCTAssertTrue(FreezePlanner.isDenied("dev.other.insomnia", config: Config(), selfBundleId: "dev.other.insomnia"))
     }
 
-    func testDenylistDocker() {
-        var c = Config()
-        c.agentList = []
-        XCTAssertTrue(FreezePlanner.isDenied("com.docker.docker", config: c))
-        let denied = FreezePlanner.groups(bundleIds: ["com.docker.docker"], apps: apps, processes: processes, config: c)
-        XCTAssertTrue(denied.isEmpty)
-        XCTAssertTrue(FreezePlanner.isDenied("com.electron.dockerdesktop", config: c))
-    }
-
-    func testDockerSubtreeIsProtectedEvenUnderAnotherFreezeTarget() {
+    func testNestedWorkerFollowsAgentSetting() {
         let nested = processes.map { p in
             p.pid == 400 ? ProcessEntry(pid: 400, ppid: 100, startedAt: 4000) : p
         }
         var config = Config()
+        func planned() -> Set<Int32> {
+            Set(FreezePlanner.groups(bundleIds: ["com.tinyspeck.slackmacgap"], apps: apps,
+                                     processes: nested, config: config).flatMap(\.pids))
+        }
+        config.agentList = ["com.example.worker"]
+        XCTAssertEqual(planned(), [100, 101, 103, 102])
         config.agentList = []
-        let groups = FreezePlanner.groups(bundleIds: ["com.tinyspeck.slackmacgap"], apps: apps,
-                                          processes: nested, config: config)
-        XCTAssertEqual(groups.map(\.pids), [[100, 101, 103, 102]])
+        XCTAssertEqual(planned(), [100, 101, 103, 102, 400, 401])
     }
 
     func testDenylistAgentListOverridesFreezeList() {
@@ -87,7 +82,7 @@ final class FreezerTests: XCTestCase {
 
     func testDeniedIdsAreSkippedInMixedList() {
         let groups = FreezePlanner.groups(
-            bundleIds: ["com.apple.Safari", Paths.bundleIdentifier, "com.docker.docker", "com.tinyspeck.slackmacgap"],
+            bundleIds: ["com.apple.Safari", Paths.bundleIdentifier, "com.tinyspeck.slackmacgap"],
             apps: apps, processes: processes, config: Config()
         )
         XCTAssertEqual(groups.map(\.bundleId), ["com.tinyspeck.slackmacgap"])
@@ -169,7 +164,7 @@ final class FreezerTests: XCTestCase {
         var c = Config()
         c.freezeAllApps = true
         c.freezeList = ["com.tinyspeck.slackmacgap"]
-        XCTAssertEqual(scope(c, apps + [spotify, figma]), ["com.tinyspeck.slackmacgap", "com.figma.Desktop", "com.spotify.client"])
+        XCTAssertEqual(scope(c, apps + [spotify, figma]), ["com.tinyspeck.slackmacgap", "com.figma.Desktop", "com.spotify.client", "com.example.worker"])
     }
 
     func testLidCloseScopeExcludesAccessoryAndProhibitedApps() {
@@ -203,13 +198,12 @@ final class FreezerTests: XCTestCase {
         XCTAssertEqual(FreezePlanner.lidCloseBundleIds(config: c, apps: [other], selfBundleId: "x.y"), ["dev.other.insomnia"])
     }
 
-    func testLidCloseScopeExcludesDockerDesktop() {
+    func testLidCloseScopeIncludesUnlistedWorker() {
         var c = Config()
         c.freezeAllApps = true
         c.freezeList = []
         c.agentList = []
-        let desktopUI = RunningApp(pid: 401, bundleId: "com.electron.dockerdesktop", name: "Docker Desktop")
-        XCTAssertEqual(scope(c, [RunningApp(pid: 400, bundleId: "com.docker.docker", name: "Docker"), desktopUI]), [])
+        XCTAssertEqual(scope(c, [RunningApp(pid: 400, bundleId: "com.example.worker", name: "Worker")]), ["com.example.worker"])
     }
 
     func testLidCloseScopeExcludesAgentListEvenWhenOnFreezeList() {
@@ -374,7 +368,7 @@ final class FreezerTests: XCTestCase {
         c.freezeList = ["com.tinyspeck.slackmacgap"]
         let procs = processes + [ProcessEntry(pid: 600, ppid: 1, startedAt: 6000), ProcessEntry(pid: 900, ppid: 1, startedAt: 9000)]
         let f = FakeFreezer(apps: apps + [spotify, bartender], processes: procs, control: FakeProcessControl())
-        XCTAssertEqual(f.plan(config: c).map(\.bundleId), ["com.tinyspeck.slackmacgap", "com.spotify.client"])
+        XCTAssertEqual(f.plan(config: c).map(\.bundleId), ["com.tinyspeck.slackmacgap", "com.spotify.client", "com.example.worker"])
         c.freezeAllApps = false
         XCTAssertEqual(f.plan(config: c).map(\.bundleId), ["com.tinyspeck.slackmacgap"])
     }
@@ -386,7 +380,7 @@ extension FreezerTests {
             [200, 300, 400].contains(p.pid) ? ProcessEntry(pid: p.pid, ppid: 100, startedAt: 5000) : p
         }
         var config = Config()
-        config.agentList = ["example.agent"]
+        config.agentList = ["example.agent", "com.example.worker"]
         let appList = apps + [RunningApp(pid: 101, bundleId: "example.agent", name: "Agent")]
         let groups = FreezePlanner.groups(bundleIds: config.freezeList, apps: appList,
                                           processes: nested, config: config)

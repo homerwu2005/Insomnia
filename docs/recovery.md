@@ -13,15 +13,29 @@ It skips unsafe destinations such as symlinks, hard-linked files, directories
 and named pipes. The recovery journal still records outstanding changes.
 A missing log line alone cannot confirm whether recovery succeeded.
 
+Insomnia checks the file size before loading configuration, session and
+journal files. Each has a 1 MiB limit. An oversized journal stays in place
+for inspection and blocks automatic recovery. A journal within that byte
+limit can contain up to 256 entries per list. If an older build wrote more,
+the backstop still respects a valid session. Once recovery is due, it can
+restore sleep when the top-level checks pass and `sleepDisabledByUs` is
+true. It clears that flag only after success, leaves the other items for
+the app and reports incomplete recovery. Open Insomnia to finish recovery.
+
+A symlink at `session.json` cannot keep a session alive. The backstop
+leaves the link untouched, attempts recovery from the regular journal and
+reports the link. A symlink at the journal, support directory or recovery
+lock blocks recovery. Check the paths before retrying.
+
 The app and backstop use the same lock so they do not restore and rewrite the
 journal over one another. Failed restoration keeps the relevant entries;
-unreadable journals are preserved instead of treated as clean. A session file
+unreadable journals are preserved instead of treated as clean. A regular session file
 that does not parse counts as expired and is renamed to
 `session.json.unreadable-<time>` beside it, never deleting or overwriting
 anything: the app does this at launch, before restoring whatever the journal
 holds, and says where the file went; the agent does it once the journal is
 clean. A session file that cannot be read at all (permissions, or not a
-regular file, which is never opened) also counts as expired, since its end
+regular file, excluding the symlink case above) also counts as expired, since its end
 time is unknown: the journal is restored and the file is renamed the same
 way without being opened, so a later launch cannot resume a session that
 was treated as ended. The app says where it went. If the rename fails, the

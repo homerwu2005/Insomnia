@@ -200,14 +200,13 @@ final class UndoClearFailureTests: XCTestCase {
     }
 
     /// Lid open: audio, display and keyboard written, frozen entries
-    /// resumed or gone, the Docker marker with nothing left frozen. Each
+    /// resumed or gone. Each
     /// clear that fails says so.
     func testLidUndoWhoseClearsFailSaysSo() async throws {
         let m = h.makeManager()
         let cases: [(String, (inout RuntimeState) -> Void)] = [
             ("audio restored", { $0.savedOutputVolume = 0.4; $0.savedMuted = true }),
             ("frozen processes resumed", { $0.frozenProcesses = [FrozenProcess(pid: 9001, identity: FakeSleepGuard.identity(of: 9001))] }),
-            ("Docker Desktop has no frozen process left", { $0.dockerFrozen = true }),
             ("display brightness restored", { $0.savedDisplayBrightness = 0.5 }),
             ("keyboard backlight restored", { $0.savedKeyboardBrightness = 0.3 }),
         ]

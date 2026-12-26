@@ -30,7 +30,6 @@ final class ReconcileTests: XCTestCase {
         st.sleepDisabledByUs = true
         st.lowPowerSetByUs = true
         st.frozenProcesses = [FrozenProcess(pid: 111, startedAt: 5), FrozenProcess(pid: 222, startedAt: 6)]
-        st.dockerFrozen = true
         try h.store.saveState(st)
         h.guardFake.sleepDisabled = true
         h.procs.stoppedNow = [111, 222]
