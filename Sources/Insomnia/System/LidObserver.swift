@@ -15,12 +15,11 @@ enum LidReading: Equatable, Sendable {
 
 /// Spec section 3: IOKit interest notification on `IOPMrootDomain`, and
 /// AppKit's screen-parameters notification for displays that come and go.
-/// Between events nothing runs, except while the lid reads closed and the
-/// display list cannot be read: the lid is read again every 2 s then, until
-/// the list reads or the lid opens. A change is delivered only if the state
-/// is still the same 2 s later.
+/// Missing samples never imply a transition. Retry until a reliable
+/// sample arrives. Registration has a separate retry so valid samples
+/// from screen events cannot accidentally cancel it.
 ///
-/// A lid closed at a desk keeps the state delivered before it: closed with
+////// A lid closed at a desk keeps the state delivered before it: closed with
 /// an external display connected, it stays open, and the countdown and the
 /// apps keep running; closed in a bag, it stays closed when a display is
 /// plugged in, until the lid opens and the built-in panel can be lit
@@ -53,7 +52,7 @@ final class LidObserver {
     /// display list reads or not: the built-in panel and keyboard are under
     /// it.
     var isShut: Bool {
-        (read() ?? .open) != .open
+        read().map { $0 != .open } ?? (displaysUnknown || pending == true || lastDelivered || lastReading == .closedAtDesk)
     }
 
     private let read: () -> LidReading?
@@ -77,12 +76,14 @@ final class LidObserver {
     /// The lid reads closed and its display list cannot be read: logged
     /// once when that starts and once when it ends.
     private var displaysUnknown = false
-    /// The next read of a lid whose display list could not be read
-    /// (`readDisplaysAgainLater`), the one timer that runs between events.
-    private var displaysTimer: Timer?
-    /// Counts the reads armed, so one that fired before `stop` or a newer
-    /// one does nothing.
-    private var displaysTicket = 0
+    private var retryTimer: Timer?
+    private var retryTicket = 0
+    private var debounceTicket = 0
+    private var missingReads = 0
+    private var registrationTimer: Timer?
+    private var generation = 0
+    var onMonitoringFailure: ((Bool) -> Void)?
+    private let register: (() -> Bool)?
 
     private var port: IONotificationPortRef?
     private var service: io_service_t = 0
@@ -91,7 +92,9 @@ final class LidObserver {
 
     /// `read` and `debounce` are injectable for tests; the app uses the
     /// registry and the 2 s debounce.
-    init(read: @escaping () -> LidReading? = LidObserver.readLid, debounce: TimeInterval = LidObserver.debounce) {
+    init(read: @escaping () -> LidReading? = LidObserver.readLid, debounce: TimeInterval = LidObserver.debounce,
+         register: (() -> Bool)? = nil) {
+        self.register = register
         self.read = read
         self.debounce = debounce
     }
@@ -158,43 +161,55 @@ final class LidObserver {
         }
     }
 
-    /// Takes the lid from the registry, and a lid closed at a desk as
-    /// `closed`: whether the session took the lid as closed when it became
-    /// active. It takes a closed lid whose display list cannot be read the
-    /// same way, and reads it again until the list reads.
+    /// Seed only the state already handled by the caller. Never swallow
+    /// a transition that happened between its read and registration.
     func seed(closed: Bool) {
+        lastDelivered = closed
         closedByDisplayLoss = false
-        let reading = read()
-        switch reading {
-        case .open?, nil: lastDelivered = false
-        case .closed?: lastDelivered = true
-        case .closedAtDesk?, .closedDisplaysUnknown?: lastDelivered = closed
-        }
-        // A session takes a closed lid as open only at a desk.
-        atDeskSinceOpen = reading == .closedAtDesk || (reading == .closedDisplaysUnknown && !closed)
-        if reading == .closedDisplaysUnknown {
-            lastReading = nil
-            readDisplaysAgainLater()
-        } else {
-            lastReading = reading
-            endDisplaysUnknown(reading)
-        }
+        handleInterest()
+        if displaysUnknown && !closed { atDeskSinceOpen = true }
     }
 
-    /// `closed` is for `seed`.
+    /// The caller already acted on this baseline. Even the first
+    /// sample after registration can represent a new hinge event.
     func start(closed: Bool = false) {
-        guard port == nil else { return }
-        seed(closed: closed)
+        guard screensObserver == nil else { return }
+        screensObserver = NotificationCenter.default.addObserver(forName: Self.displaysChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleInterest() }
+        }
+        install(baseline: closed)
+    }
+
+    private func install(baseline: Bool? = nil) {
+        let installed = register?() ?? registerInterest()
+        if !installed {
+            unregister()
+            let ticket = generation
+            let timer = Timer(timeInterval: debounce, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.generation == ticket else { return }
+                    self.registrationTimer = nil
+                    self.install()
+                }
+            }
+            registrationTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        onMonitoringFailure?(!installed)
+        if let baseline { seed(closed: baseline) } else { handleInterest() }
+    }
+
+    private func registerInterest() -> Bool {
         service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard service != 0 else {
             Log.error("lid observer: IOPMrootDomain not found")
-            return
+            return false
         }
         guard let p = IONotificationPortCreate(kIOMainPortDefault) else {
             Log.error("lid observer: IONotificationPortCreate failed")
             IOObjectRelease(service)
             service = 0
-            return
+            return false
         }
         port = p
         let source = IONotificationPortGetRunLoopSource(p).takeUnretainedValue()
@@ -204,14 +219,9 @@ final class LidObserver {
         let kr = IOServiceAddInterestNotification(p, service, kIOGeneralInterest, Self.callback, refcon, &notification)
         guard kr == KERN_SUCCESS else {
             Log.error("lid observer: IOServiceAddInterestNotification failed (\(kr))")
-            stop()
-            return
+            return false
         }
-        screensObserver = NotificationCenter.default.addObserver(forName: Self.displaysChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleInterest() }
-        }
-        let lid = lastReading == .closedAtDesk ? Self.atDesk(counted: lastDelivered) : lastDelivered ? "closed" : "open"
-        Log.info("lid observer started (lid \(lid))")
+        return true
     }
 
     func stop() {
@@ -219,13 +229,26 @@ final class LidObserver {
             NotificationCenter.default.removeObserver(screensObserver)
             self.screensObserver = nil
         }
+        generation += 1
+        registrationTimer?.invalidate()
+        registrationTimer = nil
+        debounceTicket += 1
         debounceTimer?.invalidate()
         debounceTimer = nil
         pending = nil
         settledWaiter = nil
-        displaysTimer?.invalidate()
-        displaysTimer = nil
+        retryTimer?.invalidate()
+        retryTimer = nil
         displaysUnknown = false
+        missingReads = 0
+        lastReading = nil
+        atDeskSinceOpen = false
+        closedByDisplayLoss = false
+        unregister()
+        onMonitoringFailure?(false)
+    }
+
+    private func unregister() {
         if notification != 0 {
             IOObjectRelease(notification)
             notification = 0
@@ -260,9 +283,7 @@ final class LidObserver {
     /// debounce. Internal so a test can deliver one.
     func handleInterest() {
         guard let reading = read() else {
-            // A lid that cannot be read tells nothing new about one whose
-            // display list could not be read: keep reading it.
-            if displaysUnknown { readDisplaysAgainLater() }
+            retryRead()
             return
         }
         guard reading != .closedDisplaysUnknown else {
@@ -270,6 +291,10 @@ final class LidObserver {
             return
         }
         endDisplaysUnknown(reading)
+        if let pending, debounceTimer == nil {
+            confirm(pending, reading: reading)
+            return
+        }
         let displayLoss = record(reading)
         let now = counts(reading)
         guard now != lastDelivered else {
@@ -281,8 +306,14 @@ final class LidObserver {
         pending = now
         pendingByDisplayLoss = displayLoss
         debounceTimer?.invalidate()
+        debounceTicket += 1
+        let ticket = debounceTicket
         let timer = Timer(timeInterval: debounce, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.settle() }
+            Task { @MainActor in
+                guard let self, self.debounceTicket == ticket, self.debounceTimer != nil else { return }
+                self.debounceTimer = nil
+                self.handleInterest()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         debounceTimer = timer
@@ -296,17 +327,11 @@ final class LidObserver {
         MainActor.assumeIsolated { observer.handleInterest() }
     }
 
-    private func settle() {
-        debounceTimer = nil
-        guard let candidate = pending else { return }
-        let reading = read()
-        guard reading != .closedDisplaysUnknown else {
-            readDisplaysAgainLater()
-            return
-        }
+    private func confirm(_ candidate: Bool, reading: LidReading) {
         pending = nil
-        if let reading { record(reading) }
-        guard let reading, case let now = counts(reading), now == candidate, now != lastDelivered else {
+        record(reading)
+        let now = counts(reading)
+        guard now == candidate, now != lastDelivered else {
             Log.info("lid observer: change flapped within \(Int(debounce)) s, ignored")
             settled(delivered: false)
             return
@@ -350,29 +375,38 @@ final class LidObserver {
             Log.info("lid closed, display list unreadable; reading it again in \(Int(debounce)) s")
         }
         dropPending()
-        guard displaysTimer == nil else { return }
-        displaysTicket += 1
-        let ticket = displaysTicket
-        let timer = Timer(timeInterval: debounce, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.displaysTimerFired(ticket) }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        displaysTimer = timer
+        retryRead()
     }
 
-    private func displaysTimerFired(_ ticket: Int) {
-        guard ticket == displaysTicket, displaysTimer != nil else { return }
-        displaysTimer = nil
+    private func retryRead() {
+        guard retryTimer == nil else { return }
+        // Desktops may never report a hinge. Back off only while no
+        // physical lid has been seen and there is no change to confirm.
+        let unknownHardware = lastReading == nil && !displaysUnknown && !lastDelivered && pending == nil
+        if unknownHardware { missingReads = min(missingReads + 1, 6) }
+        let delay = unknownHardware ? min(60, debounce * Double(1 << max(0, missingReads - 1))) : debounce
+        retryTicket += 1
+        let ticket = retryTicket
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.retryTimerFired(ticket) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        retryTimer = timer
+    }
+
+    private func retryTimerFired(_ ticket: Int) {
+        guard ticket == retryTicket, retryTimer != nil else { return }
+        retryTimer = nil
         handleInterest()
     }
 
-    /// A reading other than `closedDisplaysUnknown` came in: the read armed
-    /// for the display list stops, and the usual rules take the reading.
-    private func endDisplaysUnknown(_ reading: LidReading?) {
+    /// A conclusive reading cancels both kinds of sample retry.
+    private func endDisplaysUnknown(_ reading: LidReading) {
+        missingReads = 0
+        retryTimer?.invalidate()
+        retryTimer = nil
         guard displaysUnknown else { return }
         displaysUnknown = false
-        displaysTimer?.invalidate()
-        displaysTimer = nil
         Log.info(reading == .open ? "lid opened before its display list could be read" : "lid display list readable again")
     }
 

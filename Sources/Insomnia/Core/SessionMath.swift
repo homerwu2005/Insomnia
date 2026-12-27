@@ -116,7 +116,7 @@ enum SessionMath {
 
     /// Fresh session starting now.
     static func newSession(now: Date, duration: TimeInterval, maxDuration: TimeInterval) -> Session {
-        Session(startedAt: now, endsAt: endsAt(start: now, duration: duration, maxDuration: maxDuration))
+        Session(startedAt: now, endsAt: endsAt(start: now, duration: duration, maxDuration: maxDuration), id: UUID())
     }
 
     /// Seconds from `now` to `endsAt`, floored at zero.

@@ -708,7 +708,7 @@ if (( lock_rc != 0 )); then
   exit 75
 fi
 # Exclude new GUI launches until the swap or removal is complete.
-# The process checks below also cover older builds without the shared lock.
+# The process checks below also cover older builds without the directory lock.
 exec 8<"$APP_SUPPORT"
 if ! "$LOCKF" -t 0 8 2>/dev/null; then
   echo "Insomnia is running or maintenance is already in progress. Quit it and rerun." >&2

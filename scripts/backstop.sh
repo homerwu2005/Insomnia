@@ -138,28 +138,17 @@
 #   - A time-invalid session is quarantined before undo. Expired and
 #     forced sessions move to session.json.ended-<stamp> until success.
 #     A later clock correction cannot revive a partially undone session.
-#   - session.json present but not a session: readable, but not the shape
-#     the app's Session decoder accepts (session_shape_problems). It is
-#     treated as expired. Once the journal is clean (already, or after the
-#     undo above succeeded) the file is renamed to
-#     session.json.unreadable-<local stamp>, never deleted or overwritten, so
-#     the next run sees no session. While the journal stays dirty it stays.
-#   - session.json present but not readable at all (permissions, I/O), or
-#     not a regular file (a FIFO or device is never opened: open(2) could
-#     block while this run holds the lock): its end time is unknown, and
-#     sleep is never held without a deadline that can be enforced, so it is
-#     treated as expired and the journal is undone as above. The file is
-#     never opened, read or removed: it may have been a valid session. Once
-#     the journal is clean it is renamed aside like a malformed one, so its
-#     bytes stay as evidence and no later run, of this script or the app,
-#     can read it back as a session that was already treated as ended. A
-#     state.json that is not a regular file is malformed.
+#   - Malformed and unreadable regular sessions are treated as expired.
+#     Move them to session.json.unreadable-<local stamp> before undo,
+#     even when the journal will stay dirty. Preserve the bytes.
+#     Nonregular entries are never opened and move only after success.
+#     A nonregular state.json is malformed.
 #   - Both files are bounded while this run holds the lock, before any
 #     per-entry plutil fork: session.json may be at most MAX_SESSION_BYTES
 #     bytes with at most MAX_SESSION_ENTRIES extensions, and state.json at
 #     most MAX_STATE_BYTES bytes with at most MAX_JOURNAL_ENTRIES entries in
 #     each array. An oversized or too-long session.json is malformed (moved
-#     aside once the journal is clean). A journal above the byte limit is
+#     aside before undo). A journal above the byte limit is
 #     never parsed. For an overlong array only a validated sleep claim
 #     is handled. The other entries stay for the app.
 #
@@ -1045,6 +1034,14 @@ session_shape_problems() { # file
     echo "session.json is not a JSON object"
     return 0
   fi
+  t="$(type_of "$f" id)"
+  if [[ -n "$t" ]]; then
+    local uuid='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'
+    local raw
+    raw="$(extract "$f" id; printf .)"
+    raw="${raw%.}"
+    if [[ "$t" != string || ! "${raw%$'\n'}" =~ $uuid ]]; then echo "invalid session id"; fi
+  fi
   for key in startedAt endsAt; do
     t="$(type_of "$f" "$key")"
     if [[ -z "$t" ]]; then
@@ -1252,7 +1249,7 @@ quarantine_session() {
     fi
   fi
   if [[ "$session_state" == unreadable ]]; then
-    log error "$what and could not be moved to $dest; kept in place, and the next run tries again. Remove it or move it out of $APP_SUPPORT: if it became readable there, the app would resume it: $SESSION"
+    log error "$what and could not be moved to $dest; kept in place, and the next run tries again. Remove it or move it out of $APP_SUPPORT: if it became readable there, the app could resume it: $SESSION"
   else
     log error "$what and could not be moved to $dest; kept in place"
   fi
@@ -1281,7 +1278,12 @@ failures=()   # what is still journaled after this run
 # including an undo that times out or needs the app to finish. Never let
 # a rename failure prevent emergency sleep restoration.
 ended_evidence=""
-if [[ "$session_state" == expired || "$session_state" == valid ]]; then retire_before_undo=1; fi
+# A regular file rejected for any reason can become readable again.
+# Never leave it resumable across even a partially successful undo.
+case "$session_state" in
+  valid|expired) retire_before_undo=1 ;;
+  malformed|unreadable) if [[ -f "$SESSION" && ! -L "$SESSION" ]]; then retire_before_undo=1; fi ;;
+esac
 if (( retire_before_undo )); then
   if ! quarantine_session; then
     failures+=("could not move retired session.json; will retry")

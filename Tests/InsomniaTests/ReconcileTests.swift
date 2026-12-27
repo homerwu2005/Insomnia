@@ -830,7 +830,7 @@ final class ReconcileTests: XCTestCase {
         let retained = try XCTUnwrap(h.notifier.posts.last)
         XCTAssertEqual(retained.title, SessionManager.incompleteTitle)
         XCTAssertTrue(retained.body.contains("could not be read or moved aside"), retained.body)
-        XCTAssertTrue(retained.body.contains("a relaunch would resume it"), retained.body)
+        XCTAssertTrue(retained.body.contains("a relaunch could resume it"), retained.body)
 
         try FileManager.default.removeItem(at: taken)
         let retried = await m.end(reason: .backstop)

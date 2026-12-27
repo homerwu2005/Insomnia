@@ -24,9 +24,9 @@ do {
     defer { close(lease) }
     InsomniaApp.main()
 } catch RecoveryLockError.busy {
-    FileHandle.standardError.write(Data("Insomnia is being installed or removed. Try again later.\n".utf8))
+    FileHandle.standardError.write(Data("Insomnia is already running or maintenance is in progress. Try again later.\n".utf8))
     exit(75)
 } catch {
-    // Keep the existing diagnostic and recovery UI available on a broken home.
-    InsomniaApp.main()
+    FileHandle.standardError.write(Data("Cannot secure exclusive access to Insomnia’s support directory. Check its permissions.\n".utf8))
+    exit(73)
 }

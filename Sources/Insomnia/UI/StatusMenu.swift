@@ -115,6 +115,7 @@ enum StatusMenu {
         throttledBrowsers: [ThrottledBrowser],
         relaunchProblems: [String] = [],
         error: String?,
+        lidWarnings: [String] = [],
         commandRunning: String? = nil,
         foreignSleep: String? = nil,
         outputsWaiting: [SavedAudioOutput] = [],
@@ -169,6 +170,9 @@ enum StatusMenu {
         // away then.
         if let command = present(commandRunning) {
             out.append(Item(title: "\u{26A0} \(command)", kind: .warning))
+        }
+        for warning in lidWarnings where warning != error {
+            out.append(Item(title: "\u{26A0} \(warning)", kind: .warning))
         }
         if let error = present(error) {
             out.append(Item(title: "\u{26A0} \(error)", kind: .warning))

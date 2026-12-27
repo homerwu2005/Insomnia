@@ -646,6 +646,14 @@ session_shape_problems() { # file
     echo "session.json is not a JSON object"
     return 0
   fi
+  t="$(type_of "$f" id)"
+  if [[ -n "$t" ]]; then
+    local uuid='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'
+    local raw
+    raw="$(extract "$f" id; printf .)"
+    raw="${raw%.}"
+    if [[ "$t" != string || ! "${raw%$'\n'}" =~ $uuid ]]; then echo "invalid session id"; fi
+  fi
   for key in startedAt endsAt; do
     t="$(type_of "$f" "$key")"
     if [[ -z "$t" ]]; then
@@ -910,10 +918,10 @@ What to do, then rerun this script:
     removes it. Repair it by hand from the log, or move it away yourself once
     you know its changes are undone.
   - session.json that does not parse: the recovery agent renames it to
-    session.json.unreadable-<time> as soon as the journal is clean, and the
+    session.json.unreadable-<time> before undo for regular files, and the
     app does the same at launch. It needs no action of its own.
   - session.json that cannot be read at all: its end time is unknown, so
-    the app and the agent treat it as expired, undo the journal, and then
+    the app and the agent treat it as expired. Before undo they try to
     rename it to session.json.unreadable-<time> without opening it. If it
     is still here, that rename failed (see the log): remove it or move it
     out of this folder, then rerun. Do not make it readable where it is:
@@ -1102,7 +1110,7 @@ if (( lock_rc != 0 )); then
   exit 75
 fi
 # Exclude new GUI launches until the swap or removal is complete.
-# The process checks below also cover older builds without the shared lock.
+# The process checks below also cover older builds without the directory lock.
 exec 8<"$APP_SUPPORT"
 if ! "$LOCKF" -t 0 8 2>/dev/null; then
   echo "Insomnia is running or maintenance is already in progress. Quit it and rerun." >&2

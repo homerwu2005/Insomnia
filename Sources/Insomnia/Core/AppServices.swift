@@ -154,6 +154,7 @@ final class AppServices {
 
         lid.onChange = { [weak self] closed in self?.lidChanged(closed) }
         lid.brightnessJournaled = { [weak manager] in manager?.effectiveState.brightnessJournaled ?? false }
+        lid.onMonitoringFailure = { [weak manager] in manager?.monitoringFailed($0) }
         lid.start(closed: manager.lidTakenAsClosed)
         status.lidClosed = lid.isClosed
         sampleBrightnessIfLidOpen()

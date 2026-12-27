@@ -139,6 +139,8 @@ file and explains how upgrades replace them.
 
    `start` takes a duration in seconds for one session and leaves the default
    settings alone. Both `start` and `end` require the app to be running.
+   Only one menu bar instance can use the same support directory.
+   Command-line calls and background recovery can still run alongside it.
    The usual battery and heat rules apply. Ending also turns off Workday mode.
    If the CLI times out waiting for a reply, check `--session status`
    before retrying. A change already in progress can finish after timeout.
@@ -226,7 +228,10 @@ to undo them. The timer keeps counting down while the lid is closed.
   closed on an external display locks only once the display is unplugged. It
   requests the lock before waiting for recovery work, even if the recovery
   journal cannot be read. It uses a private macOS call that can fail.
-  Check the menu for a warning if the screen does not lock.
+  If the lock fails, Insomnia requests a notification and keeps a menu
+  warning until a lock succeeds. A missing lid reading is retried even
+  without another system event. If monitoring cannot start, Insomnia
+  warns you and retries. Lock manually when you need immediate protection.
 - **Audio is muted.** Lid open unmutes each output Insomnia muted, even if you
   switched to another one.
 - **Low Power Mode turns on.** It turns off when the lid opens, unless a

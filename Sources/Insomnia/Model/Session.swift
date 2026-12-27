@@ -3,20 +3,23 @@ import Foundation
 /// An active keep-awake session. `endsAt` is the only thing that keeps sleep
 /// disabled; everything else is bookkeeping.
 struct Session: Codable, Equatable, Sendable {
+    let id: UUID?
     var startedAt: Date
     var endsAt: Date
 
-    init(startedAt: Date, endsAt: Date) {
+    init(startedAt: Date, endsAt: Date, id: UUID? = nil) {
+        self.id = id
         self.startedAt = startedAt
         self.endsAt = endsAt
     }
 
     // Installed recovery agents require this array and reject malformed entries.
     // Validate old records without retaining history, and keep new files readable.
-    private enum CodingKeys: CodingKey { case startedAt, endsAt, extensions }
+    private enum CodingKeys: CodingKey { case id, startedAt, endsAt, extensions }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = values.contains(.id) ? try values.decode(UUID.self, forKey: .id) : nil
         startedAt = try values.decode(Date.self, forKey: .startedAt)
         endsAt = try values.decode(Date.self, forKey: .endsAt)
         var history = try values.nestedUnkeyedContainer(forKey: .extensions)
@@ -30,9 +33,17 @@ struct Session: Codable, Equatable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(id, forKey: .id)
         try values.encode(startedAt, forKey: .startedAt)
         try values.encode(endsAt, forKey: .endsAt)
         try values.encode([TimeInterval](), forKey: .extensions)
+    }
+
+    // Legacy files lack an id. Store encodes dates to whole seconds.
+    func matches(_ saved: Session) -> Bool {
+        id == saved.id &&
+            floor(startedAt.timeIntervalSince1970) == floor(saved.startedAt.timeIntervalSince1970) &&
+            floor(endsAt.timeIntervalSince1970) == floor(saved.endsAt.timeIntervalSince1970)
     }
 
     func isLive(at now: Date) -> Bool {

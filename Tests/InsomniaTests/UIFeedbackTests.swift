@@ -65,11 +65,32 @@ final class UIFeedbackTests: XCTestCase {
         while !complete(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
+    func testReminderReschedulesWhenSessionBecomesReadableAgain() async throws {
+        let h = Harness(now: Date())
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        let recorder = CueRecorder()
+        let controller = recorder.controller(manager)
+        await manager.start(duration: 3600)
+        await settle { controller.reminder.scheduledFor != nil }
+        let file = h.home.paths.sessionFile
+        let data = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        controller.reminder.sync(endsAt: manager.reminderDeadline)
+        XCTAssertNil(controller.reminder.scheduledFor)
+        try data.write(to: file)
+        await manager.checkSleepHeld()
+        await settle { controller.reminder.scheduledFor != nil }
+        XCTAssertNotNil(controller.reminder.scheduledFor)
+        await manager.end(reason: .user)
+    }
+
     func testReminderStopsWhileBlockedEndKeepsSessionInMemory() async throws {
         let h = Harness(now: Date())
         defer { h.home.destroy() }
         let manager = h.makeManager(lockTimeout: 0.03)
-        let controller = CueRecorder().controller(manager)
+        let recorder = CueRecorder()
+        let controller = recorder.controller(manager)
         await manager.start(duration: 3600)
         await settle { controller.reminder.scheduledFor != nil }
         let due = try XCTUnwrap(controller.reminder.scheduledFor)

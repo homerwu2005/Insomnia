@@ -208,6 +208,25 @@ final class SessionScreenAwakeTests: XCTestCase {
         return m
     }
 
+    func testTransientSessionReadResyncsDisplayAndReminderOnTick() async throws {
+        let m = make()
+        await m.start(duration: 7200)
+        let file = h.home.paths.sessionFile
+        let data = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        h.clock.advance(600)
+        m.timeZoneChanged(wallClockChanged: true)
+        XCTAssertNil(m.reminderDeadline)
+        XCTAssertTrue(m.screenAwakeHeld)
+        try data.write(to: file)
+        await m.checkSleepHeld()
+        XCTAssertEqual(fake.timeouts, [7200, 6600])
+        XCTAssertEqual(m.reminderDeadline, m.session?.endsAt)
+        await m.checkSleepHeld()
+        XCTAssertEqual(fake.timeouts.count, 2)
+        await m.end(reason: .user)
+    }
+
     func testOnlyClockStepsRebuildTheRelativeDisplayTimeout() async {
         let m = make()
         await m.start(duration: 7200)

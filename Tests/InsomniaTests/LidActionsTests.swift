@@ -1042,6 +1042,13 @@ final class LidActionsTests: XCTestCase {
         let line = try XCTUnwrap(m.lastError)
         XCTAssertTrue(line.contains("could not lock the screen"), line)
         XCTAssertTrue(line.contains("SACLockScreenImmediate returned 1"), line)
+        m.fail("journal failure")
+        XCTAssertEqual(m.screenLockWarning, line)
+        XCTAssertTrue(h.notifier.posts.contains { $0.body == L10n.tr("Screen lock failed. Lock the screen manually.") })
+        locker.throwOnLock = false
+        _ = actions.recordClose()
+        XCTAssertNil(m.screenLockWarning)
+        XCTAssertEqual(m.lastError, "journal failure")
         XCTAssertTrue(logText().contains("could not lock the screen"), logText())
         XCTAssertEqual(h.display.sets, [0], "darkening still ran")
         XCTAssertEqual(h.procs.suspended, [[100, 101, 102]], "freezing still ran")
@@ -1718,8 +1725,8 @@ final class LidActionsTests: XCTestCase {
         XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs, [])
     }
 
-    /// Two copies of the app share the journal, as the installed app and a
-    /// `swift run` build can. The first shows "Stop waiting" for the
+    /// Two successive app launches share the journal.
+    /// The first shows "Stop waiting" for the
     /// headset's save. The second restores the headset when it is plugged
     /// back in, mutes it again at its own lid close with the same values,
     /// and the headset is unplugged again. Nothing in the first copy has
@@ -1730,6 +1737,7 @@ final class LidActionsTests: XCTestCase {
         await firstActions.onOpen()
         let stale = try XCTUnwrap(first.outputsWaitingForRestore.first)
         XCTAssertNotNil(stale.saveID)
+        await first.end(reason: .user)
 
         let (second, secondActions) = await make()
         h.audio.connect("usb-headset", name: "USB Headset", volume: 0.3, muted: true)

@@ -257,9 +257,14 @@ recovery; newly written journals use `frozenProcesses`.
   grant after verifying its replacement with the old file set aside. A
   failed check restores the old file. Removal checks each grant separately
   and requires verified cleanup before a purge.
-- The GUI holds a shared lock on the app support directory. Install and
-  uninstall require exclusive access during replacement or removal.
-  One-shot recovery commands bypass this GUI lock.
+- Only one menu bar process can hold the exclusive app support directory
+  lock. A second launch or an unsafe lock failure exits before AppKit starts.
+  Install and uninstall need the same exclusive access. One-shot recovery
+  and session commands bypass this lifetime lock.
+- New sessions carry a UUID. Older records match by whole-second start and
+  end times. Under the recovery lock, an end or retry that finds a different
+  session stops local services and leaves the replacement and its journal
+  alone. A start cannot overwrite another live session.
 - Before replacing the recovery job the app reads its plist as a regular
   file with a 1 MiB limit. A read error leaves the loaded job alone.
 - `disablesleep` stops system sleep only. The display still sleeps after
@@ -294,10 +299,15 @@ recovery; newly written journals use `frozenProcesses`.
 ### 3. Lid observer
 
 - IOKit interest notification on `IOPMrootDomain` for `AppleClamshellState`.
-  Insomnia sleeps in its run loop; the kernel wakes it on change. Zero cost
-  between events, with one exception: a closed lid whose display list
-  cannot be read (below).
-- 2-second debounce to ignore flapping.
+  Register before checking the caller’s initial state. On registration
+  failure warn once, continue sampling and retry every two seconds.
+- Debounce for two seconds. A missing lid sample at startup, on an event
+  or at confirmation preserves the last delivered state and any pending
+  candidate. Retry without waiting for another event. Once a hinge is
+  known, retry every two seconds. On hardware that has never reported a
+  hinge, back off to one read per minute. Stop cancels all retries.
+- A failed screen lock posts a notification and keeps its own menu warning
+  until the next successful lock, even if journal recovery also fails.
 - Lid close and open each run a fixed, reversible action list (below).
 - A closed lid with an external display connected (closed-display mode:
   an online display that is neither built in nor of vendor
@@ -316,8 +326,7 @@ recovery; newly written journals use `frozenProcesses`.
   again every 2 s, with no event needed, until the list reads or the lid
   opens, and the rules above take that reading: with no display, the close
   comes one debounce later. A read that finds no lid at all changes
-  nothing either, and the reads go on. This read is the only thing the
-  observer runs between events, and it stops with the observer. An
+  nothing either, and the reads go on. An
   unreadable read does not replace the reading before it, so a lid closed
   at a desk whose display then goes away is still a display loss. A
   session that starts under such a lid, or that the app finds still
@@ -1006,8 +1015,8 @@ Reconcile runs at every Insomnia launch:
    A session file that does not decode counts as expired: it is renamed under
    the lock to `session.json.unreadable-<local stamp>` (never deleted, never
    overwriting an earlier copy), the user is told where, and the journal is
-   restored as with no session. `backstop.sh` does the same once the journal
-   is clean. A session file that decodes as JSON but lacks a key or type
+   restored as with no session. `backstop.sh` does the same before undo
+   for regular files. A session file that decodes as JSON but lacks a key or type
    the `Session` decoder needs (`startedAt`, `endsAt`, `extensions`) is not
    a session either. Swift and `backstop.sh` also require a positive
    duration of at most 365 days and a start no more than five minutes
@@ -1021,17 +1030,16 @@ Reconcile runs at every Insomnia launch:
    FIFO would block under the lock), has no end time that can be enforced,
    so it also counts as expired and the journal is restored. It may have
    been a valid session, so it is never opened or removed: it is renamed
-   aside the same way (the app at once, `backstop.sh` once the journal is
-   clean), which keeps it as evidence and keeps a later launch from
+   aside the same way (the agent defers nonregular entries until the journal
+   is clean), which keeps it as evidence and keeps a later launch from
    resuming a session that was treated as ended. The app notifies with the
    new path. If either rename fails the file stays and a start is refused
    while it is there. Every end then restores the journal and tries the
    rename again; while it fails the end is not finished, so quit is refused
    and the end is retried. The launch that kept the file runs that end
    itself when the journal holds any entry, saved output volumes alone
-   included. A file that could not be read would be resumed
-   if it became readable in place, and every later launch and the agent
-   read either kind again. The messages say to remove it or move it out of
+   included. A retirement marker blocks reuse of a retained regular
+   file. If even that marker could not be created, move the file out of
    the folder. `backstop.sh` tries the rename again on every run.
    An unreadable journal still refuses every transaction and leaves both
    files in place.
@@ -1057,8 +1065,9 @@ was on disk, that command has exited by the time the reconcile holds the
 lock, so a session it resumes is checked against Low Power Mode as after a
 command the app itself left running (below). The check stays owed when a
 later attempt is refused for an unreadable journal, although that refusal
-removes the record. A start that makes a session active before the retry
-runs the check for that session instead. An end restores the mode from the
+removes the record. If a start gets the lock first and finds a live
+session, it runs the pending launch recovery and preserves that deadline.
+If no live session remains, a new start takes over the check. An end restores the mode from the
 journal and owes no check.
 
 Backstop, independent of the app:
@@ -1478,7 +1487,7 @@ short crossfades. Rendering uses the system font and no custom images.
 
 | input | mechanism | cost between events |
 |---|---|---|
-| lid | IOKit interest notification | none, except one read every 2 s while the lid is closed and the display list cannot be read |
+| lid | IOKit interest notification | none during normal operation, with retries for unavailable samples or registration |
 | battery % | IOPS run loop source | none |
 | battery unreadable | re-read every 30 s | one wake per 30 s, only while a session runs and the battery is unreadable |
 | thermal | `ProcessInfo` notification | none |

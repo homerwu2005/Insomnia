@@ -28,6 +28,19 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(items[1].title, "\u{26A0} \(SessionManager.foreignSleepLine)")
     }
 
+    func testLidWarningsSurviveJournalErrorsAndDoNotRepeat() {
+        for error in ["lock failed", "journal failed"] {
+            let items = StatusMenu.items(
+                phase: .idle, sleepHeld: false, machine: nil, actions: nil,
+                throttledBrowsers: [], error: error,
+                lidWarnings: ["lock failed", "monitor unavailable"])
+            let warnings = items.filter { $0.kind == .warning }
+            XCTAssertEqual(warnings.filter { $0.title.contains("lock failed") }.count, 1)
+            XCTAssertTrue(warnings.contains { $0.title.contains("monitor unavailable") })
+            XCTAssertTrue(warnings.contains { $0.title.contains(error) })
+        }
+    }
+
     func testStatusTextDropsControlCharactersAndCapsLength() {
         let raw = "wifi\u{1B}[31m\u{202E}" + String(repeating: "x", count: StatusMenu.maxTitleLength + 50)
         let cleaned = StatusMenu.displayText(raw)

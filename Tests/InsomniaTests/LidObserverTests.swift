@@ -2,7 +2,7 @@ import XCTest
 @testable import Insomnia
 
 /// The debounce and `whenSettled`, driven with a fake registry read and a
-/// short debounce. `start()` is never called, so nothing registers with
+/// short debounce. Tests inject registration, so nothing registers with
 /// IOKit; `handleInterest()` stands in for the kernel's message. No test
 /// takes elapsed time as proof that a callback ran: a delivery is polled
 /// for, and "nothing was delivered" is checked only once a later timer of
@@ -60,6 +60,81 @@ final class LidObserverTests: XCTestCase {
     /// together once it is free.
     private func holdTheMainThread(for seconds: TimeInterval) {
         Thread.sleep(forTimeInterval: seconds)
+    }
+
+    func testMissingFirstSampleRecoversWithoutAnotherEvent() async {
+        let observer = makeObserver()
+        defer { observer.stop() }
+        observer.seed(closed: false)
+        reading = nil
+        observer.handleInterest()
+        await waitUntil("second unavailable sample") { reads >= 3 }
+        reading = .closed
+        await waitUntil("close") { events == ["change true"] }
+        reading = nil
+        XCTAssertTrue(observer.isShut)
+        observer.handleInterest()
+        reading = .open
+        await waitUntil("open") { events == ["change true", "change false"] }
+    }
+
+    func testMissingConfirmationKeepsCandidateAndWaiter() async {
+        let observer = makeObserver()
+        defer { observer.stop() }
+        reading = .closed
+        observer.handleInterest()
+        observer.whenSettled(waiter())
+        reading = nil
+        await waitUntil("confirmation retry") { reads >= 3 }
+        XCTAssertEqual(events, [])
+        reading = .closed
+        await waitUntil("confirmed once") { events == ["change true", "settled true"] }
+        await pastTheDebounce()
+        XCTAssertEqual(events.count, 2)
+    }
+
+    func testMissingConfirmationFollowedByOpenCancelsClose() async {
+        let observer = makeObserver()
+        defer { observer.stop() }
+        reading = .closed
+        observer.handleInterest()
+        observer.whenSettled(waiter())
+        reading = nil
+        await waitUntil("confirmation retry") { reads >= 3 }
+        reading = .open
+        await waitUntil("cancel") { events == ["settled false"] }
+        await pastTheDebounce()
+        XCTAssertEqual(events, ["settled false"])
+    }
+
+    func testRegistrationRetrySamplesAndStopCancels() async {
+        var attempts = 0
+        var warnings: [Bool] = []
+        let observer = LidObserver(read: { self.reading }, debounce: debounce, register: {
+            attempts += 1
+            return attempts == 2
+        })
+        observer.onMonitoringFailure = { warnings.append($0) }
+        observer.onChange = { self.events.append(String($0)) }
+        observer.start()
+        reading = .closed
+        await waitUntil("close after registration") { events == ["true"] }
+        XCTAssertEqual(warnings, [true, false])
+        observer.stop()
+        observer.start()
+        observer.stop()
+        await pastTheDebounce()
+        XCTAssertEqual(attempts, 3)
+    }
+
+    func testMissingStartupSamplePreservesClosedBaseline() async {
+        let observer = makeObserver()
+        defer { observer.stop() }
+        reading = nil
+        observer.seed(closed: true)
+        XCTAssertTrue(observer.isClosed)
+        reading = .open
+        await waitUntil("open") { events == ["change false"] }
     }
 
     func testWaiterRunsAtOnceWithNoChangePending() {

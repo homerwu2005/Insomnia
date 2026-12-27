@@ -100,6 +100,8 @@ extension SessionManager {
             switch await end(reason: .user) {
             case .restored:
                 return nil
+            case .superseded:
+                return "a different session is on disk and was left running; relaunch Insomnia to resume it"
             case .incomplete:
                 return reason ?? "the session ended, but not every change is undone yet; see the log"
             case .locked:

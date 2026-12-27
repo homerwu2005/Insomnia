@@ -62,9 +62,10 @@ final class LidActions {
         if let manager, manager.isActive, manager.config.lockScreenOnLidClose {
             do {
                 try screenLock.lockNow()
+                manager.screenLockResult(nil)
                 Log.info("screen locked on lid close")
             } catch {
-                manager.fail("lid close: could not lock the screen: \(error.localizedDescription)")
+                manager.screenLockResult(error)
             }
         }
         return event

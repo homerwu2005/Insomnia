@@ -382,6 +382,7 @@ final class StatusItemController: NSObject {
             throttledBrowsers: status.throttledBrowsers,
             relaunchProblems: status.relaunchProblems,
             error: manager.lastError,
+            lidWarnings: [manager.screenLockWarning, manager.monitoringWarning].compactMap { $0 },
             commandRunning: manager.commandWarning,
             foreignSleep: manager.foreignSleepWarning,
             outputsWaiting: manager.outputsWaitingForRestore,

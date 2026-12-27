@@ -34,6 +34,26 @@ final class TimeChangeTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    func testEndCannotUndoReplacementWithIdenticalDates() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let first = try XCTUnwrap(h.store.loadSession())
+        XCTAssertNotNil(first.id)
+        let next = Session(startedAt: first.startedAt, endsAt: first.endsAt, id: UUID())
+        try h.store.saveSession(next)
+        let calls = h.guardFake.calls
+        XCTAssertNil(m.reminderDeadline)
+        let outcome = await m.end(reason: .user)
+        XCTAssertEqual(outcome, .superseded)
+        XCTAssertNil(m.session)
+        XCTAssertEqual(try h.store.loadSession(), next)
+        XCTAssertEqual(h.guardFake.calls, calls)
+        XCTAssertTrue(m.state.sleepDisabledByUs)
+        await m.start(duration: 3600)
+        XCTAssertNil(m.session)
+        XCTAssertEqual(try h.store.loadSession(), next)
+    }
+
     func testAppRetiresImmutableSessionBeforeUndoAndRestart() async throws {
         let m = h.makeManager()
         await m.start(duration: 3600)

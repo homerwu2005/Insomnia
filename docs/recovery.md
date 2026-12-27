@@ -21,7 +21,16 @@ invalid active session follows the normal end and retry path under the
 recovery lock. The rejected file is moved aside for inspection. If the
 agent has already removed or quarantined the file, the app stops its
 session services and restores only outstanding journal entries. A failed
-file lookup alone does not establish that the file is gone.
+file lookup alone does not establish that the file is gone. During a read
+failure, new session mutations and reminders are blocked. The existing
+display assertion retains its timeout. The next successful recheck of the
+same live session refreshes the assertion and reminder schedule.
+
+Only one GUI can use a support directory. The recovery agent and command
+line still run independently. A new session gets a UUID. If an old end
+request finds a replacement under the recovery lock, it stops local
+monitoring and leaves that session and its journal intact. Relaunch the
+app to resume the replacement.
 
 ### When the clock changes during recovery
 
@@ -105,13 +114,11 @@ unreadable journals are preserved instead of treated as clean. A regular session
 that does not parse counts as expired and is renamed to
 `session.json.unreadable-<time>` beside it, never deleting or overwriting
 anything: the app does this at launch, before restoring whatever the journal
-holds, and says where the file went. The agent moves structurally malformed
-files once the journal is clean. The timing rules above apply to files
-with invalid dates. A session file that cannot be read at all (permissions, or not a
-regular file, excluding the symlink case above) also counts as expired, since its end
-time is unknown: the journal is restored and the file is renamed the same
-way without being opened, so a later launch cannot resume a session that
-was treated as ended. The app says where it went. If the rename fails, the
+holds, and says where the file went. The agent also archives malformed and unreadable regular files
+before attempting any undo. Restoring read access later cannot turn the
+archived copy into an active session. A nonregular entry such as a FIFO
+is never opened and the agent moves it aside only after cleanup succeeds.
+The app says where it went. If the rename fails, the
 app keeps trying it and will not quit until the file is gone.
 `uninstall.sh --purge` removes the renamed copies that are regular files;
 without `--purge` they stay. Purge skips a linked or unowned Insomnia log

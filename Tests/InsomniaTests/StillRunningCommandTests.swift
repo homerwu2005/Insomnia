@@ -404,10 +404,9 @@ final class StillRunningCommandTests: XCTestCase {
     }
 
     /// The command exits while the refused launch reconcile waits to run
-    /// again, and the user starts a session first. The start drops the
-    /// reconcile and runs the check it owed: the journal it keeps still
-    /// claims the mode the failed command never switched on.
-    func testStartBeforeTheReconcileRetryTakesOverTheModeCheck() async throws {
+    /// again. A start must resume the existing session, preserve its
+    /// deadline and run the mode check the retry owed.
+    func testStartBeforeTheReconcileRetryResumesAndChecksTheSavedSession() async throws {
         let old = try liveSessionOnDisk()
         try recordFailedLowPowerEnable()
         h.processes.run(4321, as: FakeSleepGuard.identity(of: 4321))
@@ -422,10 +421,10 @@ final class StillRunningCommandTests: XCTestCase {
         XCTAssertNil(m.session)
         command.release()
         h.processes.entries = [:]
-        await m.start(duration: 3600)
-
+        let started = await m.tryStart(duration: 7200)
+        XCTAssertFalse(started)
         let session = try XCTUnwrap(m.session)
-        XCTAssertNotEqual(session, old)
+        XCTAssertEqual(session, old)
         XCTAssertEqual(try h.store.loadSession(), session)
         XCTAssertNil(h.store.loadUnfinishedCommand())
         XCTAssertEqual(resyncs.value, [false], "the started session was never checked against the mode")

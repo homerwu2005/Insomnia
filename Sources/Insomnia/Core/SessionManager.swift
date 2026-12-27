@@ -38,6 +38,8 @@ enum EndOutcome: Sendable, Equatable {
     /// waits for the device (`SessionManager.outputDevicesChanged`, or a
     /// later launch) and the notification and the menu name it.
     case restored
+    /// Local services stopped. A different session owns the journal.
+    case superseded
     /// Some entries could not be undone and stay journaled. `agentArmed`
     /// says whether the polling agent is confirmed loaded to retry them.
     case incomplete(agentArmed: Bool)
@@ -70,7 +72,7 @@ enum EndOutcome: Sendable, Equatable {
     /// left that this process alone can finish.
     var letsQuitGo: Bool {
         switch self {
-        case .restored, .incomplete(agentArmed: true), .lockUnavailable: true
+        case .restored, .superseded, .incomplete(agentArmed: true), .lockUnavailable: true
         case .locked, .incomplete(agentArmed: false), .sessionRetained, .journalUnreadable, .privilegedCommandRunning: false
         }
     }
@@ -211,6 +213,31 @@ final class SessionManager {
     }
     /// Last failure worth showing in the menu; cleared on the next success.
     private(set) var lastError: String?
+    private(set) var screenLockWarning: String?
+    private(set) var monitoringWarning: String?
+
+    func monitoringFailed(_ failed: Bool) {
+        guard failed else { monitoringWarning = nil; return }
+        guard monitoringWarning == nil else { return }
+        let message = L10n.tr("Lid monitoring unavailable. Retrying automatically. Lock the screen manually.")
+        monitoringWarning = message
+        notifier.post(title: "Insomnia", body: message)
+    }
+
+    func screenLockResult(_ error: Error?) {
+        guard let error else {
+            if lastError == screenLockWarning { lastError = nil }
+            screenLockWarning = nil
+            return
+        }
+        let message = "lid close: could not lock the screen: \(error.localizedDescription)"
+        if screenLockWarning == nil {
+            notifier.post(title: "Insomnia", body: L10n.tr("Screen lock failed. Lock the screen manually."))
+        }
+        screenLockWarning = message
+        fail(message, logMessage: Log.commandFailure("lid close: could not lock the screen", error))
+    }
+
     @ObservationIgnored private var sleepRestoreWarning: String?
     /// How many times `fail` has run, so an undo can tell a line it put up
     /// from one left by an earlier run.
@@ -709,6 +736,9 @@ final class SessionManager {
     @ObservationIgnored private(set) var endTicket = 0
     /// Set by a quit request; new sessions are refused from then on.
     @ObservationIgnored private(set) var quitRequested = false
+    // Also covers starts interrupted inside pmset and retries after
+    // performEnd has cleared the visible session.
+    @ObservationIgnored private var ownedSession: Session?
     /// An end that could not complete (lock busy, or dirty with no agent to
     /// retry). Retried in process; new starts are refused until
     /// it is resolved.
@@ -1000,7 +1030,16 @@ final class SessionManager {
     func syncScreenAwake(resetTimeout: Bool = false) {
         let now = clock()
         if let session, config.keepScreenAwake, !endRequestedSinceStart,
-           session.isLive(at: now), matchesPersistedSession() {
+           session.isLive(at: now) {
+            switch diskSession() {
+            case .matching: break
+            case .unavailable:
+                needsDiskRefresh = true
+                return
+            default:
+                releaseScreenAwake()
+                return
+            }
             // The timeout is relative. A clock step changes it even when
             // endsAt is unchanged. Recreate since a timed-out id can still
             // exist with its assertion turned off.
@@ -1013,7 +1052,13 @@ final class SessionManager {
             } else {
                 reportScreenAwakeFailure(Self.screenAwakeHoldFailure)
             }
-        } else if screenAwake.release() {
+        } else {
+            releaseScreenAwake()
+        }
+    }
+
+    private func releaseScreenAwake() {
+        if screenAwake.release() {
             clearScreenAwakeFailure()
         } else {
             reportScreenAwakeFailure(Self.screenAwakeReleaseFailure)
@@ -1079,7 +1124,7 @@ final class SessionManager {
         await lifecycleTail?.value
     }
 
-    private func exclusive<T: Sendable>(_ what: String, owes deferred: Deferred? = nil, _ op: @escaping @MainActor @Sendable () async -> T) async -> Result<T, TransactionRefusal> {
+    private func exclusive<T: Sendable>(_ what: String, owes deferred: Deferred? = nil, beforeJournal: (@MainActor @Sendable () -> T?)? = nil, _ op: @escaping @MainActor @Sendable () async -> T) async -> Result<T, TransactionRefusal> {
         lifecycleOperations += 1
         defer { lifecycleOperations -= 1 }
         let previous = lifecycleTail
@@ -1131,6 +1176,7 @@ final class SessionManager {
             }
             var lockHandedOver = false
             defer { if !lockHandedOver { handle.release() } }
+            if let result = beforeJournal?() { return .success(result) }
             // Nothing else holds the lock, so a command recorded as holding
             // it has exited: the record is from a run that crashed or was
             // force-quit while it ran.
@@ -1879,6 +1925,17 @@ final class SessionManager {
             return false
         }
 
+        if sessionBefore?.isLive(at: now) == true {
+            if reconcileRetry != nil && reconcileIsOwed(since: ticket) {
+                // The refused launch recovery can run now under this lock.
+                reconcileRetry?.cancel()
+                reconcileRetry = nil
+                await performReconcile()
+            } else {
+                fail(L10n.tr("Another session is on disk. Relaunch Insomnia to resume it."))
+            }
+            return false
+        }
         do {
             try store.saveSession(new)
             keptSessionFile = nil
@@ -1915,6 +1972,7 @@ final class SessionManager {
             return false
         }
 
+        ownedSession = new
         do {
             try await sleepGuard.disableSleep()
         } catch let still as CommandStillRunningError {
@@ -1979,6 +2037,12 @@ final class SessionManager {
     /// be read the end changes nothing and waits for a person.
     @discardableResult
     func end(reason: EndReason, isRetry: Bool = false) async -> EndOutcome {
+        // An explicit end can precede launch reconciliation. Snapshot
+        // its target now and compare again under the lock, even on retry.
+        if ownedSession == nil, session == nil, !isRetry, pendingEnd == nil,
+           reason == .user || reason == .quit {
+            ownedSession = try? store.loadSession()
+        }
         endsRunning += 1
         defer { endsRunning -= 1 }
         // A fresh End/Quit starts a new announcement cycle; a retry of the
@@ -2001,7 +2065,9 @@ final class SessionManager {
         retryTimer?.invalidate()
         retryTimer = nil
         let outcome: EndOutcome
-        switch await exclusive("end", owes: .end(reason), { await self.performEnd(reason: reason) }) {
+        switch await exclusive("end", owes: .end(reason), beforeJournal: {
+            self.detachIfReplaced()
+        }, { await self.performEnd(reason: reason) }) {
         case let .success(o): outcome = o
         case .failure(.lockBusy): outcome = .locked
         case let .failure(.lockUnavailable(line)):
@@ -2013,7 +2079,7 @@ final class SessionManager {
         case let .failure(.commandRunning(pid)): outcome = .privilegedCommandRunning(pid: pid)
         }
         switch outcome {
-        case .restored, .incomplete(agentArmed: true):
+        case .restored, .superseded, .incomplete(agentArmed: true):
             pendingEnd = nil
             announcedEndRetryReason = nil
             // A start refused for this end said it is retried,
@@ -2051,7 +2117,7 @@ final class SessionManager {
         switch outcome {
         case .restored, .incomplete, .sessionRetained: sleepClosedLidIfOwed()
         // Nothing was undone yet. The end that runs later asks.
-        case .locked, .journalUnreadable, .lockUnavailable, .privilegedCommandRunning: break
+        case .superseded, .locked, .journalUnreadable, .lockUnavailable, .privilegedCommandRunning: break
         }
         // A timer end leaves Workday on; arm the next 07:00 once this end
         // has settled. A user or quit end already cleared the mode above.
@@ -2226,20 +2292,8 @@ final class SessionManager {
         closedLidSleepRetry = timer
     }
 
-    private func performEnd(reason: EndReason) async -> EndOutcome {
-        endsRunning += 1
-        defer { endsRunning -= 1 }
-        let had = session != nil
-        // Preserve rejected bytes under the same lock as launch recovery.
-        // If the agent already moved them, retryMovingAside sees no file.
-        if keptSessionFile == nil {
-            let saved = session ?? (try? store.loadSession())
-            if store.sessionRetired || saved?.hasValidTimeRange(at: clock()) == false {
-                keptSessionFile = .notASession
-            }
-        }
-        if had { lastEndReason = reason }
-        Log.info("session end (\(reason.rawValue))")
+    private func clearLocalSession() {
+        needsDiskRefresh = false
         stopTimers()
         countdownPaused = false
         session = nil
@@ -2259,6 +2313,41 @@ final class SessionManager {
         scheduledDeadline = nil
         remainingText = ""
         countdownText = ""
+    }
+
+    // Under the recovery lock, before even flushing queued journal edits.
+    // A newer session owns every entry, including its sleep assertion.
+    private func detachIfReplaced() -> EndOutcome? {
+        guard case .replaced = diskSession() else { return nil }
+        dropClosedLidSleep()
+        clearLocalSession()
+        services?.stop()
+        owedEdits = OwedEdits()
+        fail(L10n.tr("Another session is on disk. Relaunch Insomnia to resume it."))
+        return .superseded
+    }
+
+    private func performEnd(reason: EndReason) async -> EndOutcome {
+        endsRunning += 1
+        defer { endsRunning -= 1 }
+        let had = session != nil
+        // Preserve rejected bytes under the same lock as launch recovery.
+        // If the agent already moved them, retryMovingAside sees no file.
+        if keptSessionFile == nil {
+            do {
+                let saved = try store.loadSession() ?? session
+                if store.sessionRetired || saved?.hasValidTimeRange(at: clock()) == false {
+                    keptSessionFile = .notASession
+                }
+            } catch StoreError.unreadable {
+                keptSessionFile = .notASession
+            } catch {
+                keptSessionFile = .cannotBeRead
+            }
+        }
+        if had { lastEndReason = reason }
+        Log.info("session end (\(reason.rawValue))")
+        clearLocalSession()
         // Why session.json is still in place when a relaunch could act on
         // it; the end is then retried and quit refused.
         var retainedBecause: String?
@@ -3256,7 +3345,11 @@ final class SessionManager {
         keptRecheckTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled else { return }
-            let result = await self.exclusive("brightness re-check") { await self.recheckKeptBrightness() }
+            let result = await self.exclusive("brightness re-check", beforeJournal: { () -> Void? in
+                // A delayed brightness retry can itself escalate to a full end.
+                if case .replaced = self.diskSession() { return () }
+                return nil
+            }) { await self.recheckKeptBrightness() }
             switch result {
             case .failure(.lockBusy), .failure(.commandRunning):
                 // Another holder of the lock, or a power command left
@@ -3533,8 +3626,8 @@ final class SessionManager {
     }
 
     /// A refused reconcile is moot once a start has made a session active
-    /// or an end has been requested: the start replaced the session on
-    /// disk and took over the Low Power check, and restoring the journal is
+    /// or an end has been requested. A start that found a live session
+    /// resumed it and took over the Low Power check. Restoring the journal is
     /// the end's job from then on.
     /// Checked before the retry queues and again once it holds the lock.
     private func reconcileIsOwed(since ticket: Int) -> Bool {
@@ -3597,6 +3690,7 @@ final class SessionManager {
             // Step 2: valid session. Arm first, then journal, then hold
             // sleep. Any failure ends the session rather than holding sleep
             // with nothing guaranteed to release it.
+            ownedSession = s
             session = s
             do {
                 try await backstop.arm()
@@ -3758,6 +3852,7 @@ final class SessionManager {
             // every end restores the journal, tries the rename again, and
             // stays unfinished while it fails.
             keptSessionFile = .notASession
+            store.markRetainedSessionEnded()
             fail(L10n.tr("session.json unreadable (%@) and could not be moved aside: %@; left in place and treated as no session", detail, moveError.localizedDescription))
             notifier.post(
                 title: Self.sessionFileTitle,
@@ -3780,10 +3875,11 @@ final class SessionManager {
             // every end restores the journal, tries the rename again, and
             // stays unfinished while it fails.
             keptSessionFile = .cannotBeRead
+            store.markRetainedSessionEnded()
             fail(L10n.tr("session.json could not be read (%@) and could not be moved aside: %@; treated as expired and left in place", detail, moveError.localizedDescription))
             notifier.post(
                 title: Self.sessionFileTitle,
-                body: L10n.tr("%@ The file could not be moved aside (%@) and was left in place. If it became readable there, a relaunch would resume it, so Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.", expired, moveError.localizedDescription, paths.appSupport.path)
+                body: L10n.tr("%@ The file could not be moved aside (%@) and was left in place. If it became readable there, a relaunch could resume it, so Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.", expired, moveError.localizedDescription, paths.appSupport.path)
             )
         }
     }
@@ -3815,7 +3911,7 @@ final class SessionManager {
             switch kept {
             case .cannotBeRead:
                 fail(L10n.tr("session.json could not be read and still could not be moved aside: %@", error.localizedDescription))
-                return L10n.tr("session.json could not be read or moved aside (%@). If it became readable where it is, a relaunch would resume it and hold sleep again. Remove it or move it out of %@.", error.localizedDescription, paths.appSupport.path)
+                return L10n.tr("session.json could not be read or moved aside (%@). If it became readable where it is, a relaunch could resume it and hold sleep again. Remove it or move it out of %@.", error.localizedDescription, paths.appSupport.path)
             case .notASession:
                 fail(L10n.tr("session.json is not a session and still could not be moved aside: %@; left in place", error.localizedDescription))
                 return L10n.tr("session.json is not a valid session file and could not be moved aside (%@). Where it is, every launch and the recovery agent read it again. Remove it or move it out of %@.", error.localizedDescription, paths.appSupport.path)
@@ -3993,19 +4089,35 @@ final class SessionManager {
         return matchesPersistedSession()
     }
 
+    private enum DiskSession { case matching, missing, replaced, unavailable, expired }
+
+    private func diskSession() -> DiskSession {
+        guard keptSessionFile == nil, !store.sessionRetired else { return .missing }
+        do {
+            guard let saved = try store.loadSession() else { return .missing }
+            guard (session ?? ownedSession)?.matches(saved) == true else { return .replaced }
+            return saved.isLive(at: clock()) ? .matching : .expired
+        } catch {
+            return .unavailable
+        }
+    }
+
+    @ObservationIgnored private var needsDiskRefresh = false
+    private var reminderRevision = 0
+
     private func matchesPersistedSession() -> Bool {
-        let now = clock()
-        guard let session, keptSessionFile == nil,
-              let saved = try? store.loadSession(validatingAt: now), saved.isLive(at: now) else { return false }
-        // Store persists whole seconds, whereas an in-memory start can
-        // include a fractional second.
-        return floor(session.startedAt.timeIntervalSince1970) == saved.startedAt.timeIntervalSince1970 &&
-            floor(session.endsAt.timeIntervalSince1970) == saved.endsAt.timeIntervalSince1970
+        switch diskSession() {
+        case .matching: return true
+        case .unavailable: needsDiskRefresh = true
+        default: break
+        }
+        return false
     }
 
     /// Check again at notification delivery, even if observation of an end
     /// or agent cleanup has yet to reach the status item.
     var reminderDeadline: Date? {
+        _ = reminderRevision
         guard canApplySessionActions, matchesPersistedSession() else { return nil }
         return scheduledDeadline
     }
@@ -4129,9 +4241,17 @@ final class SessionManager {
         guard let session, scheduledDeadline != nil, !isEnding, !quitRequested else { return nil }
         let now = clock()
         if !session.isLive(at: now) { return .timer }
-        do {
-            if try Store.regularFileDate(paths.sessionFile) == nil || store.sessionRetired { return .backstop }
-        } catch { return nil }
+        switch diskSession() {
+        case .missing, .replaced: return .backstop
+        case .expired: return .timer
+        case .unavailable: needsDiskRefresh = true
+        case .matching:
+            if needsDiskRefresh {
+                needsDiskRefresh = false
+                syncScreenAwake(resetTimeout: true)
+                reminderRevision += 1
+            }
+        }
         return nil
     }
 

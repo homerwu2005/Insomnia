@@ -18,6 +18,9 @@ final class RecoveryLockTests: XCTestCase {
     func testMaintenanceAndGUIExcludeEachOther() throws {
         let dir = home.paths.appSupport
         let lease = try ApplicationLifetime.acquire(in: dir)
+        XCTAssertThrowsError(try ApplicationLifetime.acquire(in: dir))
+        let recovery = try XCTUnwrap(lock.tryAcquire())
+        recovery.release()
         let fd = open(dir.path, O_RDONLY | O_DIRECTORY)
         defer { close(fd) }
         XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), -1)

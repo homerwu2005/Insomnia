@@ -96,7 +96,7 @@ final class ReminderScheduler {
         let request = UNNotificationRequest(identifier: "insomnia.reminder", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
-                Log.error("reminder notification failed: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("reminder notification failed", error))
             }
         }
     }
@@ -106,7 +106,7 @@ final class ReminderScheduler {
         authorizationRequested = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
             if let error {
-                Log.error("notification authorization failed: \(error.localizedDescription)")
+                Log.error(Log.commandFailure("notification authorization failed", error))
             } else if !granted {
                 Log.info("notifications not granted")
             }

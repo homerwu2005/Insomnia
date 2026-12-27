@@ -819,10 +819,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.log().contains("saved display brightness kept: the app's private-call guard refused that restore"), fx.log())
     }
 
-    /// While the journal stays dirty the file stays too: the next run must
-    /// still see a session that is not valid, not a machine with nothing
-    /// pending.
-    func testMalformedSessionIsKeptWhileTheJournalStaysDirty() throws {
+    /// Retire even when a later undo fails. The journal tracks the retry.
+    func testMalformedSessionIsArchivedWhileTheJournalStaysDirty() throws {
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "fail")
@@ -830,8 +828,9 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.backstop)
 
         XCTAssertNotEqual(r.status, 0)
-        XCTAssertTrue(fx.exists(fx.session), "session.json moved although the undo failed")
-        XCTAssertEqual(try movedAsideSessions(), [])
+        XCTAssertFalse(fx.exists(fx.session))
+        let archived = try XCTUnwrap(movedAsideSessions().first)
+        XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(archived), encoding: .utf8), "not json")
         XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, true)
     }
 
@@ -1006,6 +1005,21 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual((try fx.stateJSON()["frozenPids"] as? [Int])?.count, 300)
         XCTAssertLessThan(plutilCalls, 150, "\(plutilCalls) plutil calls")
         XCTAssertLessThan(elapsed, 10, "took \(elapsed)s")
+    }
+
+    func testBackstopValidatesSessionIdentityWhenPresent() throws {
+        try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fx.session)) as? [String: Any])
+        let id = UUID().uuidString
+        object["id"] = id
+        try JSONSerialization.data(withJSONObject: object).write(to: fx.session)
+        XCTAssertEqual(try fx.run(fx.backstop).status, 0)
+        XCTAssertTrue(fx.exists(fx.session), fx.log())
+        object["id"] = id + "\n"
+        try JSONSerialization.data(withJSONObject: object).write(to: fx.session)
+        XCTAssertEqual(try fx.run(fx.backstop).status, 0)
+        XCTAssertFalse(fx.exists(fx.session), fx.log())
+        XCTAssertEqual(try movedAsideSessions().count, 1)
     }
 
     /// The fixture's own session, which has every field the decoder needs,
@@ -1207,7 +1221,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try movedAsideSessions(), [])
         let log = fx.log()
         XCTAssertTrue(log.contains("kept in place, and the next run tries again"), log)
-        XCTAssertTrue(log.contains("Remove it or move it out of \(fx.home.path): if it became readable there, the app would resume it"), log)
+        XCTAssertTrue(log.contains("Remove it or move it out of \(fx.home.path): if it became readable there, the app could resume it"), log)
 
         try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: fx.session.path)
         let next = try fx.run(fx.backstop)
@@ -1215,6 +1229,23 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(next.status, 0, next.stderr + fx.log())
         XCTAssertFalse(fx.exists(fx.session))
         XCTAssertEqual(try movedAsideSessions().count, 1)
+    }
+
+    func testPermissionRecoveryAfterFailedUndoCannotReviveSession() throws {
+        try XCTSkipIf(getuid() == 0)
+        try fx.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
+        let bytes = try Data(contentsOf: fx.session)
+        XCTAssertEqual(chmod(fx.session.path, 0), 0)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
+        fx.setMode("sudo", "fail")
+        XCTAssertNotEqual(try fx.run(fx.backstop).status, 0)
+        let copy = fx.home.appendingPathComponent(try XCTUnwrap(movedAsideSessions().first))
+        XCTAssertEqual(chmod(copy.path, 0o600), 0)
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        XCTAssertFalse(fx.exists(fx.session))
+        fx.setMode("sudo", "ok")
+        XCTAssertEqual(try fx.run(fx.backstop).status, 0)
+        XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
     }
 
     /// A regular session.json without read permission, holding a session
@@ -1471,9 +1502,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: victim, encoding: .utf8), "not Insomnia's")
     }
 
-    /// With the journal still dirty the uninstall stops as before, names the
-    /// unreadable session file as such, and says what will happen to it
-    /// rather than asking for a repair.
+    /// A dirty journal still stops removal after the file is archived.
     func testUninstallAbortMessageIsAccurateAboutAnUnreadableSessionWhileTheJournalIsDirty() throws {
         try fx.installMachinery()
         try "not json".write(to: fx.session, atomically: true, encoding: .utf8)
@@ -1483,12 +1512,12 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.uninstall)
 
         XCTAssertNotEqual(r.status, 0)
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertEqual(try movedAsideSessions().count, 1)
         XCTAssertTrue(fx.exists(fx.plist))
         XCTAssertTrue(fx.exists(fx.sudoers))
-        XCTAssertTrue(r.stderr.contains("session.json is still present and is not a session"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("session.json is still present"), r.stderr)
         XCTAssertTrue(r.stderr.contains("sleepDisabledByUs is still true"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("renames it to"), r.stderr)
         XCTAssertFalse(r.stderr.contains("repair the file"), r.stderr)
     }
 

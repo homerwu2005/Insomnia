@@ -26,6 +26,9 @@ enum L10n {
     }
 
     private static let zh: [String: String] = [
+        "Screen lock failed. Lock the screen manually.": "锁屏失败，请手动锁屏。",
+        "Lid monitoring unavailable. Retrying automatically. Lock the screen manually.": "合盖监听不可用，正在自动重试。请手动锁屏。",
+        "Another session is on disk. Relaunch Insomnia to resume it.": "磁盘上有另一个会话，请重新启动 Insomnia 以恢复。",
         // General settings
         "General": "通用",
         "Menu bar": "菜单栏",
@@ -182,7 +185,7 @@ enum L10n {
         "%@ %@": "%@ %@",
         "%@ %@: %@.": "%@ %@：%@。",
         "%@ %@: %@; it could not be marked as refused (%@), so it still counts as not restored.": "%@ %@：%@；无法标记为已拒绝（%@），因此仍计为未恢复。",
-        "%@ The file could not be moved aside (%@) and was left in place. If it became readable there, a relaunch would resume it, so Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.": "%@ 文件无法移到一旁（%@），已保留在原处。如果它在那里变为可读，重新启动会恢复会话，因此 Insomnia 会重试重命名，并在它消失前不会退出。请删除它或移出 %@。",
+        "%@ The file could not be moved aside (%@) and was left in place. If it became readable there, a relaunch could resume it, so Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.": "%@ 文件无法移到一旁（%@），已保留在原处。如果它在那里变为可读，重新启动可能恢复会话，因此 Insomnia 会重试重命名，并在它消失前不会退出。请删除它或移出 %@。",
         "%@ The file was moved, unopened, to %@.": "%@ 文件未打开即被移动到 %@。",
         "%@ and %@": "%@ 和 %@",
         "%@ are throttled": "%@ 正被限制",
@@ -305,7 +308,7 @@ enum L10n {
         "session.json could not be read (%@) and could not be moved aside: %@; treated as expired and left in place": "无法读取 session.json（%@）且无法移到一旁：%@；视为已过期并保留在原处",
         "session.json could not be read (%@), so its end time is unknown. Insomnia treats the session as expired and undoes what its journal recorded.": "无法读取 session.json（%@），因此结束时间未知。Insomnia 将会话视为已过期，并撤销日志记录的内容。",
         "session.json could not be read and still could not be moved aside: %@": "无法读取 session.json，且仍无法移到一旁：%@",
-        "session.json could not be read or moved aside (%@). If it became readable where it is, a relaunch would resume it and hold sleep again. Remove it or move it out of %@.": "无法读取或移走 session.json（%@）。如果它在原处变为可读，重新启动会恢复它并再次保持睡眠。请删除它或移出 %@。",
+        "session.json could not be read or moved aside (%@). If it became readable where it is, a relaunch could resume it and hold sleep again. Remove it or move it out of %@.": "无法读取或移走 session.json（%@）。如果它在原处变为可读，重新启动可能恢复该会话并再次阻止睡眠。请删除它或移出 %@。",
         "Could not remove session.json (%@). Recovery will retry cleanup.": "无法删除 session.json（%@）。恢复时将重试清理。",
         "session.json is not a session and still could not be moved aside: %@; left in place": "session.json 不是会话文件，且仍无法移到一旁：%@；已保留在原处",
         "session.json is not a valid session file (%@). It could not be moved aside (%@) and was left in place; Insomnia treats it as no session. Insomnia retries the rename and will not quit until it is gone. Remove it or move it out of %@.": "session.json 不是有效会话文件（%@）。无法移到一旁（%@），已保留在原处；Insomnia 将其视为无会话。Insomnia 会重试重命名，并在它消失前不会退出。请删除它或移出 %@。",
