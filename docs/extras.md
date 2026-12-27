@@ -41,11 +41,14 @@ when the lid is closed. Insomnia detects supported running browsers missing
 and offers **Relaunch [browser] unthrottled** in the right-click menu. The item
 asks first, because the browser is quit and its windows and tabs come back only
 if it is set to reopen them on startup. If the browser has quit by the time you
-confirm, nothing is quit or launched and a notification says so. Insomnia reads the browser's profile
-arguments before quitting and carries them over. If it cannot read them, cannot
-read the kernel's start time that ties them to the browser, or the browser
-quits on its own while they are read, it quits nothing and says so. If the
-browser has not quit after 10 s, nothing is launched, and a notification says
+confirm, Insomnia reports that it is no longer running. Leave only one
+instance of that browser running before you retry. Multiple windows in a
+single instance are fine. Insomnia checks for other instances before and
+after reading the process arguments. It carries over the profile options
+with spaces and quotes intact. If it cannot read the full argument list
+or verify the process identity, it leaves the browser open and explains why.
+The status scan can still use `ps` output, which loses argument boundaries.
+If the browser has not quit after 10 s, nothing is launched, and a notification says
 so: a second copy beside the first would be worse than a throttled one. The
 quit request stands, so a browser that closes later has to be opened again by
 hand. After `open` returns, Insomnia waits up to 5 s for the browser to show up

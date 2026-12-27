@@ -175,8 +175,7 @@ final class LocalInstallTests: XCTestCase {
 
     /// The scripts take sibling scripts from their own folder only; a path
     /// built from the parent of the script's folder would run whatever
-    /// another account put there. RecoveryScriptTests runs both from a zip
-    /// layout.
+    /// another account put there. RecoveryScriptTests covers standalone copies.
     func testScriptsTakeNothingFromTheFolderAboveTheirOwn() throws {
         for path in ["scripts/install.sh", "scripts/uninstall.sh"] {
             let script = try text(path)

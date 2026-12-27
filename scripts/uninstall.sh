@@ -1,10 +1,7 @@
 #!/bin/bash
 # Reverse install.sh. Quits the app, takes the recovery lock, runs the current
-# backstop with --force under that same lock (from a source checkout: the
-# checkout's copy when the installed app declares the interface version it
-# speaks, else the app's own: the one sealed in the bundle, else the writable
-# copy older installs left in Application Support; from anywhere else, such
-# as a release zip: the sealed copy only), verifies for itself that the
+# backstop with --force under that same lock. Only a trusted checkout
+# or a signature-verified sealed script can run. It checks that the
 # journal is clean, and only then removes the LaunchAgent, the sudoers rule,
 # the app bundle (backstop.sh included), and the journal. Keeps config.json
 # and the logs unless --purge. Everything after the quit happens while this
@@ -90,12 +87,8 @@ MAX_SESSION_ENTRIES=256
 MAX_JOURNAL_ENTRIES=256
 # The folder this script is in. backstop.sh is taken from there only when it
 # is the scripts/ folder of a source checkout, with Package.swift one level
-# up (in_checkout). A release zip's folder is not, and the zip has no
-# backstop.sh, so one found beside its uninstall.sh was added after the zip
-# was unpacked, for example by another account that created the folder in
-# /tmp beforehand. Never the folder above either: a zip unpacked at
-# /tmp/Insomnia-<version> would make that /tmp, where any account can create
-# scripts/backstop.sh.
+# up (in_checkout). In a shared location another account could have
+# supplied a script beside a standalone uninstaller or in its parent.
 SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
 in_checkout() { [[ "${SCRIPT_DIR##*/}" == scripts && -f "${SCRIPT_DIR%/*}/Package.swift" ]]; }
 
@@ -1108,6 +1101,13 @@ if (( lock_rc != 0 )); then
   echo "Wait a minute and rerun. Nothing was removed." >&2
   exit 75
 fi
+# Exclude new GUI launches until the swap or removal is complete.
+# The process checks below also cover older builds without the shared lock.
+exec 8<"$APP_SUPPORT"
+if ! "$LOCKF" -t 0 8 2>/dev/null; then
+  echo "Insomnia is running or maintenance is already in progress. Quit it and rerun." >&2
+  exit 75
+fi
 if app_running; then
   echo "Insomnia started again; quit it and rerun. Nothing was removed." >&2
   exit 1
@@ -1125,16 +1125,14 @@ check_bundle_paths
 # Without a sealed copy the checkout can still restore legacy journals.
 # Entries requiring an unavailable binary stay journaled and block removal.
 # A writable Application Support script has no trusted integrity reference.
-# From anywhere else, such as a release zip's folder, the sealed copy or
-# nothing: a backstop.sh beside this script there is not from the zip (see
-# SCRIPT_DIR), and the writable copy is older than release zips. The sealed
+# Outside a checkout only the sealed copy is eligible. That
 # copy runs only while the bundle's signature still verifies: its resource
 # seal covers the script, so this is the check the LaunchAgent runs (without
 # the pinned requirement, which this script does not have), and an edited
 # copy is refused the same way.
 step "Restoring the machine via backstop --force"
 if [[ -e "$SCRIPT_DIR/backstop.sh" ]] && ! in_checkout; then
-  echo "not running $SCRIPT_DIR/backstop.sh: $SCRIPT_DIR is not the scripts folder of a source checkout, and a release zip has no backstop.sh, so it was added after the zip was unpacked." >&2
+  echo "not running $SCRIPT_DIR/backstop.sh: $SCRIPT_DIR is not the scripts folder of a source checkout." >&2
 fi
 CHECKOUT_BACKSTOP=""
 if in_checkout && [[ ! -L "$SCRIPT_DIR/backstop.sh" && -f "$SCRIPT_DIR/backstop.sh" ]]; then
@@ -1216,6 +1214,11 @@ list_unrecorded_app_nap
 # runs, so nothing is left to reopen the journal once the files go. Then
 # prove the job is really gone; if launchd still lists it, stop here with
 # every recovery file intact.
+if app_running; then
+  echo "Insomnia started again during preference checks. Quit it and rerun. Nothing was removed." >&2
+  exit 1
+fi
+check_bundle_paths
 step "Removing LaunchAgent"
 bootout_rc=0
 # Boot out by service target, not by plist path: launchctl returns EIO for a
@@ -1242,6 +1245,14 @@ fi
 # run is interrupted or sudoers removal fails, the app cannot be left behind
 # with no agent to undo a session and no rule to let the agent undo it; the
 # sudoers rule (and, until the next step, the plist) is still there instead.
+if app_running; then
+  echo "Insomnia may have restarted during agent removal. Keeping the bundle and rules." >&2
+  if (( bootout_rc == 0 )) && [[ ! -L "$PLIST" && -f "$PLIST" && -O "$PLIST" ]] && ! unsafe_regular "$PLIST"; then
+    bounded "$LAUNCHCTL" bootstrap "gui/$UID_NUM" "$PLIST" ||
+      echo "Could not reload the recovery agent. Rerun the installer." >&2
+  fi
+  exit 1
+fi
 check_bundle_paths
 step "Removing app bundle"
 "$RM" -rf "$APP"
@@ -1303,6 +1314,7 @@ REMOVE_RULES='
   current="$2"
   legacy="$3"
   dir=${current%/*}
+  backup="$dir/.insomnia-$uid.migrating"
   [ -d "$dir" ] && [ -x "$dir" ] && [ ! -L "$dir" ] || exit 1
   expected() {
     echo "# Installed by Insomnia install.sh. Exactly four commands, nothing else."
@@ -1310,12 +1322,13 @@ REMOVE_RULES='
       echo "$1 ALL=(root) NOPASSWD: /usr/bin/pmset $args"
     done
   }
-  for rule in "$legacy" "$current"; do
+  remove_rule() (
+    rule="$1"
     [ ! -L "$rule" ] || exit 1
-    [ -e "$rule" ] || continue
+    [ -e "$rule" ] || exit 0
     [ -f "$rule" ] && [ -O "$rule" ] && [ "$(/usr/bin/stat -f %l "$rule")" = 1 ] || exit 1
     principal="#$uid"
-    if [ "$rule" = "$legacy" ]; then
+    if [ "$rule" != "$current" ]; then
       principal="$(/usr/bin/sed -n "2s/^\\([^ ]*\\) ALL=.*/\\1/p" "$rule")"
     fi
     expected "$principal" | /usr/bin/cmp -s - "$rule" || exit 1
@@ -1323,17 +1336,22 @@ REMOVE_RULES='
       "#"*) owner=${principal#*#}
             case "$owner" in ""|*[!0-9]*) exit 1 ;; esac ;;
       ""|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) exit 1 ;;
-      *) owner="$(/usr/bin/id -u "$principal")" || exit 1 ;;
+      *) owner="$(/usr/bin/id -u "$principal" 2>/dev/null)" || exit 1 ;;
     esac
-    [ "$owner" = "$uid" ] || continue
-    /bin/rm -f "$rule"
+    [ "$owner" = "$uid" ] || exit 0
+    /bin/rm -f "$rule" || exit 1
     [ ! -e "$rule" ] && [ ! -L "$rule" ] || exit 1
+  )
+  failed=0
+  for file in "$current" "$legacy" "$backup"; do
+    remove_rule "$file" || { echo "Could not validate or remove $file"; failed=1; }
   done
+  [ "$failed" = 0 ] || exit 1
   echo verified
 '
 rules_absent() {
   local dir="${SUDOERS%/*}"
-  [[ ! -L "$dir" ]] || return 1
+  [[ ! -L "$dir" && ! -e "$dir/.insomnia-$UID_NUM.migrating" && ! -L "$dir/.insomnia-$UID_NUM.migrating" ]] || return 1
   # A clean machine can lack the entire rule directory. Walk up only
   # through missing components. An inaccessible parent needs sudo.
   while [[ ! -e "$dir" && ! -L "$dir" && "$dir" == */* && "$dir" != / ]]; do
@@ -1350,6 +1368,9 @@ if ! rules_absent; then
   if (( sudoers_rc != 0 )) || [[ "$BOUNDED_OUTPUT" != verified || -e "$SUDOERS" || -L "$SUDOERS" ]]; then
     if (( sudoers_rc == 125 )); then
       echo "sudoers removal did not finish within ${CALL_TIMEOUT_SECONDS}s and is still running as pid ${BOUNDED_PID:-?} after SIGTERM." >&2
+    fi
+    if [[ "$BOUNDED_OUTPUT" == *"Could not validate or remove $LEGACY_SUDOERS"* ]]; then
+      echo "The legacy rule could not be verified. Inspect $LEGACY_SUDOERS." >&2
     fi
     echo "Uninstall incomplete. Could not verify removal of the grant for UID $UID_NUM in $SUDOERS or $LEGACY_SUDOERS (exit $sudoers_rc). Check the files and retry. No further files were removed." >&2
     exit 1

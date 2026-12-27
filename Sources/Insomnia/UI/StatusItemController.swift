@@ -23,7 +23,7 @@ final class StatusItemController: NSObject {
 
     let manager: SessionManager
     let status: any StatusSource
-    let reminder = ReminderScheduler()
+    let reminder: ReminderScheduler
     /// Opens the settings window. Injected because the window is owned by the
     /// app delegate, which outlives any one status item.
     private let showSettings: () -> Void
@@ -85,6 +85,7 @@ final class StatusItemController: NSObject {
         presentation: Presentation = Presentation()
     ) {
         self.manager = manager
+        self.reminder = ReminderScheduler { [weak manager] in manager?.session?.endsAt }
         self.heldModifiers = heldModifiers
         self.status = status
         self.showSettings = showSettings

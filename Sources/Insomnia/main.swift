@@ -18,4 +18,15 @@ if let output = SessionCommandLine.run(Array(CommandLine.arguments.dropFirst()))
     for line in output.lines { print(line) }
     exit(output.status)
 }
-InsomniaApp.main()
+// The one-shot recovery modes above must still work during maintenance.
+do {
+    let lease = try ApplicationLifetime.acquire(in: Paths.fromEnvironment().appSupport)
+    defer { close(lease) }
+    InsomniaApp.main()
+} catch RecoveryLockError.busy {
+    FileHandle.standardError.write(Data("Insomnia is being installed or removed. Try again later.\n".utf8))
+    exit(75)
+} catch {
+    // Keep the existing diagnostic and recovery UI available on a broken home.
+    InsomniaApp.main()
+}

@@ -9,6 +9,34 @@ import XCTest
 @MainActor
 final class UIFeedbackTests: XCTestCase {
     @MainActor
+    func testOldReminderCannotClearReplacementEvenAtSameDeadline() {
+        let end = Date().addingTimeInterval(600)
+        let reminder = ReminderScheduler { end }
+        reminder.sync(endsAt: end)
+        let old = reminder.generation
+        let due = end.addingTimeInterval(-ReminderScheduler.lead)
+        reminder.cancel()
+        XCTAssertFalse(reminder.consume(old, endsAt: end, now: due))
+        reminder.sync(endsAt: end)
+        XCTAssertFalse(reminder.consume(old, endsAt: end, now: due))
+        XCTAssertEqual(reminder.scheduledFor, due)
+        let current = reminder.generation
+        XCTAssertTrue(reminder.consume(current, endsAt: end, now: due.addingTimeInterval(5)))
+        XCTAssertFalse(reminder.consume(current, endsAt: end, now: due))
+    }
+
+    func testReminderRejectsChangedSessionAndLateWake() {
+        let end = Date().addingTimeInterval(600)
+        let due = end.addingTimeInterval(-ReminderScheduler.lead)
+        for (live, now) in [(end.addingTimeInterval(60), due), (end, due.addingTimeInterval(60)), (end, end)] {
+            let reminder = ReminderScheduler { live }
+            reminder.sync(endsAt: end)
+            XCTAssertFalse(reminder.consume(reminder.generation, endsAt: end, now: now))
+            XCTAssertNil(reminder.scheduledFor)
+        }
+    }
+
+    @MainActor
     private final class CueRecorder {
         var cues: [SessionSoundCue] = []
         /// What the registry says of the lid when a cue would play: true is

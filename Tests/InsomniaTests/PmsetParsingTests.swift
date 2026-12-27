@@ -66,6 +66,7 @@ final class PmsetParsingTests: XCTestCase {
         XCTAssertTrue(msg.contains("disablesleep 1"))
         XCTAssertTrue(msg.contains("password is required"))
         XCTAssertTrue(msg.contains("install.sh"))
+        XCTAssertFalse(msg.contains("/etc/sudoers.d/insomnia"))
     }
 
     // Real `pmset -g custom` shape on a MacBook: one block per power source.

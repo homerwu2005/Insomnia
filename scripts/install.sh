@@ -1,8 +1,8 @@
 #!/bin/bash
 # Install Insomnia: put Insomnia.app (with backstop.sh sealed inside it) in
 # ~/Applications, install the LaunchAgent that verifies the bundle and runs
-# that script, and write the sudoers rule. Idempotent; asks for sudo once (for
-# /etc/sudoers.d/insomnia-<uid>), before anything of a previous install is touched.
+# that script, and write the sudoers rule. Only rule management uses sudo.
+# Validate the per-user rule before replacing an existing installation.
 # The bundle and the LaunchAgent are replaced together, in one locked step
 # (the agent pins one build, so the two must match at every moment), and a
 # run that stops after that step began puts the previous bundle back. Not
@@ -71,12 +71,8 @@ BUNDLE_ID=com.kgarg.insomnia
 
 # The folder this script is in. build-app.sh and backstop.sh are taken from
 # there, and only when it is the scripts/ folder of a source checkout, with
-# Package.swift one level up (in_checkout). A release zip's folder is not: it
-# holds Insomnia.app, install.sh and uninstall.sh, so a build-app.sh found
-# beside this script there was added after the zip was unpacked, for example
-# by another account that created the folder in /tmp beforehand. Never the
-# folder above either: a zip unpacked at /tmp/Insomnia-<version> would make
-# that /tmp, where any account can create scripts/build-app.sh.
+# Package.swift one level up (in_checkout). A script found alongside a
+# standalone copy or in its parent could have come from another account.
 SCRIPT_DIR="$(cd "$("$DIRNAME" "${BASH_SOURCE[0]}")" && pwd)"
 in_checkout() { [[ "${SCRIPT_DIR##*/}" == scripts && -f "${SCRIPT_DIR%/*}/Package.swift" ]]; }
 APP_DIR="$HOME/Applications"
@@ -483,22 +479,10 @@ SUDOERS_ROOT_PROGRAM='
     "$2" -f "$tmp"
     exit 1
   fi
-  # Migrate only an identical grant after verifying the new file.
+  # Keep the legacy grant active through both preflight checks.
   if ! /usr/bin/cmp -s "$tmp" "$5"; then
     "$2" -f "$tmp"
     exit 1
-  fi
-  matches_legacy() {
-    /usr/bin/cmp -s "$tmp" "$6" && return 0
-    # Early releases wrote the account short name. Derive it from the
-    # real UID and compare the entire file without trusting USER.
-    name="$(/usr/bin/id -un "$7")" || return 1
-    case "$name" in ""|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) return 1 ;; esac
-    /usr/bin/sed "2,5s/^#$7 /$name /" "$tmp" | /usr/bin/cmp -s - "$6"
-  }
-  if [ ! -L "$6" ] && [ -f "$6" ] && [ -O "$6" ] &&
-     [ "$(/usr/bin/stat -f %l "$6")" = 1 ] && matches_legacy "$@"; then
-    "$2" -f "$6" || { "$2" -f "$tmp"; exit 1; }
   fi
   "$2" -f "$tmp"
 '
@@ -508,7 +492,7 @@ if {
   printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0\n' "$UID_NUM"
   printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 1\n' "$UID_NUM"
   printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 0\n' "$UID_NUM"
-} | "$SUDO" /bin/sh -c "$SUDOERS_ROOT_PROGRAM" sh "$MKTEMP" "$RM" "$VISUDO" "$INSTALL" "$SUDOERS" "$LEGACY_SUDOERS" "$UID_NUM"; then
+} | "$SUDO" /bin/sh -c "$SUDOERS_ROOT_PROGRAM" sh "$MKTEMP" "$RM" "$VISUDO" "$INSTALL" "$SUDOERS"; then
   :
 else
   echo "sudoers file failed validation, authentication or migration. Check the rule before retrying." >&2
@@ -586,8 +570,7 @@ NEW_APP="$STAGE/Insomnia.app"
 # ditto keeps the signature's resource seal and every attribute intact (a
 # downloaded bundle keeps its quarantine flag; Gatekeeper decides at launch).
 "$DITTO" "$SOURCE_APP" "$NEW_APP"
-# It keeps the source's modes and ACLs as well. A zip unpacked by a tool
-# that keeps group or other write bits, a build made under umask 002, or a
+# It keeps the source's modes and ACLs as well. A build made under umask 002 or a
 # bundle given an ACL would let other accounts edit the installed bundle.
 # An edited backstop.sh breaks the seal, so the agent stops running any
 # recovery. The signature covers neither mode bits nor ACLs: both go here
@@ -694,6 +677,13 @@ if (( lock_rc != 0 )); then
   echo "Wait a minute and rerun. $SUDOERS is installed; the app at $APP and the LaunchAgent were not touched." >&2
   exit 75
 fi
+# Exclude new GUI launches until the swap or removal is complete.
+# The process checks below also cover older builds without the shared lock.
+exec 8<"$APP_SUPPORT"
+if ! "$LOCKF" -t 0 8 2>/dev/null; then
+  echo "Insomnia is running or maintenance is already in progress. Quit it and rerun." >&2
+  exit 75
+fi
 # From here on every sudo, pgrep, launchctl and codesign call goes through
 # bounded(): one that stalls is stopped and ends this run, which lets go of
 # the lock, so the app and the agent's backstop can take it again and undo a
@@ -754,6 +744,61 @@ without it no session can undo pmset. The app at $APP and the LaunchAgent were n
 touched; the new build was discarded. Rerun this script to install the rule again.
 FAIL
   exit 1
+fi
+
+# With both locks held, temporarily exclude only our exact legacy grant.
+# Recheck policy for the original user without executing any power command.
+# The hidden sibling also lets a subsequent install finish after SIGKILL.
+migrating="${SUDOERS%/*}/.insomnia-$UID_NUM.migrating"
+MIGRATE_RULE='
+  set -eu
+  current="$1"; legacy="$2"; backup="$3"; uid="$4"; sudo="$5"
+  regular() {
+    [ ! -L "$1" ] && [ -f "$1" ] && [ -O "$1" ] &&
+      [ "$(/usr/bin/stat -f %l "$1")" = 1 ]
+  }
+  grant() {
+    echo "# Installed by Insomnia install.sh. Exactly four commands, nothing else."
+    for args in "-a disablesleep 1" "-a disablesleep 0" "-b lowpowermode 1" "-b lowpowermode 0"; do
+      echo "$1 ALL=(root) NOPASSWD: /usr/bin/pmset $args"
+    done
+  }
+  matches() {
+    regular "$1" || return 1
+    /usr/bin/cmp -s "$current" "$1" && return 0
+    name="$(/usr/bin/id -un "$uid")" || return 1
+    case "$name" in ""|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+    grant "$name" | /usr/bin/cmp -s - "$1"
+  }
+  regular "$current" || exit 1
+  grant "#$uid" | /usr/bin/cmp -s - "$current" || exit 1
+  if [ -e "$backup" ] || [ -L "$backup" ]; then
+    matches "$backup" || exit 1
+    [ ! -e "$legacy" ] && [ ! -L "$legacy" ] || exit 1
+  else
+    matches "$legacy" || exit 0
+  fi
+  rollback() {
+    if [ -f "$backup" ] && [ ! -e "$legacy" ] && [ ! -L "$legacy" ]; then
+      /bin/mv -n "$backup" "$legacy"
+    fi
+  }
+  trap rollback EXIT
+  trap "exit 1" HUP INT TERM
+  if [ ! -e "$backup" ]; then /bin/mv -n "$legacy" "$backup"; fi
+  [ ! -e "$legacy" ] && matches "$backup" || exit 1
+  for args in "-a disablesleep 1" "-a disablesleep 0" "-b lowpowermode 1" "-b lowpowermode 0"; do
+    "$sudo" -n -l -U "#$uid" /usr/bin/pmset $args >/dev/null || exit 1
+  done
+  /bin/rm -f "$backup"
+  trap - EXIT
+'
+if [[ -e "$LEGACY_SUDOERS" || -L "$LEGACY_SUDOERS" || -e "$migrating" || -L "$migrating" ||
+      ! -x "${SUDOERS%/*}" ]]; then
+  if ! bounded "$SUDO" /bin/sh -c "$MIGRATE_RULE" sh "$SUDOERS" "$LEGACY_SUDOERS" "$migrating" "$UID_NUM" "$SUDO"; then
+    echo "Could not confirm the new grant independently. Check $LEGACY_SUDOERS and $migrating before retrying. The app and agent were not replaced." >&2
+    exit 1
+  fi
 fi
 
 # Leftovers of earlier runs are handled only here, under the lock. Step 6
@@ -1397,8 +1442,6 @@ fi
 
 # 7. Done --------------------------------------------------------------------
 step "Installed"
-# The uninstaller shipped beside this script: scripts/ in a checkout, the
-# zip's top level in a release (which may be unpacked inside a checkout).
 UNINSTALL="$SCRIPT_DIR/uninstall.sh"
 "$CAT" <<NEXT
 Next steps:

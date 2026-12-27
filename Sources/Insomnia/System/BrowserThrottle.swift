@@ -61,10 +61,6 @@ enum ChromiumFlags {
     static func hasBothFlags(args: String) -> Bool {
         hasBothFlags(argv: tokenize(args))
     }
-
-    static func preservedArgs(args: String) -> [String] {
-        preservedArgs(argv: tokenize(args))
-    }
 }
 
 /// The raw argv of a process, read from the kernel without any shell
@@ -95,14 +91,14 @@ enum ProcessArgv {
         guard let pathEnd = bytes[header...].firstIndex(of: 0) else { return nil }
         var offset = pathEnd + 1
         while offset < bytes.count, bytes[offset] == 0 { offset += 1 }
-        guard offset < bytes.count else { return nil }
+        guard Int(argc) <= bytes.count - offset else { return nil }
         var argv: [String] = []
         argv.reserveCapacity(Int(argc))
         for _ in 0..<Int(argc) {
             guard offset < bytes.count else { return nil }
-            let end = bytes[offset...].firstIndex(of: 0) ?? bytes.count
-            argv.append(String(decoding: bytes[offset..<end], as: UTF8.self))
-            guard end < bytes.count else { break }
+            guard let end = bytes[offset...].firstIndex(of: 0),
+                  let argument = String(bytes: bytes[offset..<end], encoding: .utf8) else { return nil }
+            argv.append(argument)
             offset = end + 1
         }
         return argv.isEmpty ? nil : argv
@@ -346,6 +342,7 @@ enum RelaunchOutcome: Equatable, Sendable {
     case relaunched
     /// No instance was running; nothing to quit.
     case notRunning
+    case multipleInstances
     /// The main process's arguments could not be read, so the profile
     /// could not have been carried over. Nothing was quit.
     case argumentsUnreadable(String)
@@ -371,6 +368,8 @@ enum RelaunchOutcome: Equatable, Sendable {
             nil
         case .notRunning:
             "\(name) is not running. Nothing was quit or relaunched."
+        case .multipleInstances:
+            L10n.tr("Multiple instances of %@ are running. Leave only one running and try again.", name)
         case let .argumentsUnreadable(detail):
             "Could not read \(name)'s profile arguments (\(detail)), so a relaunch could have opened the wrong profile. \(name) was not quit."
         case .stillRunning:
@@ -426,22 +425,18 @@ final class BrowserThrottle {
         }
     }
 
-    /// The real argv of `pid`. Production reads the kernel's argv array;
-    /// when that sysctl is unavailable, `ps -ww -o args=` is split on
-    /// whitespace only (a partial fallback: it cannot recover spaces inside
-    /// a single argv element). Injected readers keep their string or array
-    /// form for tests.
-    private func readArgv(pid: Int32) async throws -> [String] {
-        if let argvReader { return try await argvReader(pid) }
-        if let readArgs {
-            let line = try await readArgs(pid)
-            guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw BrowserProcessError(detail: "ps printed nothing for pid \(pid)")
-            }
-            return ChromiumFlags.tokenize(line)
+    /// Only scans can use flattened ps output. A relaunch must preserve
+    /// argument boundaries, including spaces in profile paths.
+    private func readArgv(pid: Int32, forRelaunch: Bool = false) async throws -> [String] {
+        let exact: [String]?
+        if let argvReader {
+            exact = try await argvReader(pid)
+        } else {
+            exact = readArgs == nil ? ProcessArgv.read(pid: pid) : nil
         }
-        if let argv = ProcessArgv.read(pid: pid), !argv.isEmpty { return argv }
-        let line = try await Self.psArgs(pid)
+        if let exact, exact.first?.isEmpty == false { return exact }
+        guard !forRelaunch else { throw BrowserProcessError(detail: "complete argv unavailable") }
+        let line = try await (readArgs ?? Self.psArgs)(pid)
         guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BrowserProcessError(detail: "ps printed nothing for pid \(pid)")
         }
@@ -484,11 +479,11 @@ final class BrowserThrottle {
         return out
     }
 
-    /// Quit the browser, wait up to `quitTimeout` for every instance to
+    /// Require one instance, ask it to quit and wait up to `quitTimeout` for it to
     /// exit, and only then launch it with both flags and the profile
     /// arguments it had. The arguments are read first: a browser whose
     /// arguments cannot be read is not quit, since a relaunch without them
-    /// could open another profile. `ps` is given a pid, so the read counts
+    /// could open another profile. The kernel lookup uses a pid, so the read counts
     /// only if the kernel's start time for that pid was read before it and
     /// matches after it; a main process that exits during the read, or
     /// whose start time cannot be read, counts as unreadable too, since
@@ -506,15 +501,17 @@ final class BrowserThrottle {
             Log.info("relaunch: browser is not running")
             return .notRunning
         }
+        guard instances.count == 1 else { return .multipleInstances }
         let extra: [String]
         do {
             guard main.identity != nil else {
                 throw BrowserProcessError(detail: "the start time of pid \(main.pid) could not be read to check them")
             }
-            let argv = try await readArgv(pid: main.pid)
+            let argv = try await readArgv(pid: main.pid, forRelaunch: true)
             guard processes.isRunning(main) else {
                 throw BrowserProcessError(detail: "pid \(main.pid) exited while they were read, or could not be checked")
             }
+            guard processes.runningInstances(bundleId: bundleId).count == 1 else { return .multipleInstances }
             extra = ChromiumFlags.preservedArgs(argv: argv)
         } catch {
             Log.error("relaunch: could not read browser arguments; not quitting")

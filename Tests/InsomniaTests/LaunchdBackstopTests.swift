@@ -251,6 +251,19 @@ final class LaunchdBackstopTests: XCTestCase {
 
     /// Names in the LaunchAgents directory: the trusted plist and any
     /// leftover from a failed replacement.
+    func testOversizedPlistLeavesLoadedAgentAlone() async throws {
+        let agent = try makeBackstop()
+        try FileManager.default.createDirectory(at: home.paths.launchAgents, withIntermediateDirectories: true)
+        try Data(repeating: 32, count: Store.maxFileBytes + 1).write(to: home.paths.backstopPlist)
+        do {
+            try await agent.arm()
+            XCTFail("Accepted oversized recovery plist")
+        } catch StoreError.tooLarge(let file) {
+            XCTAssertEqual(file, home.paths.backstopPlist.path)
+            XCTAssertTrue(calls.value.isEmpty)
+        }
+    }
+
     private func launchAgentsEntries() throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: home.paths.launchAgents.path).sorted()
     }

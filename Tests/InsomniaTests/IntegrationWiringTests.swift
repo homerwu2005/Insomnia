@@ -78,7 +78,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         services.status.browsers = []
         services.status.throttledBrowsers = []
@@ -106,7 +106,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         services.status.browsers = []
 
@@ -138,7 +138,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         let source = LiveStatusSource(services: services)
 
@@ -166,7 +166,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: RecordingNotifier(),
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         await services.relaunchUnthrottled(Self.chrome)
         XCTAssertNotNil(services.status.relaunchProblems["com.google.Chrome"])
@@ -278,7 +278,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
     }
 
@@ -308,7 +308,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         services.status.browsers = [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false)]
 
@@ -336,7 +336,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         services.status.browsers = [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false)]
 
@@ -367,7 +367,7 @@ final class IntegrationWiringTests: XCTestCase {
             notifier: notifier,
             audio: FakeAudioControl(),
             processControl: FakeProcessControl(),
-            browser: BrowserThrottle(readArgs: { _ in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }, processes: processes)
+            browser: BrowserThrottle(argvReader: { _ in ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] }, processes: processes)
         )
         services.status.browsers = [BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: false)]
         processes.duringQuit = { services.status.browsers = [] }

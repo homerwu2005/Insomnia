@@ -58,12 +58,16 @@ the Command Line Tools or Xcode removes them too.
 ```
 
 The installer substitutes your numeric user ID for `<uid>`. Each account
-has its own rule. After installing and comparing the new file, the installer
-removes the old shared `/etc/sudoers.d/insomnia` only if it matches your
-four-command grant byte for byte, using either your numeric UID or the
-short account name macOS reports for it. It preserves another user's legacy
-grant. An unexpected
-file at your new rule path stops installation. The underlying sleep and
+has its own rule. To migrate `/etc/sudoers.d/insomnia`, the installer checks
+the exact four commands and your numeric UID or macOS short name. It leaves
+another account's grant alone. After verifying the replacement, it moves
+your matching old file to `/etc/sudoers.d/.insomnia-<uid>.migrating` and
+checks all four permissions for your UID again without running `pmset`.
+It removes the backup on success and restores the old file on a failed
+check. If interrupted, rerun the installer to finish the migration.
+Migration may prompt again if sudo authorization has expired.
+
+An unexpected file at your new rule path stops installation. The underlying sleep and
 Low Power Mode settings still apply to the whole Mac. Avoid overlapping
 sessions across user accounts.
 
@@ -153,7 +157,15 @@ print` does not confirm the unload or the reload. Unresolved recovery prevents
 replacing either; follow the reported instructions before retrying. The
 installer checks the sudoers rule again once it holds the recovery lock, and
 stops if the rule is gone, as after an `uninstall.sh` that took the lock first.
-Each call it makes to `sudo`, `pgrep`, `launchctl` or `codesign` while it
+
+During replacement or removal the scripts hold an exclusive lock on the
+app support directory. A new GUI launch exits with status 75. The recovery
+commands remain available. For older builds the uninstaller checks again
+before unloading the agent and before deleting the app. If it detects a
+restart after unloading the agent, it keeps the files and attempts to
+reload the agent. Quit the app and retry.
+
+Each call the installer makes to `sudo`, `pgrep`, `launchctl` or `codesign` while it
 holds the lock has a 30 s limit, which a supervising process enforces even
 if the installer is killed meanwhile. The call keeps the lock until it has
 exited or been stopped, so no `launchctl bootout` it started is still
@@ -184,9 +196,11 @@ files in place. It removes the directory only when empty. The recovery
 lock file stays in place to coordinate concurrent operations.
 
 The app and agent are removed before the permission cleanup. If the script can
-confirm that the directory or both rule files are absent, no password is
+confirm that the directory or all rule files (including any migration backup) are absent, no password is
 needed. Otherwise the script asks sudo to check the exact grants and verify
-removal of yours. Another account's recognized legacy rule stays in place.
+removal of yours. Each file is checked independently, so an edited old file
+cannot prevent removal of a valid current grant. Another account's
+recognized legacy rule stays in place.
 An edited rule, failed authorization, timeout or unconfirmed removal stops
 the uninstall before purging settings or logs. Check the paths in the
 diagnostic and rerun from the checkout even if the app is already gone.

@@ -115,3 +115,20 @@ struct RecoveryLock: Sendable {
         }
     }
 }
+
+/// Shared by running GUI processes. Install and uninstall take an exclusive
+/// lock on the same directory after quitting the GUI. No marker can go stale.
+enum ApplicationLifetime {
+    static func acquire(in directory: URL) throws -> Int32 {
+        _ = try OwnerOnly.createDirectory(directory)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw RecoveryLockError.open(path: directory.path, errno: errno) }
+        guard flock(fd, LOCK_SH | LOCK_NB) == 0 else {
+            let code = errno
+            close(fd)
+            if code == EWOULDBLOCK { throw RecoveryLockError.busy(path: directory.path, seconds: 0) }
+            throw RecoveryLockError.lock(path: directory.path, errno: code)
+        }
+        return fd
+    }
+}

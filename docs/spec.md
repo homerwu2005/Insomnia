@@ -212,8 +212,14 @@ recovery; newly written journals use `frozenProcesses`.
   - `/usr/bin/pmset -b lowpowermode 0`
 - Both scripts run as the desktop user. Only rule management needs
   administrator authorization. The installer migrates an identical legacy
-  grant after verifying its replacement. Removal checks the UID and exact
-  contents and requires confirmation before continuing with a purge.
+  grant after verifying its replacement with the old file set aside. A
+  failed check restores the old file. Removal checks each grant separately
+  and requires verified cleanup before a purge.
+- The GUI holds a shared lock on the app support directory. Install and
+  uninstall require exclusive access during replacement or removal.
+  One-shot recovery commands bypass this GUI lock.
+- Before replacing the recovery job the app reads its plist as a regular
+  file with a 1 MiB limit. A read error leaves the loaded job alone.
 - `disablesleep` stops system sleep only. The display still sleeps after
   `displaysleep` minutes, and with Lock Screen set to require a password
   immediately the screen locks then, which stops agents that drive the
@@ -762,16 +768,13 @@ last held while it was on was the battery or thermal floor, not the lid.
     browser's bundle id and name from when the menu was built, and
     confirming hands those on, so a browser scan that replaces the list
     while the alert is up cannot change or drop the browser; one that has
-    quit by then is reported as not running. The profile arguments are
-    read before the quit, and unreadable arguments (including empty `ps`
-    output) stop the relaunch before anything is quit. So does a main
-    process that exits during the read, checked by `NSRunningApplication`
-    and by the kernel's start time for the pid, since `ps` reads by pid and
-    the pid may have gone to another process. A start time that cannot be
-    read counts the same way: nothing confirms the pid is still the
-    browser, so the arguments are not read and nothing is quit. The quit
-    goes to the `NSRunningApplication` objects found before the read, never
-    to a fresh lookup of their pids. After the quit request Insomnia waits up
+    quit by then is reported as not running. Relaunch requires exactly one
+    instance before and after reading the kernel argument vector. Missing,
+    truncated or invalid UTF-8 arguments stop the operation before quit.
+    Only status scans may fall back to whitespace-split `ps` output.
+    Process identity must still match the original `NSRunningApplication`
+    and kernel start time. The quit request goes to that original object.
+    After the quit request Insomnia waits up
     to 10 s, then reads the running list again: any instance still there
     means nothing is launched, and the notification says the browser may
     still quit later and then has to be opened by hand.
@@ -1249,6 +1252,11 @@ restored by backstop, sleep disabled by something other than Insomnia
 (reconcile step 3, once per launch), lid-close settings changed by the
 one-time update (section 10, once).
 
+The five-minute reminder checks its timer generation and the current
+session deadline on delivery. Cancellation or replacement invalidates
+queued callbacks. After sleep, a reminder delayed by a minute or more is
+discarded.
+
 ### 10. Settings
 
 JSON at `~/Library/Application Support/Insomnia/config.json`, edited through a
@@ -1381,6 +1389,10 @@ setting. The `compactMode` compatibility property always reads true and its
 setter does nothing. One persistent NSStatusItem serves every state; the app
 never hides, removes or reinserts it, so macOS and menu-bar managers such as
 Thaw keep the same item identity.
+
+Write `NSStatusItem.length` once per layout change. Per-frame updates
+blocked the main thread for 8–130 ms per write during Control Center
+synchronization in local measurements. macOS moves neighboring items.
 
 **Idle.** A closed eye, and nothing else in the bar. Workday armed but idle
 keeps the eye closed with a small transparent hole inside it, so the status

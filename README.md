@@ -50,7 +50,9 @@ open "$HOME/Applications/Insomnia.app"
 ```
 
 Run the installer as the desktop user. During the sudoers step, `sudo` may
-prompt for your macOS administrator password. Insomnia never receives it. Read
+prompt for your macOS administrator password. Insomnia never receives it.
+Keep the app closed while the scripts replace or remove it. If a launch
+was blocked during maintenance, open the app again after installation. Read
 [docs/install.md](docs/install.md) for the full steps and the files it changes.
 To update, pull the new source and run `./scripts/install.sh` again. To remove
 the app, run `./scripts/uninstall.sh` from the checkout.

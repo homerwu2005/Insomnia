@@ -13,6 +13,12 @@ final class ReminderScheduler {
     nonisolated(unsafe) private var timer: Timer?
     private(set) var scheduledFor: Date?
     private var authorizationRequested = false
+    private let currentDeadline: () -> Date?
+    private(set) var generation: UInt64 = 0
+
+    init(currentDeadline: @escaping () -> Date?) {
+        self.currentDeadline = currentDeadline
+    }
 
     /// A one-shot timer with a weak self would keep firing after the
     /// controller is gone; invalidate it on deinit.
@@ -35,15 +41,17 @@ final class ReminderScheduler {
         }
         let fireAt = endsAt.addingTimeInterval(-Self.lead)
         if scheduledFor == fireAt { return }
-        timer?.invalidate()
+        cancel()
         guard fireAt > Date() else {
             // Less than five minutes to go: nothing to remind about.
-            scheduledFor = nil
-            timer = nil
             return
         }
+        let token = generation
         let t = Timer(fire: fireAt, interval: 0, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.fire(endsAt: endsAt) }
+            Task { @MainActor in
+                guard let self, self.consume(token, endsAt: endsAt, now: Date()) else { return }
+                self.fire(endsAt: endsAt)
+            }
         }
         t.tolerance = 5
         RunLoop.main.add(t, forMode: .common)
@@ -53,14 +61,26 @@ final class ReminderScheduler {
     }
 
     func cancel() {
+        generation &+= 1
         timer?.invalidate()
         timer = nil
         scheduledFor = nil
     }
 
+    /// An invalidated timer may already have queued a main-actor task.
+    /// After waking, only announce "5 minutes" during that minute.
+    func consume(_ token: UInt64, endsAt: Date, now: Date) -> Bool {
+        guard token == generation, let fireAt = scheduledFor else { return false }
+        cancel()
+        guard currentDeadline() == endsAt else { return false }
+        if now < fireAt {
+            sync(endsAt: endsAt)
+            return false
+        }
+        return now < endsAt && now.timeIntervalSince(fireAt) < 60
+    }
+
     private func fire(endsAt: Date) {
-        scheduledFor = nil
-        timer = nil
         let body = L10n.tr(
             "Sleep is restored at %@.",
             SessionMath.formatLocalDateTime(endsAt))

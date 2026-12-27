@@ -15,6 +15,18 @@ final class RecoveryLockTests: XCTestCase {
 
     override func tearDown() { home.destroy() }
 
+    func testMaintenanceAndGUIExcludeEachOther() throws {
+        let dir = home.paths.appSupport
+        let lease = try ApplicationLifetime.acquire(in: dir)
+        let fd = open(dir.path, O_RDONLY | O_DIRECTORY)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), -1)
+        XCTAssertEqual(errno, EWOULDBLOCK)
+        close(lease)
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try ApplicationLifetime.acquire(in: dir))
+    }
+
     func testSecondHolderIsRefusedUntilRelease() throws {
         let first = try XCTUnwrap(try lock.tryAcquire())
         XCTAssertNil(try lock.tryAcquire())

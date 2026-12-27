@@ -12,8 +12,9 @@ public issue containing only a request for a private security contact, without
 the sensitive details, and wait for the maintainer to arrange one.
 
 Run both scripts as the desktop user. Each account gets a separate
-`/etc/sudoers.d/insomnia-<uid>` file. Rule cleanup checks the exact
-grant before deleting it and stops on an unconfirmed result. Power
+`/etc/sudoers.d/insomnia-<uid>` file. Migration checks all four permissions with the
+old grant set aside and restores it on a failed check. Cleanup validates
+each grant independently. An unverified result blocks the purge. Power
 settings remain machine-wide. The install and uninstall scripts check
 bundle ownership and identifier to avoid collisions with unrelated apps.
 The uninstaller runs recovery from a trusted checkout or a verified
@@ -105,8 +106,7 @@ the app, and invoke the four pmset commands directly.
 Insomnia is built from a checkout of this repository. `scripts/install.sh`
 runs `build-app.sh` beside it, checks the signature, identifier and version of
 the bundle it built, and then asks for a password only for the sudoers step.
-There are no release zips, channels, checksums or attestations involved, and
-nothing is downloaded by the installer. A local ad-hoc signature proves that
+The installer downloads nothing. A local ad-hoc signature proves that
 the bundle was not changed after someone signed it, not who built it or that
 the code is free of defects. Builds are ad-hoc signed and not notarized, so
 macOS can block the first launch until you allow it in System Settings >

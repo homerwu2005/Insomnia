@@ -143,7 +143,7 @@ struct LaunchdBackstop: BackstopScheduling {
         // bootstrap and publishing the plist), or a job loaded from a plist
         // without the interval, which never runs again to end a session.
         try checkAgentPaths()
-        if plistOnDiskMatches(desired), try await loadedJob() == LoadedJob(plist: desired) {
+        if try plistOnDiskMatches(desired), try await loadedJob() == LoadedJob(plist: desired) {
             return
         }
         // The plist at `plistURL` is what the next arm() trusts when the
@@ -187,8 +187,8 @@ struct LaunchdBackstop: BackstopScheduling {
         return plist
     }
 
-    func plistOnDiskMatches(_ desired: [String: Any]) -> Bool {
-        guard let data = try? Data(contentsOf: plistURL),
+    func plistOnDiskMatches(_ desired: [String: Any]) throws -> Bool {
+        guard let data = try Store.readRegular(plistURL, limit: Store.maxFileBytes)?.data,
               let obj = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return false }
         return NSDictionary(dictionary: obj).isEqual(to: desired)

@@ -85,6 +85,8 @@ final class BrowserThrottleTests: XCTestCase {
         append(chrome)
         bytes.append(contentsOf: [0, 0, 0]) // padding between the path and argv[0]
         for argument in argv { append(argument) }
+        XCTAssertNil(ProcessArgv.parseProcArgs2(Array(bytes.dropLast())))
+        XCTAssertNil(ProcessArgv.parseProcArgs2(Array(bytes.dropLast()) + [255, 0]))
         append("PATH=/usr/bin")
         append("--user-data-dir=/tmp/env-only")
 
@@ -121,8 +123,6 @@ final class BrowserThrottleTests: XCTestCase {
     }
 
     func testPreservedArgs() {
-        let args = "\(chrome) --user-data-dir=/tmp/p --profile-directory=\"Profile 2\" --no-first-run"
-        XCTAssertEqual(ChromiumFlags.preservedArgs(args: args), ["--user-data-dir=/tmp/p", "--profile-directory=\"Profile"])
         XCTAssertEqual(
             ChromiumFlags.preservedArgs(argv: [chrome, "--user-data-dir=/tmp/p", "--profile-directory=Profile 2", "--no-first-run"]),
             ["--user-data-dir=/tmp/p", "--profile-directory=Profile 2"]
@@ -146,20 +146,24 @@ final class BrowserThrottleTests: XCTestCase {
 
     @MainActor
     private func throttle(args: String, processes: FakeBrowserProcesses) -> BrowserThrottle {
-        BrowserThrottle(readArgs: { _ in args }, processes: processes)
+        BrowserThrottle(argvReader: { _ in [args] }, processes: processes)
     }
 
-    /// The happy path: every instance is asked to quit, the wait ends with
+    /// The happy path: one instance is asked to quit, the wait ends with
     /// none running, and `open` gets both flags plus the profile arguments.
     @MainActor
     func testRelaunchQuitsWaitsThenLaunchesWithTheFlagsAndTheProfile() async {
-        let processes = FakeBrowserProcesses(pids: [42, 43])
-        let throttle = throttle(args: "\(chrome) --user-data-dir=/tmp/p --profile-directory=Work --no-first-run", processes: processes)
+        let processes = FakeBrowserProcesses(pids: [42])
+        let original = processes.processes.first
+        let throttle = BrowserThrottle(argvReader: { [chrome] _ in
+            [chrome, "--user-data-dir=/tmp/p", "--profile-directory=Work", "--no-first-run"]
+        }, processes: processes)
 
         let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
 
         XCTAssertEqual(outcome, .relaunched)
-        XCTAssertEqual(processes.terminated, [[42, 43]])
+        XCTAssertTrue(processes.quitRequests.first?.first === original)
+        XCTAssertEqual(processes.terminated, [[42]])
         XCTAssertEqual(processes.launches.map(\.bundleId), ["com.google.Chrome"])
         XCTAssertEqual(processes.startWaits, ["com.google.Chrome"])
         XCTAssertEqual(
@@ -295,12 +299,12 @@ final class BrowserThrottleTests: XCTestCase {
     }
 
     /// Unreadable arguments stop the relaunch before anything is quit; a
-    /// relaunch without them could open another profile. Empty `ps` output
+    /// relaunch without them could open another profile. Empty argv
     /// counts as unreadable.
     @MainActor
     func testUnreadableArgumentsStopBeforeAnythingIsQuit() async {
         let failing = FakeBrowserProcesses(pids: [42])
-        let throttle = BrowserThrottle(readArgs: { _ in throw BrowserProcessError(detail: "ps timed out") }, processes: failing)
+        let throttle = BrowserThrottle(argvReader: { _ in throw BrowserProcessError(detail: "ps timed out") }, processes: failing)
 
         let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
 
@@ -309,9 +313,9 @@ final class BrowserThrottleTests: XCTestCase {
         XCTAssertEqual(failing.launches.count, 0)
 
         let empty = FakeBrowserProcesses(pids: [42])
-        let outcomeOfEmpty = await self.throttle(args: " \n", processes: empty).relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcomeOfEmpty = await BrowserThrottle(argvReader: { _ in [] }, processes: empty).relaunchUnthrottled(bundleId: "com.google.Chrome")
 
-        XCTAssertEqual(outcomeOfEmpty, .argumentsUnreadable("ps printed nothing for pid 42"))
+        XCTAssertEqual(outcomeOfEmpty, .argumentsUnreadable("complete argv unavailable"))
         XCTAssertEqual(empty.terminated.count, 0)
         XCTAssertEqual(empty.launches.count, 0)
     }
@@ -429,17 +433,17 @@ final class BrowserThrottleTests: XCTestCase {
     }
 
     /// The main process exits while its arguments are read and another app
-    /// gets its pid. `ps` may have read that app's arguments, so nothing is
+    /// gets its pid. The read may return that app's arguments, so nothing is
     /// quit, and the app now holding the pid is left alone.
     @MainActor
     func testAMainProcessThatExitsDuringTheReadStopsTheRelaunch() async {
         let processes = FakeBrowserProcesses(pids: [42])
-        let throttle = BrowserThrottle(readArgs: { _ in
+        let throttle = BrowserThrottle(argvReader: { _ in
             await MainActor.run {
                 processes.exit(pid: 42)
                 processes.start(bundleId: "com.apple.finder", pid: 42)
             }
-            return "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"
+            return ["/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"]
         }, processes: processes)
 
         let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
@@ -451,16 +455,16 @@ final class BrowserThrottleTests: XCTestCase {
     }
 
     /// A main process whose start time could not be read cannot be tied to
-    /// what `ps` prints for its pid, so its arguments are not read at all
+    /// the kernel arguments for its pid, so its arguments are not read at all
     /// and nothing is quit; the user is told, as for any unreadable read.
     @MainActor
     func testAMainProcessWithoutAStartTimeIsNotReadOrQuit() async {
         let processes = FakeBrowserProcesses(pids: [42])
         processes.processes[0].identity = nil
         let reads = Locked(0)
-        let throttle = BrowserThrottle(readArgs: { [chrome] _ in
+        let throttle = BrowserThrottle(argvReader: { [chrome] _ in
             reads.value += 1
-            return chrome
+            return [chrome]
         }, processes: processes)
 
         let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
@@ -500,32 +504,41 @@ final class BrowserThrottleTests: XCTestCase {
         )
     }
 
-    /// Another instance exits during the read and its pid goes to another
-    /// app. The quit goes to the instances the list returned, so that app
-    /// is not asked to quit.
     @MainActor
-    func testTheQuitGoesToTheInstancesFoundNotToTheirPids() async {
-        let processes = FakeBrowserProcesses(pids: [42, 43])
-        let found = processes.processes
-        let throttle = BrowserThrottle(readArgs: { [chrome] _ in
-            await MainActor.run {
-                processes.exit(pid: 43)
-                processes.start(bundleId: "com.apple.finder", pid: 43)
-            }
-            return chrome
-        }, processes: processes)
+    func testFlattenedProfileCannotBeUsedForRelaunch() async {
+        let processes = FakeBrowserProcesses(pids: [42])
+        let browser = BrowserThrottle(
+            readArgs: { _ in "Chrome --profile-directory=Profile 2 --disable-renderer-backgrounding --disable-backgrounding-occluded-windows" },
+            processes: processes,
+            runningApps: { [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42)] }
+        )
+        let status = await browser.scan(config: Config())
+        XCTAssertEqual(status.first?.unthrottled, true)
+        let outcome = await browser.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        XCTAssertEqual(outcome, .argumentsUnreadable("complete argv unavailable"))
+        XCTAssertTrue(processes.quitRequests.isEmpty)
+        XCTAssertTrue(processes.launches.isEmpty)
+    }
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
-
-        XCTAssertEqual(outcome, .relaunched)
-        XCTAssertEqual(processes.quitRequests.count, 1)
-        XCTAssertTrue(zip(processes.quitRequests.first ?? [], found).allSatisfy { $0 === $1 }, "the quit went to other objects")
-        XCTAssertEqual(processes.processes.filter { $0.bundleId == "com.apple.finder" }.map(\.running), [true], "the app that took pid 43 was quit")
+    @MainActor
+    func testMultipleInstancesBeforeOrDuringReadAreLeftAlone() async {
+        for late in [false, true] {
+            let processes = FakeBrowserProcesses(pids: late ? [42] : [42, 43])
+            let browser = BrowserThrottle(argvReader: { [chrome] _ in
+                if late { await MainActor.run { _ = processes.start(bundleId: "com.google.Chrome", pid: 43) } }
+                return [chrome]
+            }, processes: processes)
+            let outcome = await browser.relaunchUnthrottled(bundleId: "com.google.Chrome")
+            XCTAssertEqual(outcome, .multipleInstances)
+            XCTAssertTrue(processes.quitRequests.isEmpty)
+            XCTAssertTrue(processes.launches.isEmpty)
+        }
     }
 
     /// Every outcome short of a relaunch has a notification body naming the
     /// browser and saying what was and was not done.
     func testOutcomeMessagesNameTheBrowser() {
+        XCTAssertTrue(RelaunchOutcome.multipleInstances.explanation(browser: "Chrome")?.contains("Chrome") == true)
         XCTAssertNil(RelaunchOutcome.relaunched.explanation(browser: "Chrome"))
         XCTAssertNil(RelaunchOutcome.cancelled.explanation(browser: "Chrome"))
         XCTAssertEqual(
