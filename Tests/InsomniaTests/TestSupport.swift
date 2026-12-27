@@ -415,7 +415,13 @@ final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
         if disabled, let gate = sleepGate { await gate.wait() }
         if !disabled, let gate = restoreGate { await gate.wait() }
         sleepDisabled = disabled
+        if !disabled { try await verifySleepRestored() }
         try afterEffect("disablesleep \(disabled ? 1 : 0)")
+    }
+
+    var restoreUnconfirmed = false
+    func verifySleepRestored() async throws {
+        if restoreUnconfirmed { throw SleepRestoreUnconfirmed() }
     }
 
     func isSleepDisabled() async throws -> Bool {

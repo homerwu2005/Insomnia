@@ -1211,7 +1211,7 @@ final class SessionManager {
             let status = command.terminationStatus
             Log.info("\(command.description) exited with status \(status.map(String.init) ?? "?")")
             if let self, self.unfinishedCommand === command {
-                if status == 0, let undo = self.unfinishedUndo { self.confirmUndo(undo, by: command) }
+                if status == 0, let undo = self.unfinishedUndo { await self.confirmUndo(undo, by: command) }
                 do {
                     try self.store.removeUnfinishedCommand()
                 } catch {
@@ -1247,7 +1247,15 @@ final class SessionManager {
     /// written. Left to the retry, that write would meet a panel the
     /// mode's end rescaled and be dropped as moved by the user
     /// (`dropDisplayWriteIfMoved`).
-    private func confirmUndo(_ undo: PendingUndo, by command: UnfinishedCommand) {
+    private func confirmUndo(_ undo: PendingUndo, by command: UnfinishedCommand) async {
+        if case .sleepRestored = undo {
+            do { try await sleepGuard.verifySleepRestored() }
+            catch {
+                if (try? loadJournal()) != nil { markSleepRestorePendingVerification() }
+                Log.error(Log.commandFailure("late sleep restore unconfirmed, retaining journal", error))
+                return
+            }
+        }
         let clear: (inout RuntimeState) -> Void
         switch undo {
         case .sleepRestored: clear = { $0.sleepDisabledByUs = false }
@@ -1757,7 +1765,8 @@ final class SessionManager {
     /// `start`, returning whether this call started the session: false when
     /// it was ignored, refused, abandoned or failed (`SessionCommand`
     /// reports it).
-    func tryStart(duration: TimeInterval, workdayGeneration: Int? = nil) async -> Bool {
+    func tryStart(duration: TimeInterval, workdayGeneration: Int? = nil,
+                  commandDeadline: ContinuousClock.Instant? = nil) async -> Bool {
         guard !quitRequested else {
             Log.info("start ignored: quit requested")
             return false
@@ -1771,7 +1780,14 @@ final class SessionManager {
             return false
         }
         let ticket = endTicket
-        let started = await exclusive("start") { await self.performStart(duration: duration, ticket: ticket, workdayGeneration: workdayGeneration) }
+        let started = await exclusive("start") {
+            // The transaction queue and lock wait can outlive a CLI caller.
+            if let commandDeadline, ContinuousClock.now >= commandDeadline {
+                self.fail(SessionCommand.expired)
+                return false
+            }
+            return await self.performStart(duration: duration, ticket: ticket, workdayGeneration: workdayGeneration)
+        }
         // A start that goes through before a refused launch reconcile runs
         // again drops that reconcile, and takes over its check.
         await settleEarlierCommand()
@@ -1814,7 +1830,7 @@ final class SessionManager {
         let journalBefore = state
         let sessionBefore: Session?
         do {
-            sessionBefore = try store.loadSession()
+            sessionBefore = try store.loadSession(validatingAt: clock())
         } catch {
             // A session.json this start cannot read is never replaced: it
             // appeared or lost its permissions after reconcile, or reconcile
@@ -2351,6 +2367,12 @@ final class SessionManager {
         retryTimer = timer
     }
 
+    private func markSleepRestorePendingVerification() {
+        guard state.sleepDisabledByUs, !state.sleepRestorePendingVerification else { return }
+        do { try journal { $0.sleepRestorePendingVerification = true } }
+        catch { Log.error(Log.commandFailure("could not persist pending sleep verification", error)) }
+    }
+
     // MARK: Journal hooks for LidActions / FloorRules
 
     /// Persist a state mutation (journal first) and keep the in-memory copy
@@ -2552,13 +2574,18 @@ final class SessionManager {
     func restoreAll() async -> UnfinishedCommand? {
         if state.sleepDisabledByUs {
             do {
-                try await sleepGuard.setSleepDisabled(false)
+                if state.sleepRestorePendingVerification {
+                    try await sleepGuard.verifySleepRestored()
+                } else {
+                    try await sleepGuard.setSleepDisabled(false)
+                }
                 clearUndone("sleep restored") { $0.sleepDisabledByUs = false }
                 Log.info("sleep restored")
             } catch let still as CommandStillRunningError {
                 stopTransaction(for: still, thenEnd: nil, undoes: .sleepRestored)
                 return still.command
             } catch {
+                if error is SleepRestoreUnconfirmed { markSleepRestorePendingVerification() }
                 fail(L10n.tr("could not restore sleep: %@", error.localizedDescription),
                      logMessage: Log.commandFailure("could not restore sleep", error))
             }
@@ -2835,7 +2862,7 @@ final class SessionManager {
         guard clamshell() != false else { return false }
         if session != nil { return true }
         do {
-            guard let onDisk = try store.loadSession() else { return false }
+            guard let onDisk = try store.loadSession(validatingAt: clock()) else { return false }
             return !onDisk.isExpired(at: clock())
         } catch {
             return true
@@ -3479,7 +3506,7 @@ final class SessionManager {
         keptSessionFile = nil
         var onDisk: Session?
         do {
-            onDisk = try store.loadSession()
+            onDisk = try store.loadSession(validatingAt: now)
         } catch StoreError.unreadable(_, let detail) {
             // The bytes were read and are not a session, so nothing in them
             // can be trusted and nothing in them is needed: the journal, not
@@ -3516,7 +3543,7 @@ final class SessionManager {
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
-            if !state.sleepDisabledByUs {
+            if !state.sleepDisabledByUs || state.sleepRestorePendingVerification {
                 do {
                     try journal { $0.sleepDisabledByUs = true }
                 } catch {
@@ -3881,7 +3908,7 @@ final class SessionManager {
     /// removes it when it ends a session (`backstop.sh`), so a check that
     /// finds it gone or ended leaves the bit to the backstop.
     private func sessionFileIsLive() -> Bool {
-        guard keptSessionFile == nil, let saved = try? store.loadSession() else { return false }
+        guard keptSessionFile == nil, let saved = try? store.loadSession(validatingAt: clock()) else { return false }
         return saved.endsAt > clock()
     }
 

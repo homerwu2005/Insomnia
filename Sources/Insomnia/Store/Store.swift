@@ -246,9 +246,19 @@ struct Store: Sendable {
 
     /// Throws StoreError.unreadable, with a one-line reason, when the file
     /// does not decode.
-    func loadSession() throws -> Session? {
+    func loadSession(validatingAt now: Date? = nil) throws -> Session? {
         do {
-            return try read(Session.self, from: paths.sessionFile)
+            guard let session = try read(Session.self, from: paths.sessionFile) else { return nil }
+            // Validate at the recovery boundary, using the caller's clock.
+            // A lower current user preference must not truncate an older session.
+            if let now {
+                let span = session.endsAt.timeIntervalSince(session.startedAt)
+                guard span > 0, span <= Config.maxDurationMax,
+                      session.startedAt.timeIntervalSince(now) <= 300 else {
+                    throw StoreError.unreadable(file: paths.sessionFile.path, detail: "invalid session time range")
+                }
+            }
+            return session
         } catch let error as DecodingError {
             throw StoreError.unreadable(file: paths.sessionFile.path, detail: Self.brief(error))
         }

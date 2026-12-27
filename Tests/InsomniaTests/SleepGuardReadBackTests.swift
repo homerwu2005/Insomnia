@@ -76,11 +76,11 @@ final class SleepGuardReadBackTests: XCTestCase {
         ["sudo -n \(file("pmset")) -a disablesleep 1", "wait 5.0", "pmset -g"]
     }
 
-    private func disableSleep(_ sleepGuard: PmsetSleepGuard) async throws {
+    private func disableSleep(_ sleepGuard: PmsetSleepGuard, disabled: Bool = true) async throws {
         let lock = RecoveryLock(url: dir.appendingPathComponent(".recovery.lock"))
         let handle = try XCTUnwrap(try lock.tryAcquire())
         defer { handle.release() }
-        try await RecoveryLock.$held.withValue(handle) { try await sleepGuard.setSleepDisabled(true) }
+        try await RecoveryLock.$held.withValue(handle) { try await sleepGuard.setSleepDisabled(disabled) }
     }
 
     /// pmset exits 0 and the bit reads 1, but it reads 0 after the settle
@@ -95,6 +95,20 @@ final class SleepGuardReadBackTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "SleepDisabled read 0 again within 5 s of `pmset -a disablesleep 1`; another process may be resetting it, so closing the lid would still sleep this Mac")
         }
         XCTAssertEqual(try calls(), expectedCalls)
+    }
+
+    func testRestoreChecksForExplicitZeroWithoutRepeatingWrite() async throws {
+        let guardUnderTest = try fakeGuard(afterSettle: sleepDisabled("0"))
+        try await disableSleep(guardUnderTest, disabled: false)
+        XCTAssertEqual(try calls().dropFirst(), ["pmset -g", "wait 0.25", "pmset -g"])
+    }
+
+    func testRestoreRejectsUnknownState() async throws {
+        let guardUnderTest = try fakeGuard(afterSettle: "unknown")
+        do {
+            try await disableSleep(guardUnderTest, disabled: false)
+            XCTFail("unverified restore")
+        } catch is SleepRestoreUnconfirmed {}
     }
 
     func testDisableThatHoldsReturnsAfterReadingItBack() async throws {

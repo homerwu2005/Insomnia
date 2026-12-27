@@ -3121,6 +3121,8 @@ private final class AfterSwitchOffSleepGuard: SleepGuarding, @unchecked Sendable
     init(_ inner: FakeSleepGuard) { self.inner = inner }
 
     func setSleepDisabled(_ disabled: Bool) async throws { try await inner.setSleepDisabled(disabled) }
+    func verifySleepRestored() async throws {}
+
     func isSleepDisabled() async throws -> Bool { try await inner.isSleepDisabled() }
     func isLowPowerModeOn() async throws -> Bool { try await inner.isLowPowerModeOn() }
     func setLowPowerMode(_ on: Bool) async throws {

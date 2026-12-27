@@ -220,6 +220,7 @@ enum L10n {
         "Enter a duration greater than zero, such as 30m or 1h30m.": "请输入大于零的时长，例如 30分钟 或 1小时30分钟。",
         "Insomnia retries in %d s; do not quit until it is restored.": "Insomnia 将在 %d 秒后重试；恢复前不要退出。",
         "Insomnia retries in %d s; do not quit until state.json can be written.": "Insomnia 将在 %d 秒后重试；写入 state.json 前不要退出。",
+        "The %@ instance changed or could not be verified. Reopen the menu and try again.": "%@ 实例已更换或无法验证，请重新打开菜单后重试。",
         "Multiple instances of %@ are running. Leave only one running and try again.": "%@ 有多个实例正在运行。请仅保留一个实例后重试。",
         "5 minutes left": "剩余 5 分钟",
         "Sleep is restored at %@.": "睡眠将在 %@ 恢复。",

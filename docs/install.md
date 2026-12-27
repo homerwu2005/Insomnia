@@ -67,6 +67,14 @@ It removes the backup on success and restores the old file on a failed
 check. If interrupted, rerun the installer to finish the migration.
 Migration may prompt again if sudo authorization has expired.
 
+The installer ignores cached sudo credentials during policy checks.
+It checks each command individually and looks for all four explicit
+`NOPASSWD` grants in the policy listing. A missing grant, an unrecognized
+listing or a later password requirement for these commands can stop
+installation. Check local sudo policy with your administrator in that
+case. These checks do not execute power commands or guarantee that a
+custom policy will allow a later invocation.
+
 An unexpected file at your new rule path stops installation. The underlying sleep and
 Low Power Mode settings still apply to the whole Mac. Avoid overlapping
 sessions across user accounts.

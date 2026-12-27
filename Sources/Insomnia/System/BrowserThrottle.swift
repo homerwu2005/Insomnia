@@ -39,13 +39,13 @@ enum ChromiumFlags {
     /// (`--flag` or `--flag=value`). A flag string inside another argument's
     /// value, such as `--user-data-dir=/tmp/--disable-...`, is never counted.
     static func hasBothFlags(argv: [String]) -> Bool {
-        let flags = Set(argv.compactMap(flagName(of:)))
+        let flags = Set(argv.dropFirst().prefix { $0 != "--" }.compactMap(flagName(of:)))
         return required.allSatisfy { flags.contains($0) }
     }
 
     /// Arguments worth carrying over on relaunch so the same profile opens.
     static func preservedArgs(argv: [String]) -> [String] {
-        argv.dropFirst().filter {
+        argv.dropFirst().prefix { $0 != "--" }.filter {
             $0.hasPrefix("--user-data-dir=") || $0.hasPrefix("--profile-directory=")
         }
     }
@@ -114,6 +114,7 @@ struct BrowserStatus: Sendable, Equatable {
     /// earlier status to carry over. It is kept in the list, but not
     /// offered for relaunch, since its flags are unknown.
     var unknown: Bool = false
+    var identity: ProcessIdentity? = nil
 }
 
 /// The parts of `NSRunningApplication` a scan needs. Injected for tests.
@@ -121,16 +122,16 @@ struct BrowserApp: Sendable {
     let bundleId: String?
     let name: String?
     let pid: Int32
+    var identity: ProcessIdentity? = nil
 }
 
-/// A browser the menu offers to relaunch: the bundle id the relaunch acts
-/// on and the name the prompt and any notification show. The menu item
-/// keeps both as they were when the menu was built, so a scan that
-/// replaces the browser list while the confirmation is up cannot change or
-/// drop the browser the user confirmed.
+/// Pin the process shown by the menu across confirmation and later scans.
+/// Missing or changed identity prevents the quit request.
 struct ThrottledBrowser: Sendable, Hashable {
     let bundleId: String
     let name: String
+    var pid: Int32? = nil
+    var identity: ProcessIdentity? = nil
 }
 
 /// Waits for AppKit termination notifications with one timeout event. This
@@ -326,7 +327,7 @@ final class WorkspaceBrowserProcesses: BrowserProcessControlling {
         return condition()
     }
 
-    private static func identity(of pid: Int32) -> ProcessIdentity? {
+    nonisolated static func identity(of pid: Int32) -> ProcessIdentity? {
         guard case let .present(state) = SignalProcessControl.kernelState(pid: pid) else { return nil }
         return state.identity
     }
@@ -342,6 +343,7 @@ enum RelaunchOutcome: Equatable, Sendable {
     case relaunched
     /// No instance was running; nothing to quit.
     case notRunning
+    case instanceChanged
     case multipleInstances
     /// The main process's arguments could not be read, so the profile
     /// could not have been carried over. Nothing was quit.
@@ -368,6 +370,8 @@ enum RelaunchOutcome: Equatable, Sendable {
             nil
         case .notRunning:
             "\(name) is not running. Nothing was quit or relaunched."
+        case .instanceChanged:
+            L10n.tr("The %@ instance changed or could not be verified. Reopen the menu and try again.", name)
         case .multipleInstances:
             L10n.tr("Multiple instances of %@ are running. Leave only one running and try again.", name)
         case let .argumentsUnreadable(detail):
@@ -396,7 +400,7 @@ final class BrowserThrottle {
     private(set) var statuses: [BrowserStatus] = []
     /// Running Chromium browsers missing either flag.
     var throttledBrowsers: [ThrottledBrowser] {
-        statuses.filter { !$0.unthrottled && !$0.unknown }.map { ThrottledBrowser(bundleId: $0.bundleId, name: $0.name) }
+        statuses.filter { !$0.unthrottled && !$0.unknown }.map { ThrottledBrowser(bundleId: $0.bundleId, name: $0.name, pid: $0.pid, identity: $0.identity) }
     }
 
     /// Bumped at the start of every scan. Only the newest scan may publish
@@ -407,6 +411,7 @@ final class BrowserThrottle {
     private let readArgs: ArgsReader?
     private let argvReader: ArgvReader?
     private let processes: any BrowserProcessControlling
+    private let useKernelIdentity: Bool
     private let runningApps: @Sendable () -> [BrowserApp]
 
     init(
@@ -418,6 +423,7 @@ final class BrowserThrottle {
         self.readArgs = readArgs
         self.argvReader = argvReader
         self.processes = processes ?? WorkspaceBrowserProcesses()
+        self.useKernelIdentity = runningApps == nil
         self.runningApps = runningApps ?? {
             NSWorkspace.shared.runningApplications.map {
                 BrowserApp(bundleId: $0.bundleIdentifier, name: $0.localizedName, pid: $0.processIdentifier)
@@ -459,13 +465,14 @@ final class BrowserThrottle {
             guard let id = app.bundleId, ids.contains(id) else { continue }
             let pid = app.pid
             let name = app.name ?? id
+            let identity = useKernelIdentity ? WorkspaceBrowserProcesses.identity(of: pid) : app.identity
             do {
                 let argv = try await readArgv(pid: pid)
-                out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(argv: argv)))
+                out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(argv: argv), identity: identity))
             } catch {
                 Log.error("browser throttle: could not read arguments")
-                if let last = previous[pid], last.bundleId == id {
-                    out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: last.unthrottled, unknown: last.unknown))
+                if let last = previous[pid], last.bundleId == id, last.identity == identity {
+                    out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: last.unthrottled, unknown: last.unknown, identity: identity))
                 } else {
                     out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: false, unknown: true))
                 }
@@ -495,7 +502,8 @@ final class BrowserThrottle {
     /// polled for up to `startTimeout`, and a browser that has not appeared
     /// by then is reported, so the user is not left without a browser and
     /// without a word.
-    func relaunchUnthrottled(bundleId: String) async -> RelaunchOutcome {
+    func relaunchUnthrottled(_ target: ThrottledBrowser) async -> RelaunchOutcome {
+        let bundleId = target.bundleId
         let instances = processes.runningInstances(bundleId: bundleId)
         guard let main = instances.first else {
             Log.info("relaunch: browser is not running")
@@ -507,6 +515,7 @@ final class BrowserThrottle {
             guard main.identity != nil else {
                 throw BrowserProcessError(detail: "the start time of pid \(main.pid) could not be read to check them")
             }
+            guard target.pid == main.pid, target.identity == main.identity else { return .instanceChanged }
             let argv = try await readArgv(pid: main.pid, forRelaunch: true)
             guard processes.isRunning(main) else {
                 throw BrowserProcessError(detail: "pid \(main.pid) exited while they were read, or could not be checked")
@@ -517,22 +526,24 @@ final class BrowserThrottle {
             Log.error("relaunch: could not read browser arguments; not quitting")
             return .argumentsUnreadable(error.localizedDescription)
         }
-        let quit = await processes.terminateAndWait(instances, timeout: Self.quitTimeout)
-        do { try Task.checkCancellation() } catch {
-            Log.info("relaunch: cancelled after the quit wait; not launching")
-            return .cancelled
-        }
-        let remaining = processes.runningInstances(bundleId: bundleId).map(\.pid)
-        guard quit, remaining.isEmpty else {
-            Log.error("relaunch: browser still running after \(Int(Self.quitTimeout)) s; not launching")
-            return .stillRunning
-        }
-        do {
-            try await processes.launch(bundleId: bundleId, arguments: ChromiumFlags.required + extra)
-        } catch {
-            Log.error("browser launch failed (code \((error as NSError).code))")
-            return .launchFailed(error.localizedDescription)
-        }
+        guard !Task.isCancelled else { return .cancelled }
+        // Once committed, keep the bounded quit/open pair together even
+        // if the session ends. Only the subsequent status poll is cancellable.
+        let failure = await Task { @MainActor [processes] () -> RelaunchOutcome? in
+            guard processes.isRunning(main) else { return .instanceChanged }
+            guard processes.runningInstances(bundleId: bundleId).count == 1 else { return .multipleInstances }
+            let quit = await processes.terminateAndWait(instances, timeout: Self.quitTimeout)
+            guard quit, processes.runningInstances(bundleId: bundleId).isEmpty else { return .stillRunning }
+            do {
+                try await processes.launch(bundleId: bundleId, arguments: ChromiumFlags.required + extra)
+                return nil
+            } catch {
+                Log.error("browser launch failed (code \((error as NSError).code))")
+                return .launchFailed(error.localizedDescription)
+            }
+        }.value
+        if let failure { return failure }
+        guard !Task.isCancelled else { return .cancelled }
         let started: Bool
         do {
             started = try await processes.waitUntilRunning(bundleId: bundleId, timeout: Self.startTimeout)

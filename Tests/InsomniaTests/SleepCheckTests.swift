@@ -222,7 +222,7 @@ final class SleepCheckTests: XCTestCase {
     /// the runner holds `sudo pmset -a disablesleep 1` just before it
     /// launches. Nothing checks again after the journal write, so the set
     /// runs. The end, queued behind the check, then sets the bit back to 0
-    /// and clears the journal. The real guard and runner run here, on
+    /// and verifies it before clearing the journal. The guard and runner use
     /// scripted `sudo` and `pmset`.
     func testAnEndAskedForAsTheSetLaunchesRestoresSleepAfterIt() async throws {
         for reason in [EndReason.user, .quit] {
@@ -245,7 +245,7 @@ final class SleepCheckTests: XCTestCase {
             await check.value
             let outcome = await end.value
             XCTAssertEqual(outcome, .restored, "\(reason)")
-            XCTAssertEqual(Array(try pmset.calls().dropFirst(before)), ["-g", "-g", "-a disablesleep 1", "-g", "-a disablesleep 0"], "\(reason)")
+            XCTAssertEqual(Array(try pmset.calls().dropFirst(before)), ["-g", "-g", "-a disablesleep 1", "-g", "-a disablesleep 0", "-g"], "\(reason)")
             XCTAssertEqual(pmset.bit, "0", "\(reason): sleep restored")
             XCTAssertEqual(try h.store.loadState(), .clean, "\(reason)")
             XCTAssertFalse(m.isActive, "\(reason)")

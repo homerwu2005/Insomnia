@@ -57,7 +57,7 @@ final class RecoveryScriptTests: XCTestCase {
         let result = try fx.run(script)
 
         XCTAssertEqual(result.status, 0, result.stderr + fx.log())
-        XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 2 < 4242 \(started) 17 \(fx.bootUUID)"])
+        XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 6 < 4242 \(started) 17 \(fx.bootUUID)"])
         XCTAssertEqual((try fx.stateJSON()["frozenProcesses"] as? [Any])?.count, 0)
         XCTAssertFalse(fx.exists(fx.session))
     }
@@ -198,7 +198,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(fx.calls(), [
             "sudo -n \(fx.fakePmset) -a disablesleep 0",
             "sudo -n \(fx.fakePmset) -b lowpowermode 0",
-            "Insomnia --resume-frozen 2 < 4242 \(started) 17 \(fx.bootUUID)",
+            "Insomnia --resume-frozen 6 < 4242 \(started) 17 \(fx.bootUUID)",
         ], "an entry with microseconds is resumed by the app binary, never by ps and kill")
         let s = try fx.stateJSON()
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, false)
@@ -225,7 +225,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertNotEqual(r.status, 0)
         XCTAssertEqual(fx.calls(), [
             "sudo -n \(fx.fakePmset) -a disablesleep 0",
-            "Insomnia --resume-frozen 2 < 111 \(started) 1 \(fx.bootUUID); 222 \(started) 2 \(fx.bootUUID)",
+            "Insomnia --resume-frozen 6 < 111 \(started) 1 \(fx.bootUUID); 222 \(started) 2 \(fx.bootUUID)",
         ], "both entries in one call, no ps and no kill")
         let s = try fx.stateJSON()
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, false, "an unrelated stuck pid must not hold sleep disabled")
@@ -866,7 +866,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.exists(fx.session))
         let moved = try movedAsideSessions()
         XCTAssertEqual(moved.count, 1, "\(moved)")
-        XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(moved[0]), encoding: .utf8), json, "bytes kept as they were")
+        XCTAssertEqual(try String(contentsOf: fx.home.appendingPathComponent(try XCTUnwrap(moved.first)), encoding: .utf8), json, "bytes kept as they were")
         XCTAssertTrue(fx.log().contains("startedAt is missing"), fx.log())
         XCTAssertTrue(fx.log().contains("extensions is missing"), fx.log())
     }
@@ -3781,7 +3781,7 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.backstop)
 
         XCTAssertEqual(r.status, 0, r.stderr)
-        XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 2 < 5101 \(started) 0 \(fx.bootUUID)"])
+        XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 6 < 5101 \(started) 0 \(fx.bootUUID)"])
     }
 
     /// Before making its private answer directory, backstop.sh clears only
@@ -3968,7 +3968,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertNotEqual(r.status, 0, "the one-second entry is kept for the app")
         XCTAssertEqual(fx.calls(), [
             "ps -o lstart=,stat=,uid= -p 5109",
-            "Insomnia --resume-frozen 2 < 5108 \(started) 8 \(fx.bootUUID)",
+            "Insomnia --resume-frozen 6 < 5108 \(started) 8 \(fx.bootUUID)",
         ])
         XCTAssertEqual((try fx.stateJSON()["frozenProcesses"] as? [[String: Any]])?.map { $0["pid"] as? Int }, [5109])
         XCTAssertTrue(fx.log().contains("pid 5109 has only a one-second identity"), fx.log())
@@ -3999,7 +3999,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertNotEqual(r.status, 0)
         XCTAssertEqual(fx.calls(), [
             "ps -o lstart=,stat=,uid= -p 5204",
-            "Insomnia --resume-frozen 2 < 5201 \(started) 1 \(fx.bootUUID); 5203 \(started) 3 \(fx.bootUUID); 5205 \(started) 5 \(fx.bootUUID); 5206 \(started) 6 \(fx.bootUUID)",
+            "Insomnia --resume-frozen 6 < 5201 \(started) 1 \(fx.bootUUID); 5203 \(started) 3 \(fx.bootUUID); 5205 \(started) 5 \(fx.bootUUID); 5206 \(started) 6 \(fx.bootUUID)",
         ])
         let frozen = try XCTUnwrap(try fx.stateJSON()["frozenProcesses"] as? [[String: Any]])
         XCTAssertEqual(frozen.map { $0["pid"] as? Int }, [5201, 5202, 5205], "journal order, not settle order")
@@ -4027,7 +4027,7 @@ final class RecoveryScriptTests: XCTestCase {
         """)
         fx.setMode("insomnia", "hang")
 
-        let r = try fx.run(fx.backstop)
+        let r = try fx.run(try backstop(commandTimeout: 1))
 
         XCTAssertNotEqual(r.status, 0)
         let frozen = try XCTUnwrap(try fx.stateJSON()["frozenProcesses"] as? [[String: Any]])
@@ -4051,7 +4051,7 @@ final class RecoveryScriptTests: XCTestCase {
         try writeMicrosecondEntry(pid: 5303, started: 1_789_388_423, micros: 3)
         fx.setMode("insomnia", "hang")
 
-        let r = try fx.run(fx.backstop, ignoringTerm: true)
+        let r = try fx.run(try backstop(commandTimeout: 1), ignoringTerm: true)
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5303)
@@ -4084,7 +4084,7 @@ final class RecoveryScriptTests: XCTestCase {
             fx.clearCalls()
             let r = try run()
             XCTAssertEqual(r.status, 0, r.stderr + fx.log())
-            XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 2 < 5304 1789388423 4 \(fx.bootUUID)"])
+            XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 6 < 5304 1789388423 4 \(fx.bootUUID)"])
             let fd9 = try String(contentsOf: fx.root.appendingPathComponent("insomnia.fd9"), encoding: .utf8)
             XCTAssertEqual(fd9.trimmingCharacters(in: .whitespacesAndNewlines), String(lockInode), "the binary did not get the lock on fd 9")
         }
@@ -4335,7 +4335,7 @@ final class RecoveryScriptTests: XCTestCase {
         fx.setMode("sudo", "hang")
         let started = Date()
 
-        let r = try fx.run(fx.backstop)
+        let r = try fx.run(try backstop(commandTimeout: 1))
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertLessThan(Date().timeIntervalSince(started), 8, "two 1 s timeouts, not two hung commands")
@@ -4353,7 +4353,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "hang")
-        XCTAssertNotEqual(try fx.run(fx.backstop).status, 0)
+        XCTAssertNotEqual(try fx.run(try backstop(commandTimeout: 1)).status, 0)
         fx.setMode("sudo", "ok")
         fx.clearCalls()
 
@@ -4434,7 +4434,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ignore-term")
 
-        let r = try fx.run(fx.backstop)
+        let r = try fx.run(try backstop(commandTimeout: 1))
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertNil(fx.commandEnded(), "the script returned while the command was still alive (it has not been released)")
@@ -4467,7 +4467,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ignore-term")
 
-        let r = try fx.run(fx.backstop)
+        let r = try fx.run(try backstop(commandTimeout: 1))
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertNil(fx.commandEnded(), "the script returned while the first command was still alive (not released)")
@@ -4508,7 +4508,7 @@ final class RecoveryScriptTests: XCTestCase {
         echo "captured rc=$rc"
         """#, to: capture)
 
-        let r = try fx.run(capture, [fx.backstop.path])
+        let r = try fx.run(capture, [try backstop(commandTimeout: 1).path])
 
         XCTAssertNil(fx.commandEnded(), "the capture got EOF while the command was still alive (not released): \(r.stdout) \(r.stderr)")
         XCTAssertTrue(r.stdout.contains("captured rc=1"), r.stdout + r.stderr)
@@ -4528,7 +4528,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "closes-fd9")
 
-        let r = try fx.run(fx.backstop)
+        let r = try fx.run(try backstop(commandTimeout: 1))
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertNil(fx.commandEnded(), "the script returned while the command was still alive (not released)")
@@ -4573,7 +4573,7 @@ final class RecoveryScriptTests: XCTestCase {
         try String(sentinel.pid).write(to: fx.root.appendingPathComponent("sentinel.pid"), atomically: true, encoding: .utf8)
         fx.setMode("sudo", "status-delayed")
 
-        let r = try fx.run(fx.backstop)
+        let r = try fx.run(try backstop(commandTimeout: 1))
 
         XCTAssertEqual(r.status, 1, r.stderr + fx.log())
         XCTAssertFalse(sentinel.hasExited, "the pid read from the .pid file was signaled")
@@ -4796,7 +4796,7 @@ final class RecoveryScriptTests: XCTestCase {
         try fx.writePreviousApp()
         try "trusted".write(to: fx.plist, atomically: true, encoding: .utf8)
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
-        fx.setMode("sudo", "fail")          // pmset undo fails; `sudo -n -l` still passes
+        fx.setMode("sudo", "fail")          // pmset undo fails; `sudo -n -l -k` still passes
         fx.setMode("launchctl", "loaded")   // an older agent is loaded
 
         let r = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
@@ -6101,7 +6101,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.hungProcessGone("sudo", within: 0), "it stopped on SIGTERM before the run went on")
         XCTAssertNil(fx.commandEnded(), "it ended on SIGTERM, not by a release or the watchdog")
         XCTAssertTrue(try fx.lockIsFree())
-        XCTAssertEqual(calls.filter { $0 == "sudo -n -l /usr/bin/pmset -a disablesleep 1" }.count, 2, "\(calls)")
+        XCTAssertEqual(calls.filter { $0 == "sudo -n -l -k /usr/bin/pmset -a disablesleep 1" }.count, 2, "\(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("sudo -n \(fx.fakePmset)") }, "no recovery ran: \(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("launchctl") }, "\(calls)")
         XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous")
@@ -6125,14 +6125,14 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
         XCTAssertLessThan(elapsed, 30)
         let pid = try XCTUnwrap(fx.hungPid("sudo", within: 0))
-        XCTAssertTrue(r.stderr.contains("'sudo -n -l', which checks the rule, did not answer within 5s, so the rule in \(fx.sudoers.path) is not verified. It was sent SIGTERM and is still running as pid \(pid). It is not killed"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("'sudo -n -l -k', which checks the rule, did not answer within 5s, so the rule in \(fx.sudoers.path) is not verified. It was sent SIGTERM and is still running as pid \(pid). It is not killed"), r.stderr)
         XCTAssertTrue(r.stderr.contains("(or stop it with 'sudo kill \(pid)')"), r.stderr)
         XCTAssertFalse(r.stdout.contains("sudoers rule verified"), r.stdout)
         let calls = fx.calls()
         XCTAssertTrue(calls.contains("sudo SIGTERM"), "\(calls)")
         XCTAssertFalse(calls.contains("sudo FD9-OPEN"), "no lock is held before step 5: \(calls)")
         XCTAssertFalse(fx.hungProcessGone("sudo", within: 2), "sudo is never sent SIGKILL")
-        XCTAssertEqual(calls.filter { $0.hasPrefix("sudo -n -l") }, ["sudo -n -l /usr/bin/pmset -a disablesleep 1"], "the chain stops at the check that did not answer: \(calls)")
+        XCTAssertEqual(calls.filter { $0.hasPrefix("sudo -n -l -k") }, ["sudo -n -l -k /usr/bin/pmset -a disablesleep 1"], "the chain stops at the check that did not answer: \(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("pgrep") || $0.hasPrefix("osascript") || $0.hasPrefix("launchctl") }, "\(calls)")
         XCTAssertEqual(try fx.installedBinaryFirstLine(), "previous")
         XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "trusted")
@@ -7140,7 +7140,9 @@ private final class ScriptFixture {
 
     // Keep the short deadline for timeout tests. Multi-step journal tests
     // allow more time for the OS to launch fresh fake executables under load.
-    init(commandTimeout: Int = 1) throws {
+    // Leave headroom for spawning mock executables under load. Tests of
+    // short deadlines opt into their own 1 s budget explicitly.
+    init(commandTimeout: Int = 5) throws {
         root = fm.temporaryDirectory.appendingPathComponent("insomnia-script-tests-\(UUID().uuidString)", isDirectory: true)
         home = root.appendingPathComponent("home", isDirectory: true)
         bin = root.appendingPathComponent("bin", isDirectory: true)
@@ -7455,11 +7457,11 @@ private final class ScriptFixture {
         // Mode "auth-fail": the sudoers install (one root shell) fails like
         // a wrong password, and `-n` forms fail as unpermitted.
         // Mode "rule-not-effective": authentication passes and the rule is
-        // installed, but `sudo -n -l <pmset ...>` still says no. Mode
-        // "rule-gone-under-lock": `sudo -n -l` says yes while nobody holds
+        // installed, but `sudo -n -l -k <pmset ...>` still says no. Mode
+        // "rule-gone-under-lock": `sudo -n -l -k` says yes while nobody holds
         // the recovery lock and no while someone does, the way a rule removed
         // by an uninstall.sh that held the lock first answers to a run that
-        // then takes it. In mode "rule-check-hangs" `sudo -n -l` never
+        // then takes it. In mode "rule-check-hangs" `sudo -n -l -k` never
         // answers and ignores SIGTERM; in "rule-check-hangs-under-lock" it
         // never answers while the lock is held and stops on SIGTERM; in
         // "rule-check-ignores-term-under-lock" it never answers while the
@@ -7500,10 +7502,18 @@ private final class ScriptFixture {
         # command that is still alive (no file) from one that ended, and why.
         case "${1:-}" in
           -n) if [[ "${2:-}" == -l ]]; then
-                if [[ "$3" == -U ]]; then
+                [[ "$3" == -k ]] || exit 1
+                set -- -n -l "${@:4}"
+                if [[ "${3:-}" == -U ]]; then
                   [[ "$4" == "#\(uid)" && ! -e "\(legacyRule.path)" && -f "\(migrationBackup.path)" ]] || exit 1
                   [[ "$mode" != migration-fail ]] || exit 1
                   set -- -n -l "${@:5}"
+                fi
+                if [[ $# == 2 ]]; then
+                  echo '    (ALL : ALL) ALL'
+                  /usr/bin/sed -n '2,5s/^.*NOPASSWD:/    (root) NOPASSWD:/p' "\(sudoers.path)"
+                  if [[ "$mode" == password-override ]]; then echo '    (root) PASSWD: /usr/bin/pmset -a disablesleep 0'; fi
+                  exit 0
                 fi
                 case "$mode" in
                   auth-fail|rule-not-effective) exit 1 ;;
@@ -7516,7 +7526,7 @@ private final class ScriptFixture {
                 esac
               fi
               case "$mode" in
-                ok|migration-fail) exit 0 ;;
+                ok|migration-fail|password-override) exit 0 ;;
                 hang) exec /bin/sleep 60 ;;
                 ignore-term) trap '' TERM; deadline=$(( $(date +%s) + 60 ))
                   while [[ ! -e "\(r)/release" && -d "\(r)" && $(date +%s) -lt $deadline ]]; do /bin/sleep 0.1; done
@@ -7615,6 +7625,15 @@ private final class ScriptFixture {
         printf 'sudo REFUSED %s\\n' "$*" >> "\(calls)"; exit 1
         """)
         try writeFake("pmset", """
+        if [[ "$*" == "-g" ]]; then
+          case "$(cat "\(r)/pmset.mode" 2>/dev/null)" in
+            held) echo 'SleepDisabled 1' ;;
+            unreadable) echo 'unknown' ;;
+            fail) exit 1 ;;
+            *) echo 'SleepDisabled 0' ;;
+          esac
+          exit 0
+        fi
         printf 'pmset DIRECT %s\\n' "$*" >> "\(calls)"
         exit 99
         """)
@@ -8171,7 +8190,7 @@ private final class ScriptFixture {
         """
     }
 
-    /// Shell function for the fake sudo: a `sudo -n -l` that never answers.
+    /// Shell function for the fake sudo: a `sudo -n -l -k` that never answers.
     /// sudo is never sent SIGKILL, so unlike hangHere this one does not
     /// wait for it. `hang_on_term stop` logs "sudo SIGTERM" and exits on
     /// SIGTERM, the way sudo ends a policy check. `hang_on_term ignore` logs
@@ -9420,6 +9439,45 @@ extension RecoveryScriptTests {
             XCTAssertFalse(f.exists(f.migrationBackup))
             XCTAssertFalse(f.exists(f.legacyRule))
             XCTAssertEqual(f.exists(f.sudoers), installing)
+        }
+    }
+
+    func testPasswordOverrideStopsInstallBeforeMigration() throws {
+        try fx.prepareInstall()
+        fx.setMode("sudo", "password-override")
+        try fx.grant(fx.uid).write(to: fx.legacyRule, atomically: true, encoding: .utf8)
+        let result = try fx.run(fx.installRedirected)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(fx.calls().contains("sudo -n -l -k"))
+        XCTAssertFalse(fx.calls().contains("sudo migrate-rules"))
+        XCTAssertTrue(fx.exists(fx.legacyRule))
+    }
+
+    func testUnconfirmedSleepRestoreRetainsClaim() throws {
+        let script = try backstop(commandTimeout: 5)
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
+        for mode in ["held", "unreadable", "fail", "ok"] {
+            fx.setMode("pmset", mode)
+            let result = try fx.run(script)
+            XCTAssertEqual(result.status == 0, mode == "ok", fx.log())
+            let journal = try fx.stateJSON()
+            XCTAssertEqual(journal["sleepDisabledByUs"] as? Bool, mode != "ok")
+            XCTAssertEqual(journal["sleepRestorePendingVerification"] as? Bool, mode == "ok" ? nil : true)
+        }
+        XCTAssertEqual(fx.calls().filter { $0.hasSuffix("disablesleep 0") }.count, 1)
+    }
+
+    func testImpossibleFutureSessionsCannotDelayRecovery() throws {
+        let now = Date()
+        for span in [-60.0, 366 * 86400.0, 3600.0] {
+            let end = now.addingTimeInterval(span > 86400 ? span : 7200)
+            let start = end.addingTimeInterval(-span)
+            try Store.makeEncoder().encode(Session(startedAt: start, endsAt: end)).write(to: fx.session)
+            try fx.writeState(Self.compactCleanJournal)
+            let result = try fx.run(fx.backstop)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            XCTAssertFalse(fx.exists(fx.session))
+            XCTAssertTrue(fx.log().contains("invalid session time range"))
         }
     }
 

@@ -73,6 +73,7 @@ Session {
 
 RuntimeState {                // everything Insomnia changed and must undo
   sleepDisabledByUs:  Bool
+  sleepRestorePendingVerification: Bool // optional on disk, defaults to false
   lowPowerSetByUs:    Bool
   frozenProcesses:    [{pid, startedAt, startedAtMicros, bootSession}]
   savedAudioOutputs:  [{deviceUID, name?, volume, noVolume?, muted, saveID?}]  // each output device a lid close muted, with what it had; saveID is a UUID drawn for each save; empty when mute is off or every device is restored
@@ -155,7 +156,11 @@ recovery; newly written journals use `frozenProcesses`.
   verified live.
 - Session end (timer, End session, Quit, battery floor, thermal critical):
   `sudo pmset -a disablesleep 0`, undo every RuntimeState entry, delete
-  session, notify.
+  session, notify. Clear the sleep claim only after `pmset -g` reports
+  `SleepDisabled 0`. If the write succeeds but the readback fails,
+  persist `sleepRestorePendingVerification`. Automatic retries check
+  the value again without repeating the write. A new sleep claim resets
+  that marker.
 - An end that cannot finish stays pending until a retry finishes it. One
   that changed nothing (a busy recovery lock, an unreadable state.json, a
   `sudo pmset` still holding the lock) leaves the session active. While an
@@ -181,7 +186,12 @@ recovery; newly written journals use `frozenProcesses`.
   is taken back, because the app is not running, and a request older than
   5 s when the app reads it is dropped. Requests and replies more than
   1 s ahead of the local clock are rejected after a clock rollback. A
-  reply older than 60 s cannot confirm a command. At startup and on each
+  reply older than 60 s cannot confirm a command. The app uses a
+  continuous clock to reject commands that waited 60 s after claim.
+  A start checks again after waiting for the recovery lock. End commits
+  when it invalidates pending starts and releases the display hold.
+  In-progress changes finish even after a client timeout. Check status
+  before retrying an unconfirmed action. At startup and on each
   request batch the watcher removes only replies outside that time window.
   A CLI caller can still collect a recent reply after an app restart. In protocol version 2, `status` asks the running app for
   the active session, Workday waiting, startup in progress, a failed start
@@ -773,7 +783,9 @@ last held while it was on was the battery or thermal floor, not the lid.
     truncated or invalid UTF-8 arguments stop the operation before quit.
     Only status scans may fall back to whitespace-split `ps` output.
     Process identity must still match the original `NSRunningApplication`
-    and kernel start time. The quit request goes to that original object.
+    and kernel start time. Require the PID and start time recorded when
+    building the menu. Flag detection and profile selection stop at `--`.
+    The quit request goes to that original object.
     After the quit request Insomnia waits up
     to 10 s, then reads the running list again: any instance still there
     means nothing is launched, and the notification says the browser may
@@ -781,9 +793,9 @@ last held while it was on was the battery or thermal floor, not the lid.
     After `open` returns 0 the running list is polled for up to 5 s; a
     browser not running by then is reported too. A session that ends during
     that wait cancels it at once and nothing is reported, since the user
-    ended the session. The 10 s quit wait does not stop on a cancel, so a
-    relaunch whose session ended during it reports nothing either when the
-    wait is over. Only the newest relaunch of a browser reports, so one
+    ended the session. Once committed, the quit and open steps finish
+    together across cancellation. A failure then still triggers a
+    notification without changing the next session's menu. Only the newest relaunch of a browser reports, so one
     that a newer relaunch of the same browser overtook reports nothing
     either. Every other outcome short of a relaunch is a "Browser not
     relaunched" notification naming the browser, and the same text stays
@@ -957,7 +969,10 @@ Reconcile runs at every Insomnia launch:
    restored as with no session. `backstop.sh` does the same once the journal
    is clean. A session file that decodes as JSON but lacks a key or type
    the `Session` decoder needs (`startedAt`, `endsAt`, `extensions`) is not
-   a session either; `backstop.sh` checks the same keys and types. The app
+   a session either. Swift and `backstop.sh` also require a positive
+   duration of at most 365 days and a start no more than five minutes
+   ahead of the current time. Lowering the configured maximum does
+   not shorten a session already on disk. The app
    and both scripts read a date in one form only: `2027-01-15T08:00:00Z`,
    as Store writes it, or the same with an offset such as `+02:00` in place
    of `Z`, in whole seconds, naming a date and time that exist, years 1970
@@ -1065,10 +1080,10 @@ Backstop, independent of the app:
   app's path. It checks ownership and the bundle identifier before
   moving the backup. Stopped installers' staging directories are removed
   only when empty after cleaning recognized bundles. Right after taking the
-  lock it checks the sudoers rule again with `sudo -n -l` for each of the
+  lock it checks the sudoers rule again with `sudo -n -l -k` for each of the
   four commands and stops if it no longer holds: an uninstall.sh that took
   the lock first removes the rule and leaves no journal, so the recovery
-  alone would pass. Under the lock every `sudo -n -l`, `pgrep`, `launchctl`
+  alone would pass. Under the lock every `sudo -n -l -k`, `pgrep`, `launchctl`
   and `codesign --verify` call has a 30 s limit (the sudoers check before
   the lock has it too). A supervising process enforces it, even if the
   installer is killed while it waits, and the call keeps fd 9, so the lock
@@ -1144,7 +1159,8 @@ Backstop, independent of the app:
   notifies; otherwise it says the command has exited, or that the pid
   cannot be confirmed, and names no process to stop. An end, lid close or
   lid open refused meanwhile is recorded at the refusal. An undo
-  (`disablesleep 0`, `lowpowermode 0`) that exits 0 is confirmed: its
+  that exits 0 still requires a confirmed zero for `disablesleep 0`.
+  For `lowpowermode 0` the successful exit suffices. The confirmed
   entry is cleared under the lock before the lock is released, and a
   display write owed for the end of the mode is done then. If the journal
   cannot be read or written then, the entry stays, the undo runs again,

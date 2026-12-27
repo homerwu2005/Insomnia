@@ -47,7 +47,11 @@ single instance are fine. Insomnia checks for other instances before and
 after reading the process arguments. It carries over the profile options
 with spaces and quotes intact. If it cannot read the full argument list
 or verify the process identity, it leaves the browser open and explains why.
-The status scan can still use `ps` output, which loses argument boundaries.
+The menu captures the process ID and kernel start time. If the browser
+restarts before confirmation, reopen the menu to select the new instance.
+Insomnia ignores arguments after a standalone `--` when detecting flags
+or carrying over profile options. Only the status scan can use flattened
+`ps` output.
 If the browser has not quit after 10 s, nothing is launched, and a notification says
 so: a second copy beside the first would be worse than a throttled one. The
 quit request stands, so a browser that closes later has to be opened again by
@@ -55,8 +59,10 @@ hand. After `open` returns, Insomnia waits up to 5 s for the browser to show up
 as running and notifies if it does not. Each of these reasons also stays in the
 right-click menu as a warning line, one per browser, until that browser's next
 relaunch or the next session, so it is there even with notifications off. A
-relaunch that ends after its session ended, or after a newer relaunch of the
-same browser started, reports nothing. This is not a guarantee that every web
+session ending before the quit cancels the request. Once the quit is
+committed, Insomnia completes the quit and open steps even if the session
+ends. A failure at that point still triggers a notification, without adding
+a warning to a new session. Only the latest attempt for each browser reports. This is not a guarantee that every web
 app will keep working while the lid is closed.
 
 ## Configuration and privacy

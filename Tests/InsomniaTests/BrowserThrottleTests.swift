@@ -20,6 +20,12 @@ final class BrowserThrottleTests: XCTestCase {
         XCTAssertTrue(ChromiumFlags.hasBothFlags(args: "\(chrome) --disable-renderer-backgrounding --foo=bar --disable-backgrounding-occluded-windows\n"))
     }
 
+    func testSwitchTerminatorStopsDetectionAndProfileCopy() {
+        let args = [chrome, "--profile-directory=Work", "--", "--user-data-dir=/tmp/ignored"] + ChromiumFlags.required
+        XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: args))
+        XCTAssertEqual(ChromiumFlags.preservedArgs(argv: args), ["--profile-directory=Work"])
+    }
+
     func testOneFlagIsNotEnough() {
         XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome, "--disable-backgrounding-occluded-windows"]))
         XCTAssertFalse(ChromiumFlags.hasBothFlags(argv: [chrome, "--disable-renderer-backgrounding"]))
@@ -159,7 +165,7 @@ final class BrowserThrottleTests: XCTestCase {
             [chrome, "--user-data-dir=/tmp/p", "--profile-directory=Work", "--no-first-run"]
         }, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .relaunched)
         XCTAssertTrue(processes.quitRequests.first?.first === original)
@@ -182,7 +188,7 @@ final class BrowserThrottleTests: XCTestCase {
             [chrome, profile, "--profile-directory=Profile 2", "--no-first-run"]
         }, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .relaunched)
         XCTAssertEqual(
@@ -191,24 +197,31 @@ final class BrowserThrottleTests: XCTestCase {
         )
     }
 
-    /// M13: cancelling while the quit wait is held ends the relaunch with
-    /// `.cancelled` and never launches the browser.
     @MainActor
-    func testCancellationDuringQuitWaitDoesNotLaunch() async {
+    func testReplacementWithReusedPIDIsNotQuit() async {
+        let processes = FakeBrowserProcesses(pids: [42])
+        let browser = throttle(args: chrome, processes: processes)
+        processes.exit(pid: 42)
+        processes.start(pid: 42)
+        let result = await browser.relaunchUnthrottled(.confirmedChrome)
+        XCTAssertEqual(result, .instanceChanged)
+        XCTAssertTrue(processes.quitRequests.isEmpty)
+    }
+
+    @MainActor
+    func testCancellationDuringQuitWaitStillOpensBrowser() async {
         let processes = FakeBrowserProcesses(pids: [42])
         processes.holdsNextQuit = true
         let throttle = throttle(args: chrome, processes: processes)
 
-        let relaunch = Task { await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome") }
+        let relaunch = Task { await throttle.relaunchUnthrottled(.confirmedChrome) }
         await fulfillment(of: [processes.insideQuitWait], timeout: 60)
-        let started = Date()
         relaunch.cancel()
+        processes.releaseQuit()
         let outcome = await relaunch.value
-
         XCTAssertEqual(outcome, .cancelled)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the cancelled quit wait did not end promptly")
         XCTAssertEqual(processes.terminated, [[42]])
-        XCTAssertEqual(processes.launches.count, 0)
+        XCTAssertEqual(processes.launches.count, 1)
         XCTAssertEqual(processes.startWaits, [])
     }
 
@@ -277,7 +290,7 @@ final class BrowserThrottleTests: XCTestCase {
         processes.quits = false
         let throttle = throttle(args: chrome, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .stillRunning)
         XCTAssertEqual(processes.terminated, [[42]])
@@ -292,7 +305,7 @@ final class BrowserThrottleTests: XCTestCase {
         processes.pidsAfterQuit = [77]
         let throttle = throttle(args: chrome, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .stillRunning)
         XCTAssertEqual(processes.launches.count, 0)
@@ -306,14 +319,14 @@ final class BrowserThrottleTests: XCTestCase {
         let failing = FakeBrowserProcesses(pids: [42])
         let throttle = BrowserThrottle(argvReader: { _ in throw BrowserProcessError(detail: "ps timed out") }, processes: failing)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .argumentsUnreadable("ps timed out"))
         XCTAssertEqual(failing.terminated.count, 0)
         XCTAssertEqual(failing.launches.count, 0)
 
         let empty = FakeBrowserProcesses(pids: [42])
-        let outcomeOfEmpty = await BrowserThrottle(argvReader: { _ in [] }, processes: empty).relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcomeOfEmpty = await BrowserThrottle(argvReader: { _ in [] }, processes: empty).relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcomeOfEmpty, .argumentsUnreadable("complete argv unavailable"))
         XCTAssertEqual(empty.terminated.count, 0)
@@ -325,7 +338,7 @@ final class BrowserThrottleTests: XCTestCase {
         let processes = FakeBrowserProcesses(pids: [])
         let throttle = throttle(args: chrome, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .notRunning)
         XCTAssertEqual(processes.terminated.count, 0)
@@ -340,7 +353,7 @@ final class BrowserThrottleTests: XCTestCase {
         processes.launchFailure = "LSOpenURLsWithRole() failed with error -10810"
         let throttle = throttle(args: chrome, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .launchFailed("LSOpenURLsWithRole() failed with error -10810"))
         XCTAssertEqual(processes.terminated, [[42]])
@@ -357,7 +370,7 @@ final class BrowserThrottleTests: XCTestCase {
         processes.startWait = .neverAppears
         let throttle = throttle(args: chrome, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .didNotStart)
         XCTAssertEqual(processes.terminated, [[42]])
@@ -376,7 +389,7 @@ final class BrowserThrottleTests: XCTestCase {
         processes.startWait = .pollsUntilCancelled
         let throttle = throttle(args: chrome, processes: processes)
 
-        let relaunch = Task { await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome") }
+        let relaunch = Task { await throttle.relaunchUnthrottled(.confirmedChrome) }
         await fulfillment(of: [processes.insideStartWait], timeout: 60)
         let checksAtCancel = processes.startChecks
         relaunch.cancel()
@@ -446,7 +459,7 @@ final class BrowserThrottleTests: XCTestCase {
             return ["/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"]
         }, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .argumentsUnreadable("pid 42 exited while they were read, or could not be checked"))
         XCTAssertEqual(processes.terminated, [])
@@ -467,7 +480,7 @@ final class BrowserThrottleTests: XCTestCase {
             return [chrome]
         }, processes: processes)
 
-        let outcome = await throttle.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
         XCTAssertEqual(outcome, .argumentsUnreadable("the start time of pid 42 could not be read to check them"))
         XCTAssertEqual(reads.value, 0)
@@ -514,7 +527,7 @@ final class BrowserThrottleTests: XCTestCase {
         )
         let status = await browser.scan(config: Config())
         XCTAssertEqual(status.first?.unthrottled, true)
-        let outcome = await browser.relaunchUnthrottled(bundleId: "com.google.Chrome")
+        let outcome = await browser.relaunchUnthrottled(.confirmedChrome)
         XCTAssertEqual(outcome, .argumentsUnreadable("complete argv unavailable"))
         XCTAssertTrue(processes.quitRequests.isEmpty)
         XCTAssertTrue(processes.launches.isEmpty)
@@ -528,7 +541,7 @@ final class BrowserThrottleTests: XCTestCase {
                 if late { await MainActor.run { _ = processes.start(bundleId: "com.google.Chrome", pid: 43) } }
                 return [chrome]
             }, processes: processes)
-            let outcome = await browser.relaunchUnthrottled(bundleId: "com.google.Chrome")
+            let outcome = await browser.relaunchUnthrottled(.confirmedChrome)
             XCTAssertEqual(outcome, .multipleInstances)
             XCTAssertTrue(processes.quitRequests.isEmpty)
             XCTAssertTrue(processes.launches.isEmpty)
@@ -785,4 +798,9 @@ final class FakeBrowserProcesses: BrowserProcessControlling {
             }
         }
     }
+}
+
+extension ThrottledBrowser {
+    static let confirmedChrome = ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome", pid: 42,
+        identity: ProcessIdentity(startedAt: 0, startedAtMicros: 0, bootSession: "fake"))
 }

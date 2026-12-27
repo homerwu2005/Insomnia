@@ -288,11 +288,11 @@ move_bundle() { # from to
 # Whether sudo grants the four pmset commands of the rule without a
 # password: 0 when it does, 124 when a check did not answer within
 # CALL_TIMEOUT_SECONDS and stopped on SIGTERM, 125 when it did not stop and
-# is still running (BOUNDED_PID), 1 otherwise. `sudo -n -l <command>` checks
+# is still running (BOUNDED_PID), 1 otherwise. `sudo -n -l -k <command>` checks
 # the rule without running pmset (nothing on the machine changes).
 pmset_rule_check() { # pmset arguments
   local rc=0
-  bounded "$SUDO" -n -l /usr/bin/pmset "$@" || rc=$?
+  bounded "$SUDO" -n -l -k /usr/bin/pmset "$@" || rc=$?
   if (( rc == 0 || rc == 124 || rc == 125 )); then return "$rc"; fi
   return 1
 }
@@ -300,11 +300,38 @@ pmset_rule_check() { # pmset arguments
 sudo_alive_note() {
   printf "It was sent SIGTERM and is still running as pid %s. It is not killed, because killing sudo could leave what it runs as root behind" "${BOUNDED_PID:-?}"
 }
+# Ignore cached credentials. A successful list query alone may be due
+# to a different grant. Require explicit entries for all four commands,
+# rejecting subsequent password-only overrides. Never log the policy.
+CHECK_GRANTS='
+  BEGIN {
+    for (i=0; i<=1; i++) {
+      wanted["/usr/bin/pmset -a disablesleep " i]=1
+      wanted["/usr/bin/pmset -b lowpowermode " i]=1
+    }
+  }
+  /^[[:space:]]*[(](root|ALL)([[:space:]]*:[^)]*)?[)]/ {
+    sub(/^[^(]*[(][^)]*[)][[:space:]]*/, "")
+    exempt = ($1 == "NOPASSWD:")
+    sub(/^(NOPASSWD|PASSWD):[[:space:]]*/, "")
+    if ($0 in wanted) allowed[$0]=exempt
+    else if (!exempt && ($0 ~ /(^|[ ,])ALL([ ,]|$)/ || $0 ~ /pmset/))
+      for (cmd in wanted) allowed[cmd]=0
+  }
+  END { for (cmd in wanted) if (!allowed[cmd]) exit 1 }
+'
+check_listed_grants() {
+  local rc=0
+  bounded "$SUDO" -n -l -k || rc=$?
+  if (( rc == 124 || rc == 125 )); then return "$rc"; fi
+  (( rc == 0 )) && /usr/bin/awk "$CHECK_GRANTS" <<< "$BOUNDED_OUTPUT"
+}
 pmset_rule_effective() {
   pmset_rule_check -a disablesleep 1 \
     && pmset_rule_check -a disablesleep 0 \
     && pmset_rule_check -b lowpowermode 1 \
-    && pmset_rule_check -b lowpowermode 0
+    && pmset_rule_check -b lowpowermode 0 \
+    && check_listed_grants
 }
 
 # Kong's Insomnia API client runs an executable named Insomnia too, so
@@ -505,10 +532,10 @@ pmset_rule_effective || rule_rc=$?
 if (( rule_rc == 0 )); then
   echo "sudoers rule verified"
 elif (( rule_rc == 124 )); then
-  echo "'sudo -n -l', which checks the rule, did not answer within ${CALL_TIMEOUT_SECONDS}s, so the rule in $SUDOERS is not verified. The app (with backstop.sh) and the LaunchAgent were not touched; rerun once sudo answers." >&2
+  echo "'sudo -n -l -k', which checks the rule, did not answer within ${CALL_TIMEOUT_SECONDS}s, so the rule in $SUDOERS is not verified. The app (with backstop.sh) and the LaunchAgent were not touched; rerun once sudo answers." >&2
   exit 1
 elif (( rule_rc == 125 )); then
-  echo "'sudo -n -l', which checks the rule, did not answer within ${CALL_TIMEOUT_SECONDS}s, so the rule in $SUDOERS is not verified. $(sudo_alive_note). The app (with backstop.sh) and the LaunchAgent were not touched; rerun once it has ended (or stop it with 'sudo kill ${BOUNDED_PID:-<pid>}')." >&2
+  echo "'sudo -n -l -k', which checks the rule, did not answer within ${CALL_TIMEOUT_SECONDS}s, so the rule in $SUDOERS is not verified. $(sudo_alive_note). The app (with backstop.sh) and the LaunchAgent were not touched; rerun once it has ended (or stop it with 'sudo kill ${BOUNDED_PID:-<pid>}')." >&2
   exit 1
 else
   echo "'sudo -n pmset' is still not permitted; check $SUDOERS. The app (with backstop.sh) and the LaunchAgent were not touched." >&2
@@ -713,7 +740,7 @@ pmset_rule_effective || rule_rc=$?
 if (( rule_rc == 124 )); then
   "$CAT" >&2 <<FAIL
 
-Install stopped: 'sudo -n -l', which checks the rule in $SUDOERS again now that
+Install stopped: 'sudo -n -l -k', which checks the rule in $SUDOERS again now that
 this run holds the recovery lock, did not answer within ${CALL_TIMEOUT_SECONDS}s. The check
 stopped on SIGTERM and this run exits, which lets go of the lock, so the app and
 the LaunchAgent's backstop can take it again and undo a session left over. The
@@ -724,7 +751,7 @@ FAIL
 elif (( rule_rc == 125 )); then
   "$CAT" >&2 <<FAIL
 
-Install stopped: 'sudo -n -l', which checks the rule in $SUDOERS again now that
+Install stopped: 'sudo -n -l -k', which checks the rule in $SUDOERS again now that
 this run holds the recovery lock, did not answer within ${CALL_TIMEOUT_SECONDS}s. $(sudo_alive_note).
 It keeps the recovery lock until it ends, so until then the app cannot start a
 session and the LaunchAgent's backstop cannot undo one. If it does not end by
@@ -788,14 +815,16 @@ MIGRATE_RULE='
   if [ ! -e "$backup" ]; then /bin/mv -n "$legacy" "$backup"; fi
   [ ! -e "$legacy" ] && matches "$backup" || exit 1
   for args in "-a disablesleep 1" "-a disablesleep 0" "-b lowpowermode 1" "-b lowpowermode 0"; do
-    "$sudo" -n -l -U "#$uid" /usr/bin/pmset $args >/dev/null || exit 1
+    "$sudo" -n -l -k -U "#$uid" /usr/bin/pmset $args >/dev/null || exit 1
   done
+  policy="$("$sudo" -n -l -k -U "#$uid")" || exit 1
+  printf "%s\n" "$policy" | /usr/bin/awk "$6" || exit 1
   /bin/rm -f "$backup"
   trap - EXIT
 '
 if [[ -e "$LEGACY_SUDOERS" || -L "$LEGACY_SUDOERS" || -e "$migrating" || -L "$migrating" ||
       ! -x "${SUDOERS%/*}" ]]; then
-  if ! bounded "$SUDO" /bin/sh -c "$MIGRATE_RULE" sh "$SUDOERS" "$LEGACY_SUDOERS" "$migrating" "$UID_NUM" "$SUDO"; then
+  if ! bounded "$SUDO" /bin/sh -c "$MIGRATE_RULE" sh "$SUDOERS" "$LEGACY_SUDOERS" "$migrating" "$UID_NUM" "$SUDO" "$CHECK_GRANTS"; then
     echo "Could not confirm the new grant independently. Check $LEGACY_SUDOERS and $migrating before retrying. The app and agent were not replaced." >&2
     exit 1
   fi

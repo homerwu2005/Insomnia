@@ -121,7 +121,7 @@ final class IntegrationWiringTests: XCTestCase {
         XCTAssertEqual(processes.launches.count, 0)
     }
 
-    private static let chrome = ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")
+    private static let chrome = ThrottledBrowser.confirmedChrome
 
     /// Notifications can be off for Insomnia, so the reason a relaunch
     /// stopped short is also a warning line in the menu, built the way the
@@ -180,9 +180,9 @@ final class IntegrationWiringTests: XCTestCase {
         await waiting.value
 
         processes.startWait = .appears
-        processes.start(pid: 43)
+        let next = processes.start(pid: 43)
         services.status.relaunchProblems["com.google.Chrome"] = "left by an earlier relaunch"
-        await services.relaunchUnthrottled(Self.chrome)
+        await services.relaunchUnthrottled(ThrottledBrowser(bundleId: Self.chrome.bundleId, name: "Chrome", pid: 43, identity: next.identity))
         XCTAssertEqual(services.status.relaunchProblems, [:])
         XCTAssertEqual(processes.launches.count, 2)
     }
@@ -233,7 +233,7 @@ final class IntegrationWiringTests: XCTestCase {
 
         processes.quits = true
         processes.launchFailure = "boom"
-        await services.relaunchUnthrottled(ThrottledBrowser(bundleId: "com.brave.Browser", name: "Brave"))
+        await services.relaunchUnthrottled(ThrottledBrowser(bundleId: "com.brave.Browser", name: "Brave", pid: 50, identity: processes.processes.last?.identity))
         processes.releaseQuit()
         await first.value
 
@@ -245,13 +245,9 @@ final class IntegrationWiringTests: XCTestCase {
         ])
     }
 
-    /// The session ends while a relaunch waits for the browser to quit.
-    /// `stop()` cancels the relaunch, but the wait for the quit goes on;
-    /// when it ends, its outcome belongs to a session that is over, so it
-    /// leaves no line, which a new session's menu would otherwise show,
-    /// and posts nothing.
+    /// A quit that times out can still take effect after the session.
     @MainActor
-    func testARelaunchWhoseSessionEndedDuringTheQuitWaitReportsNothing() async {
+    func testQuitTimeoutAfterSessionEndStillWarnsWithoutStaleMenu() async {
         let home = TempHome()
         defer { home.destroy() }
         let notifier = RecordingNotifier()
@@ -267,7 +263,7 @@ final class IntegrationWiringTests: XCTestCase {
         await relaunch.value
 
         XCTAssertEqual(processes.terminated, [[42]])
-        XCTAssertEqual(notifier.posts.map(\.body), [])
+        XCTAssertEqual(notifier.posts.map(\.title), ["Browser not relaunched"])
         XCTAssertEqual(services.status.relaunchProblems, [:])
     }
 

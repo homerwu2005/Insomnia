@@ -229,6 +229,26 @@ final class SessionCommandTests: XCTestCase {
         XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, true, "the entry stays journaled for the retry")
     }
 
+    func testExpiredEndDoesNotInvalidateActiveSession() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        await m.serve(SessionRequest(command: .end, id: "7-7", deadline: .now))
+        XCTAssertEqual(try reply("7-7")?.error, SessionCommand.expired)
+        XCTAssertTrue(m.isActive)
+    }
+
+    func testStartExpiresWhileWaitingForRecoveryLock() async throws {
+        let deadline = ContinuousClock.now + .milliseconds(100)
+        let m = h.makeManager(acquireRecoveryLock: { lock, timeout in
+            try await ContinuousClock().sleep(until: deadline)
+            return try await lock.acquire(timeout: timeout)
+        })
+        let result = await m.run(.start(seconds: 600), deadline: deadline)
+        XCTAssertEqual(result, SessionCommand.expired)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertTrue(h.guardFake.calls.isEmpty)
+    }
+
     func testServeAnswersInTheRequestsReplyFile() async throws {
         let m = h.makeManager()
         await m.serve(SessionRequest(command: .start(seconds: 60), id: "7-7"))
@@ -261,7 +281,8 @@ final class SessionCommandTests: XCTestCase {
         try drop("status", id: "7")
         watcher.start(paths: paths)
         defer { watcher.stop() }
-        XCTAssertEqual(requests, [SessionRequest(command: .status, id: "7")])
+        XCTAssertEqual(requests.map(\.id), ["7"])
+        XCTAssertEqual(requests.map(\.command), [.status])
         for dir in directories { XCTAssertTrue(exists(dir.appendingPathComponent("keep"))) }
         for id in ["1", "2", "3"] { XCTAssertTrue(exists(paths.sessionCommandRequest(id))) }
         XCTAssertFalse(exists(paths.sessionCommandRequest("6")))
@@ -290,7 +311,8 @@ final class SessionCommandTests: XCTestCase {
         try drop("start 60", id: "1-1", age: 2)
         watcher.consume()
 
-        XCTAssertEqual(got, [SessionRequest(command: .start(seconds: 60), id: "1-1"), SessionRequest(command: .end, id: "2-2")])
+        XCTAssertEqual(got.map(\.id), ["1-1", "2-2"])
+        XCTAssertEqual(got.map(\.command), [.start(seconds: 60), .end])
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("1-1")))
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("2-2")))
     }
@@ -307,7 +329,8 @@ final class SessionCommandTests: XCTestCase {
         try drop("start 60", id: "13", age: -3600)
         try drop("status", id: "14", age: -0.25)
         watcher.consume()
-        XCTAssertEqual(got, [SessionRequest(command: .status, id: "14")])
+        XCTAssertEqual(got.map(\.id), ["14"])
+        XCTAssertEqual(got.map(\.command), [.status])
         XCTAssertFalse(exists(reply))
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("13")))
     }
@@ -357,7 +380,8 @@ final class SessionCommandTests: XCTestCase {
         watcher.start(paths: h.home.paths)
         defer { watcher.stop() }
 
-        XCTAssertEqual(got, [SessionRequest(command: .end, id: "5-5")])
+        XCTAssertEqual(got.map(\.id), ["5-5"])
+        XCTAssertEqual(got.map(\.command), [.end])
         XCTAssertFalse(exists(leftover))
         XCTAssertEqual(try reply("3-4")?.status, "running", "a caller may still be polling across restart")
     }
@@ -448,6 +472,7 @@ final class SessionCommandTests: XCTestCase {
         let output = try XCTUnwrap(commandLine(["start", "600"], app: app))
 
         XCTAssertEqual(output.status, 1)
+        XCTAssertTrue(output.lines.first?.contains("Result unknown") == true)
         XCTAssertTrue(output.lines.first?.contains("did not answer") == true, "\(output.lines)")
     }
 

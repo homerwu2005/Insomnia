@@ -885,7 +885,7 @@ journal_shape_problems() { # file
     echo "state.json is not a JSON object"
     return 0
   fi
-  for key in sleepDisabledByUs lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
+  for key in sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
   done
@@ -1096,7 +1096,15 @@ elif [[ -e "$SESSION" ]]; then
     if [[ -n "$session_problems" ]]; then
       session_state=malformed
     else
-      if (( $(epoch_at "$SESSION" endsAt) > $("$DATE" -u +%s) )); then
+      # Keep in sync with Store.loadSession(validatingAt:).
+      start_epoch="$(epoch_at "$SESSION" startedAt)" || start_epoch=""
+      end_epoch="$(epoch_at "$SESSION" endsAt)" || end_epoch=""
+      now_epoch="$("$DATE" -u +%s)"
+      if [[ -z "$start_epoch" || -z "$end_epoch" ]] ||
+         (( end_epoch <= start_epoch || end_epoch - start_epoch > 365 * 86400 || start_epoch > now_epoch + 300 )); then
+        session_problems="invalid session time range"
+        session_state=malformed
+      elif (( end_epoch > now_epoch )); then
         session_state=valid
       else
         session_state=expired
@@ -1281,11 +1289,53 @@ changed=0     # whether the journal needs republishing
 if [[ -n "$over_limit" ]]; then failures+=("$over_limit; only sleep recovery attempted, open Insomnia"); fi
 if [[ "$session_state" == linked ]]; then failures+=("$session_note"); fi
 
+# A private file for this run: mktemp picks an unpredictable name and opens
+# it O_EXCL 0600. Refuse a symlink before anything writes through it.
+private_tmp() { # template
+  local path
+  path="$("$MKTEMP" "$1")" || return 1
+  if [[ ! -f "$path" || -L "$path" ]]; then
+    "$RM" -f "$path" 2>/dev/null || true
+    return 1
+  fi
+  printf '%s\n' "$path"
+}
+
+# A successful write alone does not prove that sleep is restored.
+verify_sleep_restored() {
+  local probe rc attempt
+  probe="$(private_tmp "$APP_SUPPORT/.backstop.XXXXXX")" || return 1
+  for attempt in 1 2; do
+    rc=0
+    bounded_output="$probe"
+    run_bounded "$PMSET" -g || rc=$?
+    bounded_output=""
+    if (( command_alive )); then "$RM" -f "$probe"; stop_transaction "pmset -g"; fi
+    if (( rc != 0 )); then break; fi
+    if /usr/bin/awk '$1 == "SleepDisabled" { found=1; ok=($2 ~ /^0$/); exit } END { exit !(found && ok) }' "$probe"; then
+      "$RM" -f "$probe"
+      return 0
+    fi
+    if (( attempt == 1 )); then "$SLEEP" 0.25; fi
+  done
+  "$RM" -f "$probe"
+  return 1
+}
+
 new_sleep="$sleep_held"
+verify_only=0
+restore_written=false
 if [[ "$sleep_held" == true ]]; then
-  if run_bounded "$SUDO" -n "$PMSET" -a disablesleep 0; then
-    log info "pmset -a disablesleep 0 ok"
-    new_sleep=false; changed=1
+  if is_true "$STATE" sleepRestorePendingVerification; then verify_only=1; fi
+  if (( verify_only )) || run_bounded "$SUDO" -n "$PMSET" -a disablesleep 0; then
+    if verify_sleep_restored; then
+      log info "pmset -a disablesleep 0 ok"
+      new_sleep=false; changed=1
+    else
+      if (( ! verify_only )); then changed=1; restore_written=true; fi
+      log error "could not confirm SleepDisabled 0; check other power managers, retrying observation only"
+      failures+=("sleep restoration unconfirmed")
+    fi
   else
     if (( command_alive )); then stop_transaction "pmset -a disablesleep 0"; fi
     log error "pmset -a disablesleep 0 failed (sudoers rule missing? run install.sh); keeping journal entry for retry"
@@ -1308,19 +1358,6 @@ fi
 # since switched off with the old boot on disk, the app could take the panel
 # on its way back for the level the user set. A journal with no record, or a
 # null one, gets none.
-#
-# A private file for this run: mktemp picks an unpredictable name and opens
-# it O_EXCL 0600. Refuse a symlink before anything writes through it.
-private_tmp() { # template
-  local path
-  path="$("$MKTEMP" "$1")" || return 1
-  if [[ ! -f "$path" || -L "$path" ]]; then
-    "$RM" -f "$path" 2>/dev/null || true
-    return 1
-  fi
-  printf '%s\n' "$path"
-}
-
 prepare_low_power_off() {
   local t boot recorded tmp ok=1
   t="$(type_of "$STATE" keptDisplayUnderLowPower)"
@@ -1713,6 +1750,11 @@ if (( changed == 1 )); then
   "$CP" "$STATE" "$tmp" || publish_ok=0
   if (( publish_ok == 1 )) && [[ "$new_sleep" != "$sleep_held" ]]; then
     "$PLUTIL" -replace sleepDisabledByUs -bool "$new_sleep" "$tmp" >/dev/null 2>&1 || publish_ok=0
+  fi
+  if (( publish_ok == 1 )) && [[ "$sleep_held" == true && "$new_sleep" == false ]] && (( verify_only )); then
+    "$PLUTIL" -remove sleepRestorePendingVerification "$tmp" >/dev/null 2>&1 || publish_ok=0
+  elif (( publish_ok == 1 && ! verify_only )) && [[ "$sleep_held" == true && "$new_sleep" == true && "$restore_written" == true ]]; then
+    "$PLUTIL" -replace sleepRestorePendingVerification -bool true "$tmp" >/dev/null 2>&1 || publish_ok=0
   fi
   if (( publish_ok == 1 )) && [[ "$new_low" != "$low_power" ]]; then
     "$PLUTIL" -replace lowPowerSetByUs -bool "$new_low" "$tmp" >/dev/null 2>&1 || publish_ok=0

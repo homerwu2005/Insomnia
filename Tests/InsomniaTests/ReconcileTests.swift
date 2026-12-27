@@ -22,6 +22,36 @@ final class ReconcileTests: XCTestCase {
         return f.string(from: h.clock.now)
     }
 
+    func testUnconfirmedRestoreRetriesOnlyReadAcrossLaunches() async throws {
+        var state = RuntimeState()
+        state.sleepDisabledByUs = true
+        try h.store.saveState(state)
+        h.guardFake.restoreUnconfirmed = true
+        await h.makeManager().reconcile()
+        XCTAssertEqual(try h.store.loadState()?.sleepRestorePendingVerification, true)
+        h.guardFake.restoreUnconfirmed = false
+        await h.makeManager().reconcile()
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 0" }.count, 1)
+        XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, false)
+    }
+
+    func testRecoveryRejectsOutOfRangeSessionAndRestoresJournal() async throws {
+        let now = h.clock.now
+        let end = now.addingTimeInterval(Config.maxDurationMax + 1)
+        try h.store.saveSession(Session(startedAt: now, endsAt: end))
+        var state = RuntimeState()
+        state.sleepDisabledByUs = true
+        try h.store.saveState(state)
+        h.guardFake.sleepDisabled = true
+        let manager = h.makeManager()
+        await manager.reconcile()
+        XCTAssertNil(manager.session)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: h.home.paths.appSupport.path)
+            .contains { $0.hasPrefix(Paths.unreadableSessionPrefix) })
+    }
+
     // (a) expired session on disk -> sleep restored, pids resumed, low power cleared, files cleared
     func testExpiredSessionIsFullyRestored() async throws {
         let now = h.clock.now

@@ -13,7 +13,9 @@ the sensitive details, and wait for the maintainer to arrange one.
 
 Run both scripts as the desktop user. Each account gets a separate
 `/etc/sudoers.d/insomnia-<uid>` file. Migration checks all four permissions with the
-old grant set aside and restores it on a failed check. Cleanup validates
+old grant set aside and restores it on a failed check. Policy checks
+ignore cached authorization and require explicit passwordless entries.
+Custom policies can affect whether subsequent commands succeed. Cleanup validates
 each grant independently. An unverified result blocks the purge. Power
 settings remain machine-wide. The install and uninstall scripts check
 bundle ownership and identifier to avoid collisions with unrelated apps.

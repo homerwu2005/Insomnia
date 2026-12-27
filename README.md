@@ -138,6 +138,8 @@ file and explains how upgrades replace them.
    `start` takes a duration in seconds for one session and leaves the default
    settings alone. Both `start` and `end` require the app to be running.
    The usual battery and heat rules apply. Ending also turns off Workday mode.
+   If the CLI times out waiting for a reply, check `--session status`
+   before retrying. A change already in progress can finish after timeout.
 
    `status` prints one line. A running session shows its deadline and time
    remaining. Between sessions, Workday mode reports `workday waiting` and
@@ -237,7 +239,9 @@ one-time settings change on upgrade, and how to test lid actions without closing
 Insomnia writes each change to a **recovery journal**, a file on disk, before
 it makes the change. Ending the session tries to undo what the journal lists.
 If the app crashes or quits, the recovery agent tries the same once the
-session's end time has passed.
+session's end time has passed. Both paths check `pmset -g` for
+`SleepDisabled 0` before clearing the sleep entry. If the write succeeds
+but the check fails, see [recovery guidance](docs/recovery.md).
 
 Some things need you:
 

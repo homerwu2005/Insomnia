@@ -42,7 +42,7 @@ final class CommandCancellationTests: XCTestCase {
     }
 
     private func waitForFile(_ path: String) async throws {
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: path) {
+        for _ in 0..<1000 where !FileManager.default.fileExists(atPath: path) {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "child never started")

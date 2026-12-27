@@ -9,6 +9,7 @@ enum SessionCommand: Equatable, Sendable {
     case end
     case status
 
+    static let expired = "command expired before execution; nothing changed"
     static let alreadyRunning = "a session is already running"
 
     /// The text of a request file: `start <seconds>`, `status` or
@@ -61,6 +62,7 @@ enum SessionCommand: Equatable, Sendable {
 struct SessionRequest: Equatable, Sendable {
     let command: SessionCommand
     let id: String
+    var deadline: ContinuousClock.Instant = .now + .seconds(SessionCommandLine.replyTimeout)
 }
 
 /// The app's answer to one request, at `Paths.sessionCommandReply(id)`.
@@ -75,7 +77,10 @@ extension SessionManager {
     /// Runs `command` like its menu counterpart. nil when this call took
     /// effect, otherwise why not. Only a failure recorded during this call
     /// is given as the reason; an older `lastError` is about something else.
-    func run(_ command: SessionCommand) async -> String? {
+    func run(_ command: SessionCommand, deadline: ContinuousClock.Instant? = nil) async -> String? {
+        // End commits immediately by invalidating starts and dropping display
+        // holds. Once committed, recovery must finish even if the CLI exits.
+        if let deadline, ContinuousClock.now >= deadline { return SessionCommand.expired }
         let fails = failCount
         var reason: String? { failCount == fails ? nil : lastError }
         switch command {
@@ -83,7 +88,7 @@ extension SessionManager {
         case let .start(seconds):
             // Decided in the queue, not here: an end queued earlier may be
             // about to stop the session this start would be refused for.
-            if await tryStart(duration: TimeInterval(seconds)) { return nil }
+            if await tryStart(duration: TimeInterval(seconds), commandDeadline: deadline) { return nil }
             if session != nil { return SessionCommand.alreadyRunning }
             return reason ?? "the session did not start; see the log"
         case .end:
@@ -113,7 +118,7 @@ extension SessionManager {
     /// Runs `request` and writes the answer where `Insomnia --session`
     /// waits for it.
     func serve(_ request: SessionRequest) async {
-        let error = await run(request.command)
+        let error = await run(request.command, deadline: request.deadline)
         if request.command != .status {
             Log.info("session command \(request.command.text) (\(request.id)): \(error == nil ? "done" : "failed")")
         }
@@ -181,6 +186,7 @@ final class SessionCommandWatcher {
     func consume() {
         guard let paths else { return }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.appSupport.path)) ?? []
+        let deadline = ContinuousClock.now + .seconds(SessionCommandLine.replyTimeout)
         let claimed = names.compactMap(Paths.sessionCommandRequestID).compactMap { claim($0, paths: paths) }
         guard !claimed.isEmpty else { return }
         // Answers whose command line stopped waiting go with each new
@@ -196,7 +202,7 @@ final class SessionCommandWatcher {
                 Log.error("session command: ignoring malformed request (\(item.id)); expected start <seconds>, status or end")
                 continue
             }
-            onRequest?(SessionRequest(command: command, id: item.id))
+            onRequest?(SessionRequest(command: command, id: item.id, deadline: deadline))
         }
     }
 
@@ -290,7 +296,7 @@ enum SessionCommandLine {
         let store = Store(paths: paths)
         if words == ["status"], runningApp() != .current {
             do {
-                return Output(lines: [describe(try store.loadSession(), now: now(), timeZone: timeZone)], status: 0)
+                return Output(lines: [describe(try store.loadSession(validatingAt: now()), now: now(), timeZone: timeZone)], status: 0)
             } catch {
                 return failure(error.localizedDescription)
             }
@@ -310,9 +316,10 @@ enum SessionCommandLine {
             return failure("cannot write \(request.path): \(error.localizedDescription)")
         }
 
+        let claimDeadline = ContinuousClock.now + .seconds(claimTimeout)
         var waited: TimeInterval = 0
         while (try? Store.regularFileDate(request)) != nil {
-            if waited >= claimTimeout {
+            if waited >= claimTimeout || ContinuousClock.now >= claimDeadline {
                 guard takeBack(request) else { break }  // the app claimed it just now
                 switch runningApp() {
                 case .none:
@@ -327,6 +334,7 @@ enum SessionCommandLine {
             waited += pollInterval
         }
 
+        let replyDeadline = ContinuousClock.now + .seconds(replyTimeout)
         waited = 0
         while true {
             let answer: SessionCommandReply?
@@ -351,15 +359,15 @@ enum SessionCommandLine {
                 // Older apps acknowledged start/end without a status snapshot.
                 let unconfirmed = "The command succeeded, but Insomnia could not confirm the session status"
                 do {
-                    let session = try store.loadSession()
+                    let session = try store.loadSession(validatingAt: now())
                     if case .start = command, session == nil { return failure(unconfirmed) }
                     return Output(lines: [describe(session, now: now(), timeZone: timeZone)], status: 0)
                 } catch {
                     return failure(unconfirmed)
                 }
             }
-            guard waited < replyTimeout else {
-                return failure("Insomnia took the command but did not answer within \(Int(replyTimeout)) s; see \(paths.logFile.path)")
+            guard waited < replyTimeout, ContinuousClock.now < replyDeadline else {
+                return failure("Insomnia took the command but did not answer within \(Int(replyTimeout)) s. Result unknown. Work already started may still finish. Check --session status before retrying.")
             }
             wait(pollInterval)
             waited += pollInterval

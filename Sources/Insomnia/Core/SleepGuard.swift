@@ -5,10 +5,17 @@ import Foundation
 protocol SleepGuarding: Sendable {
     func setSleepDisabled(_ disabled: Bool) async throws
     func isSleepDisabled() async throws -> Bool
+    func verifySleepRestored() async throws
     func setLowPowerMode(_ on: Bool) async throws
     /// Battery Low Power Mode as pmset reports it now. Throws when it cannot
     /// be read; callers must then not take ownership of the mode.
     func isLowPowerModeOn() async throws -> Bool
+}
+
+struct SleepRestoreUnconfirmed: LocalizedError {
+    var errorDescription: String? {
+        "Could not confirm SleepDisabled 0. Check other power managers and run pmset -g. Insomnia will recheck without writing again."
+    }
 }
 
 struct SleepGuardError: Error, LocalizedError, Sendable {
@@ -87,11 +94,13 @@ struct PmsetSleepGuard: SleepGuarding {
 
     /// A disable that reads SleepDisabled 0 after `settle` throws
     /// `SleepDisableRevertedError`, and one that cannot be read back throws
-    /// `SleepGuardError`; callers handle both like a failed pmset. Restoring
-    /// sleep is not read back.
+    /// `SleepGuardError`; callers handle both like a failed pmset. Restores also require a confirmed zero.
     func setSleepDisabled(_ disabled: Bool) async throws {
         try await sudoPmset(["-a", "disablesleep", disabled ? "1" : "0"])
-        guard disabled else { return }
+        guard disabled else {
+            do { return try await verifySleepRestored() }
+            catch { throw SleepRestoreUnconfirmed() }
+        }
         try await settleWait(settleDelay)
         switch Self.readSleepDisabled(try await pmsetG()) {
         case true?:
@@ -101,6 +110,16 @@ struct PmsetSleepGuard: SleepGuarding {
         case nil:
             throw SleepGuardError(command: "pmset -g", status: 0, stderr: "no SleepDisabled line reading 0 or 1, so `pmset -a disablesleep 1` could not be read back")
         }
+    }
+
+    /// Retry only the observation. A second writer may be managing this setting.
+    func verifySleepRestored() async throws {
+        for attempt in 0...1 {
+            if attempt > 0 { try await settleWait(0.25) }
+            let output = try await pmsetG()
+            if Self.readSleepDisabled(output) == false { return }
+        }
+        throw SleepRestoreUnconfirmed()
     }
 
     func setLowPowerMode(_ on: Bool) async throws {

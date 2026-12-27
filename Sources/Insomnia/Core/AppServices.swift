@@ -286,12 +286,9 @@ final class AppServices {
     /// at any point. The throttle checks the running processes itself, and
     /// a browser that is gone by then is reported as not running.
     ///
-    /// The quit and start waits take seconds, and the wait for a browser to
-    /// quit goes on after a cancel. When the wait is over, the outcome is
-    /// reported only if the session that asked for it has not ended (a
-    /// cancelled task) and no newer relaunch of the same browser has
-    /// started; otherwise it is dropped, with no line and no notification,
-    /// so an old outcome never stands in for a newer one.
+    /// A committed quit/open continues across session end. Warn about a
+    /// failure even then, without writing into a later session's menu.
+    /// Only the newest attempt for this browser may report an outcome.
     func relaunchUnthrottled(_ target: ThrottledBrowser) async {
         let task = enqueueTask(in: \.browserTasks, waitForPrevious: false, requiresRunning: false) { [weak self] in
             guard let self else { return }
@@ -299,9 +296,21 @@ final class AppServices {
             let relaunch = self.relaunchCount
             self.newestRelaunch[target.bundleId] = relaunch
             self.status.relaunchProblems[target.bundleId] = nil
-            let outcome = await self.browser.relaunchUnthrottled(bundleId: target.bundleId)
-            guard !Task.isCancelled, self.newestRelaunch[target.bundleId] == relaunch else {
+            let outcome = await self.browser.relaunchUnthrottled(target)
+            guard self.newestRelaunch[target.bundleId] == relaunch else {
                 Log.info("browser relaunch outlived its session or a newer relaunch; its outcome is dropped")
+                return
+            }
+            if Task.isCancelled {
+                // A failed quit/open still needs a warning, without adding
+                // stale menu state to a later session.
+                switch outcome {
+                case .launchFailed, .stillRunning, .didNotStart:
+                    if let body = outcome.explanation(browser: target.name) {
+                        self.notifier.post(title: "Browser not relaunched".l10n, body: body)
+                    }
+                default: break
+                }
                 return
             }
             if let body = outcome.explanation(browser: target.name) {

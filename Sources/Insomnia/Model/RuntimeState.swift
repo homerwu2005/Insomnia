@@ -145,7 +145,11 @@ struct SavedAudioOutput: Codable, Equatable, Hashable, Sendable {
 /// Written to disk *before* each change is made and undone from disk, never
 /// from memory (spec section 8 invariants).
 struct RuntimeState: Codable, Equatable, Sendable {
-    var sleepDisabledByUs: Bool = false
+    var sleepDisabledByUs: Bool = false {
+        didSet { sleepRestorePendingVerification = false }
+    }
+    /// The restore command succeeded. Retry only the read until zero is confirmed.
+    var sleepRestorePendingVerification = false
     var lowPowerSetByUs: Bool = false
     var frozenProcesses: [FrozenProcess] = []
     /// Output devices lid close muted, one entry per device, each restored
@@ -351,7 +355,7 @@ struct RuntimeState: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sleepDisabledByUs, lowPowerSetByUs, frozenProcesses, frozenPids
+        case sleepDisabledByUs, sleepRestorePendingVerification, lowPowerSetByUs, frozenProcesses, frozenPids
         case savedAudioOutputs, savedOutputVolume, savedMuted
         case savedDisplayBrightness, savedKeyboardBrightness, displayRestoredUnderLowPower
         case displayRestoreRefused, keyboardRestoreRefused
@@ -366,6 +370,8 @@ struct RuntimeState: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sleepDisabledByUs = try c.decodeIfPresent(Bool.self, forKey: .sleepDisabledByUs) ?? false
+        let pending = try c.decodeIfPresent(Bool.self, forKey: .sleepRestorePendingVerification) ?? false
+        sleepRestorePendingVerification = sleepDisabledByUs && pending
         lowPowerSetByUs = try c.decodeIfPresent(Bool.self, forKey: .lowPowerSetByUs) ?? false
         frozenProcesses = try c.decodeIfPresent([FrozenProcess].self, forKey: .frozenProcesses) ?? []
         // Legacy list from an older build: pids without identity.
@@ -393,6 +399,9 @@ struct RuntimeState: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(sleepDisabledByUs, forKey: .sleepDisabledByUs)
+        if sleepDisabledByUs && sleepRestorePendingVerification {
+            try c.encode(true, forKey: .sleepRestorePendingVerification)
+        }
         try c.encode(lowPowerSetByUs, forKey: .lowPowerSetByUs)
         try c.encode(frozenProcesses, forKey: .frozenProcesses)
         try c.encode(savedAudioOutputs, forKey: .savedAudioOutputs)

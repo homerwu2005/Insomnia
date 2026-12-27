@@ -8,6 +8,20 @@ attempts to undo them. An independent `launchd` agent checks every minute and
 can attempt recovery after the app exits unexpectedly, once the saved deadline
 has passed. It leaves a valid, unexpired session alone.
 
+The app and agent reject a saved session if its end is at or before its
+start, its duration exceeds 365 days, or its start is more than five
+minutes ahead of the local clock. This allows small clock corrections.
+They preserve the rejected file for inspection and recover outstanding
+changes as they would for a malformed session.
+
+After a successful sleep restore command, Insomnia looks for
+`SleepDisabled 0` in `pmset -g`. If it cannot confirm that value, it
+retains the sleep entry and records `sleepRestorePendingVerification`.
+Subsequent checks read the setting without repeating the successful write.
+If this persists, check `pmset -g` and other power managers. Resolve any
+conflict before re-enabling sleep. Once the value reads 0, the next check
+clears the entry. Commands that actually failed remain eligible for retry.
+
 The backstop can restore sleep even if it cannot write its diagnostic log.
 It skips unsafe destinations such as symlinks, hard-linked files, directories
 and named pipes. The recovery journal still records outstanding changes.
@@ -116,10 +130,9 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   its own command exits, described below. A session the user starts
   before that next try gets the same check. Until the command exits,
   Insomnia refuses to quit or start a session, and records any end or lid
-  event it refuses. A
-  `disablesleep 0` or `lowpowermode 0` that exits 0 counts as done: its
-  journal entry is cleared before the lock is released, and the command
-  is not run again. If that journal write fails, the menu says so and the
+  event it refuses. For a late successful exit, sleep restoration still
+  requires the readback described above. Low Power Mode restoration
+  completes on exit 0. Insomnia clears confirmed entries under the lock. If that journal write fails, the menu says so and the
   undo runs again; the line goes once a later write clears the entry. Any
   other exit counts as a failure. Then a pending end runs again.
   Otherwise Insomnia reads Low Power Mode. If it reads off, Insomnia runs

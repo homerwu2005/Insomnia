@@ -490,7 +490,7 @@ journal_shape_problems() { # file
       fi
     done
   done
-  for key in sleepDisabledByUs lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
+  for key in sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
   done
