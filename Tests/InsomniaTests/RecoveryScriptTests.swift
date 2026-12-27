@@ -78,7 +78,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, true, "a failed pmset must stay journaled")
         XCTAssertEqual(s["lowPowerSetByUs"] as? Bool, true)
         XCTAssertEqual(s["extra"] as? String, "keep")
-        XCTAssertTrue(fx.exists(fx.session), "expired session is evidence while the journal is dirty")
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         let log = fx.log()
         XCTAssertTrue(log.contains("journal kept dirty"), log)
         XCTAssertFalse(log.contains("journal cleared"), log)
@@ -236,7 +237,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(frozen.first?["startedAtMicros"] as? Int, 2)
         XCTAssertEqual(frozen.first?["bootSession"] as? String, fx.bootUUID)
         XCTAssertEqual(frozen.first?["note"] as? String, "custom")
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertTrue(fx.log().contains("222"), fx.log())
     }
 
@@ -551,7 +553,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(kept.first?["bundleId"] as? String, "com.google.Chrome")
         XCTAssertEqual(kept.first?["previous"] as? Bool, false, "the value to put back survives for the next attempt")
         XCTAssertEqual(kept.first?["note"] as? String, "custom")
-        XCTAssertTrue(fx.exists(fx.session), "evidence stays while the journal is dirty")
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertFalse(fx.log().contains("com.google.Chrome"), fx.log())
         XCTAssertTrue(fx.log().contains("still journaled: App Nap is still off for entry "), fx.log())
         XCTAssertFalse(fx.log().contains("journal cleared"), fx.log())
@@ -626,7 +629,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(fx.defaultsValues(), ["com.google.Chrome": "1"], "nothing changed")
         let kept = try XCTUnwrap(try fx.stateJSON()["appNapOverrides"] as? [[String: Any]])
         XCTAssertEqual(kept.map { $0["bundleId"] as? String }, ["com.google.Chrome"], "the entry is kept, not cleared as absent")
-        XCTAssertTrue(fx.exists(fx.session), "evidence stays while the journal is dirty")
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertTrue(fx.log().contains("defaults read could not tell whether the key is still set"), fx.log())
         XCTAssertFalse(fx.log().contains("already absent"), fx.log())
         XCTAssertFalse(fx.log().contains("journal cleared"), fx.log())
@@ -1365,9 +1369,11 @@ final class RecoveryScriptTests: XCTestCase {
     /// shape Insomnia produces. Anything else under the prefix stays.
     func testUninstallPurgeRemovesOnlyMovedAsideSessionFilesOfInsomniasShape() throws {
         try fx.installMachinery()
-        let ours = ["session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-3",
+        let ours = ["session.json.ended-20260101-000000", "session.json.unreadable-20260101-000000", "session.json.unreadable-20260101-000000-3",
                     "session.json.unreadable-20260101T000000Z", "session.json.unreadable-20260101T000000Z-2",
                     "config.json.unreadable-20260101T000000Z"]
+        let marker = fx.home.appendingPathComponent("session.json.retired")
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
         let notOurs = "session.json.unreadable-notes.txt"
         for name in ours + [notOurs] {
             try "x".write(to: fx.home.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -1377,6 +1383,8 @@ final class RecoveryScriptTests: XCTestCase {
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
         XCTAssertEqual(try movedAsideSessions(), [notOurs])
+        XCTAssertFalse(fx.exists(marker))
+        for name in ours { XCTAssertFalse(fx.exists(fx.home.appendingPathComponent(name))) }
     }
 
     /// Something that is not a regular file but has a moved-aside name (here
@@ -1506,7 +1514,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.sudoers), "the pmset grant is still needed")
         XCTAssertTrue(fx.exists(fx.app))
         XCTAssertTrue(fx.exists(fx.installedBackstop))
-        XCTAssertTrue(fx.exists(fx.session), "evidence is not deleted up front")
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, true)
         let calls = fx.calls()
         XCTAssertFalse(calls.contains { $0.hasPrefix("launchctl") }, "\(calls)")
@@ -2030,7 +2039,9 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertTrue(r.stderr.contains("frozen processes are still journaled"), "\(label): \(r.stderr)")
             let entries = try XCTUnwrap(f.stateJSON()["frozenProcesses"] as? [[String: Any]], label)
             XCTAssertEqual(entries.map { $0["pid"] as? Int }, [5311], label)
-            for kept in [f.app, f.plist, f.sudoers, f.session] {
+            XCTAssertFalse(f.exists(f.session))
+            XCTAssertFalse(try f.endedSessionBytes().isEmpty)
+            for kept in [f.app, f.plist, f.sudoers] {
                 XCTAssertTrue(f.exists(kept), "\(label): \(kept.lastPathComponent) was removed")
             }
         }
@@ -2933,7 +2944,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertNotEqual(r.status, 0, r.stderr + f.log())
         XCTAssertEqual(f.calls(), [])
         XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json)
-        XCTAssertTrue(f.exists(f.session))
+        XCTAssertFalse(f.exists(f.session))
+        XCTAssertFalse(try f.endedSessionBytes().isEmpty)
         XCTAssertTrue(f.log().contains("frozenProcesses has more than 256 entries"), f.log())
     }
 
@@ -3513,7 +3525,7 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertEqual(after["keptDisplayUnderLowPower"] as? Double, 0.8, json)
             XCTAssertEqual(after["savedDisplayBrightness"] as? Double, 0.8, json)
             XCTAssertEqual(after["displayRestoreRefused"] as? Bool, true, json)
-            XCTAssertEqual(try Data(contentsOf: f.session), sessionBytes, "session kept: \(json)")
+            XCTAssertEqual(try f.endedSessionBytes(), sessionBytes, "session archived: \(json)")
             let decoded = try Store.makeDecoder().decode(RuntimeState.self, from: Data(contentsOf: f.state))
             XCTAssertFalse(decoded.lowPowerClaimFromEarlierBoot(boot: f.bootUUID), "the claim is this boot's: \(json)")
             XCTAssertTrue(decoded.keptDisplayReadUnderLowPower(inBoot: f.bootUUID), json)
@@ -3599,7 +3611,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(after["sleepDisabledByUs"] as? Bool, false)
         XCTAssertEqual(after["keptDisplayUnderLowPowerBoot"] as? String, fx.bootUUID)
         XCTAssertEqual(after["keptDisplayReadLit"] as? Double, 0.8)
-        XCTAssertEqual(try Data(contentsOf: fx.session), sessionBytes)
+        XCTAssertEqual(try fx.endedSessionBytes(), sessionBytes)
         let decoded = try Store.makeDecoder().decode(RuntimeState.self, from: Data(contentsOf: fx.state))
         XCTAssertFalse(decoded.lowPowerClaimFromEarlierBoot(boot: fx.bootUUID))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fx.home.path).filter { $0.hasPrefix(".state.json.backstop") }, [])
@@ -3658,7 +3670,7 @@ final class RecoveryScriptTests: XCTestCase {
             }
             XCTAssertFalse(log.contains("given this boot"), log)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.home.path).filter { $0.hasPrefix(".state.json.backstop") }, [], label)
-            XCTAssertEqual(try Data(contentsOf: f.session), sessionBytes, label)
+            XCTAssertEqual(try f.endedSessionBytes(), sessionBytes, label)
             if immutable {
                 XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json, "nothing could be written")
             } else {
@@ -3692,7 +3704,8 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertTrue(f.exists(f.app))
             XCTAssertTrue(f.exists(f.plist))
             XCTAssertTrue(f.exists(f.sudoers))
-            XCTAssertTrue(f.exists(f.session))
+            XCTAssertFalse(f.exists(f.session))
+            XCTAssertFalse(try f.endedSessionBytes().isEmpty)
             let after = try f.stateJSON()
             XCTAssertEqual(after["lowPowerSetByUs"] as? Bool, true)
             XCTAssertEqual(after["keptDisplayUnderLowPowerBoot"] as? String, f.bootUUID)
@@ -3716,7 +3729,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("kill") }, "\(fx.calls())")
         let s = try fx.stateJSON()
         XCTAssertEqual((s["frozenProcesses"] as? [[String: Any]])?.first?["pid"] as? Int, 777, "unobservable is not gone")
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertTrue(fx.log().contains("could not be observed"), fx.log())
     }
 
@@ -3871,7 +3885,7 @@ final class RecoveryScriptTests: XCTestCase {
     }
 
     /// failed, unobserved and unverifiable keep the entry verbatim for the
-    /// next run, with the journal dirty and the session file in place.
+    /// next run, with the journal dirty and the ended session archived.
     func testAppBinaryFailedUnobservedAndUnverifiableKeepTheEntry() throws {
         for (word, expectation) in [("failed", "SIGCONT failed"), ("unobserved", "could not be verified"), ("unverifiable", "could not be verified")] {
             fx.destroy()
@@ -3886,7 +3900,8 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertEqual(entry["pid"] as? Int, 5103, word)
             XCTAssertEqual(entry["startedAtMicros"] as? Int, 9, "\(word): identity must survive for the next attempt")
             XCTAssertEqual(entry["note"] as? String, "custom", word)
-            XCTAssertTrue(fx.exists(fx.session), word)
+            XCTAssertFalse(fx.exists(fx.session))
+            XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
             XCTAssertTrue(fx.log().contains(expectation), "\(word): \(fx.log())")
         }
     }
@@ -3906,7 +3921,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(fx.calls(), [], "ps or kill ran although the identity check needs the app binary")
         XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5104)
         XCTAssertTrue(fx.log().contains("\(fx.fakeInsomnia.path) is missing or not executable"), fx.log())
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
     }
 
     /// The answer is checked whole. A word the shell does not know, a known
@@ -3946,7 +3962,8 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertNotEqual(r.status, 0, label)
             XCTAssertEqual(fx.calls().filter { !$0.hasPrefix("Insomnia --resume-frozen") }, [], label)
             XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5105, label)
-            XCTAssertTrue(fx.exists(fx.session), label)
+            XCTAssertFalse(fx.exists(fx.session))
+            XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
             XCTAssertTrue(fx.log().contains("unexpected answer from \(fx.fakeInsomnia.path) for pid(s) 5105 (exit \(status))"), "\(label): \(fx.log())")
         }
         XCTAssertFalse(fx.log().contains("05105 resumed"), fx.log())
@@ -4060,7 +4077,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertNotEqual(r.status, 0)
         let frozen = try XCTUnwrap(try fx.stateJSON()["frozenProcesses"] as? [[String: Any]])
         XCTAssertEqual(frozen.map { $0["pid"] as? Int }, [5301, 5302])
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertTrue(try fx.lockIsFree())
         let log = fx.log()
         XCTAssertTrue(log.contains("did not answer within 1s; sent SIGTERM, and it ended (wait status 143)"), log)
@@ -4370,7 +4388,8 @@ final class RecoveryScriptTests: XCTestCase {
         let s = try fx.stateJSON()
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, true, "ownership is preserved on timeout")
         XCTAssertEqual(s["lowPowerSetByUs"] as? Bool, true)
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertTrue(try fx.lockIsFree(), "a timed-out child must not keep the recovery lock")
         let log = fx.log()
         XCTAssertTrue(log.contains("did not finish within 1s; terminated with SIGTERM"), log)
@@ -4503,7 +4522,8 @@ final class RecoveryScriptTests: XCTestCase {
         let s = try fx.stateJSON()
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, true)
         XCTAssertEqual(s["lowPowerSetByUs"] as? Bool, true)
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         XCTAssertFalse(try fx.lockIsFree(), "the live command keeps the lock")
         let log = fx.log()
         XCTAssertTrue(log.contains("keeps the recovery lock"), log)
@@ -4609,7 +4629,8 @@ final class RecoveryScriptTests: XCTestCase {
         let s = try fx.stateJSON()
         XCTAssertEqual(s["sleepDisabledByUs"] as? Bool, true)
         XCTAssertEqual(s["lowPowerSetByUs"] as? Bool, true)
-        XCTAssertTrue(fx.exists(fx.session))
+        XCTAssertFalse(fx.exists(fx.session))
+        XCTAssertFalse(try fx.endedSessionBytes().isEmpty)
         let log = fx.log()
         XCTAssertTrue(log.contains("(pid \(sentinel.pid)): its supervisor reported no result within 6s"), "the pid is only logged: \(log)")
         XCTAssertTrue(log.contains("recovery stopped"), log)
@@ -7249,6 +7270,14 @@ private final class ScriptFixture {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    func endedSessionBytes() throws -> Data {
+        XCTAssertFalse(exists(session))
+        let files = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("session.json.ended-") }
+        XCTAssertEqual(files.count, 1)
+        return try Data(contentsOf: XCTUnwrap(files.first))
+    }
+
     /// Polls until the recovery lock is free; false after `seconds`.
     func waitUntilLockIsFree(_ seconds: Double = 15) throws -> Bool {
         let deadline = Date(timeIntervalSinceNow: seconds)
@@ -8785,13 +8814,13 @@ final class AgentModeExitInANewBootTests: XCTestCase {
 
         XCTAssertNotEqual(r.status, 0)
         XCTAssertTrue(f.calls().contains("sudo -n \(f.fakePmset) -b lowpowermode 0"), "\(f.calls())")
-        XCTAssertTrue(f.exists(f.session))
+        XCTAssertFalse(f.exists(f.session))
+        XCTAssertFalse(try f.endedSessionBytes().isEmpty)
         let onDisk = try Store.makeDecoder().decode(RuntimeState.self, from: Data(contentsOf: f.state))
         XCTAssertTrue(onDisk.lowPowerSetByUs, "the undo's journal was not published")
         XCTAssertEqual(onDisk.keptDisplayUnderLowPowerBoot, f.bootUUID)
         try Data(contentsOf: f.state).write(to: h.home.paths.stateFile)
-        // The session the agent kept, expired by the app's clock too.
-        try h.store.saveSession(Session(startedAt: h.clock.now.addingTimeInterval(-7200), endsAt: h.clock.now.addingTimeInterval(-60)))
+        // The app sees only the unfinished journal, even after clock correction.
         h.guardFake.lowPowerOn = false
         h.clamshell.closed = false
         h.display.brightness = 0.4
@@ -8984,6 +9013,83 @@ final class AgentModeExitInANewBootTests: XCTestCase {
 /// the app then restores the device.
 @MainActor
 final class AppEncodedJournalScriptTests: XCTestCase {
+    func testRetirementSurvivesRefusedRenameAndCorrectedClock() async throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        let h = Harness(now: Date().addingTimeInterval(600))
+        defer { h.home.destroy() }
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let env = ["INSOMNIA_HOME": h.home.paths.appSupport.path]
+        try f.failMoves([("*/session.json", "*")])
+        let first = try f.run(f.backstop, extraEnvironment: env)
+        XCTAssertEqual(first.status, 1)
+        XCTAssertTrue(h.store.sessionEntryExists())
+        XCTAssertTrue(h.store.sessionRetired)
+        XCTAssertThrowsError(try h.store.loadSession(validatingAt: h.clock.now))
+        XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, false)
+        await m.checkSleepHeld()
+        XCTAssertNil(m.session)
+        XCTAssertFalse(h.store.sessionRetired)
+        await m.start(duration: 3600)
+        XCTAssertTrue(m.isActive)
+        await m.end(reason: .user)
+    }
+
+    func testAgentHonorsRetirementEvenWhenTimeIsValidAgain() throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        try f.writeSession(endsAt: Date(timeIntervalSinceNow: 3600))
+        try f.writeState(#"{"sleepDisabledByUs":true}"#)
+        try f.failMoves([("*/session.json", "*")])
+        let forced = try f.run(f.backstop, ["--force"])
+        XCTAssertEqual(forced.status, 1)
+        XCTAssertTrue(f.exists(f.session))
+        try FileManager.default.removeItem(at: f.root.appendingPathComponent("mv.fail"))
+        let retry = try f.run(f.backstop)
+        XCTAssertEqual(retry.status, 0, f.log())
+        XCTAssertFalse(f.exists(f.session))
+        XCTAssertFalse(f.exists(f.home.appendingPathComponent("session.json.retired")))
+        XCTAssertEqual(f.calls().filter { $0.hasSuffix("disablesleep 0") }.count, 1)
+    }
+
+    func testPartialRecoveryCannotReviveAfterClockCorrection() async throws {
+        for offset in [600.0, -7200.0] {
+            for restart in [false, true] {
+                let f = try ScriptFixture()
+                defer { f.destroy() }
+                let h = Harness(now: Date().addingTimeInterval(offset))
+                defer { h.home.destroy() }
+                let m = h.makeManager()
+                await m.start(duration: 3600)
+                let original = try Data(contentsOf: h.home.paths.sessionFile)
+                var state = try XCTUnwrap(try h.store.loadState())
+                state.savedDisplayBrightness = 0.7
+                try h.store.saveState(state)
+                let env = ["INSOMNIA_HOME": h.home.paths.appSupport.path]
+                let first = try f.run(f.backstop, extraEnvironment: env)
+                XCTAssertEqual(first.status, 1, first.stderr)
+                XCTAssertNil(try h.store.loadSession(validatingAt: h.clock.now))
+                XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, false)
+                XCTAssertEqual(try h.store.loadState()?.savedDisplayBrightness, 0.7)
+                let files = try FileManager.default.contentsOfDirectory(at: h.home.paths.appSupport, includingPropertiesForKeys: nil)
+                let prefix = offset > 0 ? Paths.unreadableSessionPrefix : "session.json.ended-"
+                let moved = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix(prefix) })
+                XCTAssertEqual(try Data(contentsOf: moved), original)
+                let second = try f.run(f.backstop, extraEnvironment: env)
+                XCTAssertEqual(second.status, 1)
+                XCTAssertEqual(f.calls().filter { $0.hasSuffix("disablesleep 0") }.count, 1)
+                // The app now sees the original, apparently live time again.
+                let app = restart ? h.makeManager() : m
+                let before = h.guardFake.calls
+                if restart { await app.reconcile() } else { await app.checkSleepHeld() }
+                XCTAssertNil(app.session)
+                XCTAssertNil(try h.store.loadState()?.savedDisplayBrightness)
+                XCTAssertFalse(h.guardFake.calls.dropFirst(before.count).contains("disablesleep 1"))
+            }
+        }
+    }
+
     func testAgentFinishesRollbackBeforeAppReceivesClockEvent() async throws {
         let f = try ScriptFixture()
         defer { f.destroy() }

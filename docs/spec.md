@@ -114,8 +114,15 @@ recovery; newly written journals use `frozenProcesses`.
   ahead of the clock, using the persisted timestamp precision. An expired
   or invalid resumed session follows the timer end path. The app rechecks
   active sessions on clock changes, display wake and the 30-second tick.
-  A session removed by the recovery agent is retired even if the clock
-  has since returned to normal.
+  Before undoing a timed session, the recovery agent moves its live
+  file aside under the recovery lock. A clock correction cannot revive
+  the session during partial recovery. An empty `session.json.retired`
+  directory records a failed move while the original file remains.
+  See [recovery](recovery.md#when-the-clock-changes-during-recovery).
+  A manual start is visible and cancellable while queued for the lock.
+  An end invalidates queued starts and callbacks from the old session.
+  A one-shot Workday check clears its scheduled date before evaluating
+  the window so a clock step can rearm the same 07:00.
   An unreadable lid state during the window schedules another check.
   Failed starts and unknown lid readings share up to 20 short retries
   spaced 30 seconds apart. After exhaustion the next timed check is the
@@ -182,7 +189,9 @@ recovery; newly written journals use `frozenProcesses`.
   still prevents new sleep holds, dimming, muting and freezing after
   repair. An enabled screen lock continues to protect a closed lid
   while the old session is still in memory.
-  Retry the end from the menu or CLI to complete recovery.
+  **Retry recovery** and the automatic retry use the pending end reason.
+  Retrying a timer end keeps Workday enabled. An explicit CLI end or
+  manual stop closes Workday mode.
 - Quitting Insomnia always ends the session. There is no "keep awake after quit".
 - `Insomnia --session start <seconds> | end | status` runs
   the same actions from a script or an agent (`SessionCommand.swift`). Each

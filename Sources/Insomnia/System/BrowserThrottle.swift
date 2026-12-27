@@ -298,8 +298,7 @@ final class WorkspaceBrowserProcesses: BrowserProcessControlling {
     func launch(bundleId: String, arguments: [String]) async throws {
         let r = try await Shell.run("/usr/bin/open", ["-b", bundleId, "--args"] + arguments, timeout: 15)
         guard r.succeeded else {
-            let stderr = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw BrowserProcessError(detail: stderr.isEmpty ? "open exited with status \(r.status)" : stderr)
+            throw BrowserProcessError(detail: "open exited with status \(r.status)")
         }
     }
 
@@ -347,12 +346,12 @@ enum RelaunchOutcome: Equatable, Sendable {
     case multipleInstances
     /// The main process's arguments could not be read, so the profile
     /// could not have been carried over. Nothing was quit.
-    case argumentsUnreadable(String)
+    case argumentsUnreadable
     /// An instance was still running after the wait. Nothing was launched:
     /// `open` would have put a second copy beside it.
     case stillRunning
     /// Every instance quit, then `open` failed. The browser is not running.
-    case launchFailed(String)
+    case launchFailed
     /// Every instance quit and `open` returned 0, but no instance was
     /// running `startTimeout` later. The browser is not running.
     case didNotStart
@@ -374,12 +373,12 @@ enum RelaunchOutcome: Equatable, Sendable {
             L10n.tr("The %@ instance changed or could not be verified. Reopen the menu and try again.", name)
         case .multipleInstances:
             L10n.tr("Multiple instances of %@ are running. Leave only one running and try again.", name)
-        case let .argumentsUnreadable(detail):
-            "Could not read \(name)'s profile arguments (\(detail)), so a relaunch could have opened the wrong profile. \(name) was not quit."
+        case .argumentsUnreadable:
+            L10n.tr("Could not read %@'s profile arguments. The browser was left running.", name)
         case .stillRunning:
             "\(name) did not quit within \(Int(BrowserThrottle.quitTimeout)) s, so nothing was relaunched. It may still quit later. If it does, open it again yourself."
-        case let .launchFailed(detail):
-            "\(name) quit but could not be relaunched: \(detail). Open it yourself."
+        case .launchFailed:
+            L10n.tr("%@ quit but could not be relaunched. Open it yourself.", name)
         case .didNotStart:
             "\(name) quit and was asked to open again, but it was not running after \(Int(BrowserThrottle.startTimeout)) s. Open it yourself."
         }
@@ -536,7 +535,7 @@ final class BrowserThrottle {
             extra = ChromiumFlags.preservedArgs(argv: argv)
         } catch {
             Log.error("relaunch: could not read browser arguments; not quitting")
-            return .argumentsUnreadable(error.localizedDescription)
+            return .argumentsUnreadable
         }
         guard !terminating, !Task.isCancelled else { return .cancelled }
         // Once committed, keep the bounded quit/open pair together even
@@ -552,7 +551,7 @@ final class BrowserThrottle {
                 return nil
             } catch {
                 Log.error("browser launch failed (code \((error as NSError).code))")
-                return .launchFailed(error.localizedDescription)
+                return .launchFailed
             }
         }
         committed[id] = operation

@@ -51,7 +51,9 @@ The menu captures the process ID and kernel start time. If the browser
 restarts before confirmation, reopen the menu to select the new instance.
 Insomnia ignores arguments after a standalone `--` when detecting flags
 or carrying over profile options. Only the status scan can use flattened
-`ps` output.
+`ps` output. If reading arguments or launching the browser fails, the
+menu and notification use fixed messages with the browser name.
+Command error text and profile paths stay out of these messages.
 If the browser has not quit after 10 s, nothing is launched, and a notification says
 so: a second copy beside the first would be worse than a throttled one. The
 quit request stands, so a browser that closes later has to be opened again by

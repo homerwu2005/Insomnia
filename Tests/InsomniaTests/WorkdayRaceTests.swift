@@ -298,6 +298,48 @@ final class WorkdayRaceTests: XCTestCase {
 }
 
 extension WorkdayRaceTests {
+    func testConsumedWorkdayTimerRearmsAfterClockStep() async {
+        let h = Harness(now: Self.monday(6))
+        defer { h.home.destroy() }
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        h.clock.now = Self.monday(7).addingTimeInterval(-1)
+        XCTAssertTrue(scheduler.fireFirst())
+        XCTAssertEqual(scheduler.scheduledDates, [Self.monday(7)])
+        h.clock.advance(1)
+        XCTAssertTrue(scheduler.fireFirst())
+        let active = await waitUntil { m.isActive }
+        XCTAssertTrue(active)
+        await m.end(reason: .user)
+    }
+
+    func testRetryAfterTimerEndPreservesWorkdayAndIgnoresStaleRetry() async throws {
+        let h = Harness(now: Self.monday(10))
+        defer { h.home.destroy() }
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        let active = await waitUntil { m.isActive }
+        XCTAssertTrue(active)
+        await m.waitForQueuedWork()
+        let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        h.clock.now = Self.monday(23)
+        await m.end(reason: .timer)
+        lock.release()
+        XCTAssertEqual(m.sessionPhase, .recoveryPending)
+        _ = await m.retryRecovery()
+        XCTAssertEqual(m.sessionPhase, .idle)
+        XCTAssertTrue(m.workdayModeEnabled)
+        XCTAssertEqual(scheduler.scheduledDates, [Self.monday(7).addingTimeInterval(86400)])
+        await m.start(duration: 3600)
+        _ = await m.retryRecovery()
+        XCTAssertTrue(m.isActive)
+        await m.end(reason: .user)
+    }
+
     func testWorkdayQueuedStartUsesCurrentWindow() async throws {
         for hour in [11, 20] {
             let h = Harness()

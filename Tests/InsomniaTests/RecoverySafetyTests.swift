@@ -366,9 +366,8 @@ final class RecoverySafetyTests: XCTestCase {
 
     // MARK: session.json that will not go away
 
-    /// The machine is restored, but a session file that could not be removed
-    /// would make a relaunch hold sleep again. The end stays pending: quit
-    /// is deferred, starts are refused, and the retry finishes the job.
+    /// The retained file is marked before restoring sleep. Quit and new
+    /// starts still wait for a retry to finish cleaning it up.
     func testSessionFileThatCannotBeRemovedKeepsTheEndPendingAndRefusesQuit() async throws {
         let m = h.makeManager()
         await m.start(duration: 3600)
@@ -380,6 +379,8 @@ final class RecoverySafetyTests: XCTestCase {
 
         XCTAssertEqual(outcome, .sessionRetained)
         XCTAssertNotNil(try h.store.loadSession(), "fixture did not keep session.json")
+        XCTAssertTrue(h.store.sessionRetired)
+        XCTAssertThrowsError(try h.store.loadSession(validatingAt: h.clock.now))
         XCTAssertFalse(h.guardFake.sleepDisabled, "the machine must still be restored")
         XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
         XCTAssertEqual(m.pendingEnd, .quit)

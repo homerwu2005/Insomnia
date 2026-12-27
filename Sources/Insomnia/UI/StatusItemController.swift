@@ -297,6 +297,7 @@ final class StatusItemController: NSObject {
             Self.menuItems(manager: manager, status: status, now: clock()),
             target: self,
             endSession: #selector(menuEndSession),
+            retryRecovery: #selector(menuRetryRecovery),
             startSession: #selector(menuStartSession),
             settings: #selector(menuOpenSettings),
             quit: #selector(menuQuit),
@@ -406,6 +407,15 @@ final class StatusItemController: NSObject {
             break
         case .startSession:
             startDefaultLength()
+        case .retryRecovery:
+            let ticket = manager.endTicket
+            sessionRequest = Task { @MainActor [weak self] in
+                guard let self, self.manager.endTicket == ticket else { return }
+                let wasActive = self.manager.isActive
+                if let outcome = await self.manager.retryRecovery() {
+                    self.playEndCue(wasActive: wasActive, outcome: outcome)
+                }
+            }
         case .endSession:
             endSession()
         case .settings:
@@ -446,6 +456,10 @@ final class StatusItemController: NSObject {
     /// A menu kept open after timer expiry must not end an idle session.
     @objc func menuEndSession() {
         performMenuAction(.endSession)
+    }
+
+    @objc func menuRetryRecovery() {
+        performMenuAction(.retryRecovery)
     }
 
     @objc func menuStartSession() {

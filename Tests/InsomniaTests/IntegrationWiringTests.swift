@@ -144,7 +144,7 @@ final class IntegrationWiringTests: XCTestCase {
 
         await services.relaunchUnthrottled(Self.chrome)
 
-        let reason = "Chrome quit but could not be relaunched: LSOpenURLsWithRole() failed with error -10810. Open it yourself."
+        let reason = "Chrome quit but could not be relaunched. Open it yourself."
         XCTAssertEqual(source.relaunchProblems, [reason])
         let items = StatusItemController.menuItems(manager: h.makeManager(), status: source)
         // The scan after the relaunch lists whatever browsers this Mac is
@@ -232,12 +232,12 @@ final class IntegrationWiringTests: XCTestCase {
         await fulfillment(of: [processes.insideQuitWait], timeout: 60)
 
         processes.quits = true
-        processes.launchFailure = "boom"
+        processes.launchFailure = "/Users/private/Profile 1\n--user-data-dir=secret"
         await services.relaunchUnthrottled(ThrottledBrowser(bundleId: "com.brave.Browser", name: "Brave", pid: 50, identity: processes.processes.last?.identity))
         processes.releaseQuit()
         await first.value
 
-        let brave = "Brave quit but could not be relaunched: boom. Open it yourself."
+        let brave = "Brave quit but could not be relaunched. Open it yourself."
         let chrome = "Chrome did not quit within 10 s, so nothing was relaunched. It may still quit later. If it does, open it again yourself."
         XCTAssertEqual(notifier.posts.map(\.body), [brave, chrome])
         XCTAssertEqual(LiveStatusSource(services: services).relaunchProblems, [

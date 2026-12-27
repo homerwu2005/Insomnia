@@ -182,7 +182,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testTheRelaunchProblemsFollowTheBrowserLines() throws {
         let arc = ThrottledBrowser(bundleId: "company.thebrowser.Browser", name: "Arc")
         let problem = "Arc did not quit within 10 s, so nothing was relaunched."
-        let other = "Chrome quit but could not be relaunched: boom. Open it yourself."
+        let other = "Chrome quit but could not be relaunched. Open it yourself."
         let items = StatusMenu.items(phase: .running, sleepHeld: true, machine: nil, actions: nil, throttledBrowsers: [arc], relaunchProblems: [problem, other], error: "restore failed")
         let throttle = try XCTUnwrap(StatusLines.throttleWarning(["Arc"]))
         XCTAssertEqual(items.map(\.title).filter { $0.contains("Arc") || $0.contains("Chrome") || $0.contains("restore") }, [

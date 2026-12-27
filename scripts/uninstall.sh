@@ -841,7 +841,7 @@ collect_moved_aside() {
   local f prefix
   MOVED_ASIDE=()
   NOT_MOVED_ASIDE=()
-  for prefix in session.json.unreadable config.json.unreadable config.json.over-limit; do
+  for prefix in session.json.unreadable session.json.ended config.json.unreadable config.json.over-limit; do
     for f in "$APP_SUPPORT"/"$prefix"-*; do
       [[ -e "$f" || -L "$f" ]] || continue
       [[ "${f##*/}" =~ ^${prefix//./\\.}-([0-9]{8}-[0-9]{6}|[0-9]{8}T[0-9]{6}Z)(-[0-9]+)?$ ]] || continue
@@ -1391,6 +1391,10 @@ if (( PURGE == 1 )); then
     echo "Kept $LOG_DIR: it is not an owned directory or is a symlink."
   fi
   (( ${#kept_brightness[@]} > 0 )) || remove_owned "$STATE"
+  if [[ ! -e "$SESSION" && ! -L "$SESSION" && ! -L "$SESSION.retired" &&
+        -d "$SESSION.retired" && -O "$SESSION.retired" ]]; then
+    "$RMDIR" "$SESSION.retired" 2>/dev/null || echo "Kept nonempty or inaccessible retirement marker."
+  fi
   collect_moved_aside
   if (( ${#MOVED_ASIDE[@]} > 0 )); then
     remove_owned "${MOVED_ASIDE[@]}"

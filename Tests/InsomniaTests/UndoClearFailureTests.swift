@@ -144,10 +144,16 @@ final class UndoClearFailureTests: XCTestCase {
         XCTAssertNil(m.session)
         XCTAssertEqual(m.commandStatus, "recovery pending")
         let items = StatusItemController.menuItems(manager: m, status: RecordingStatusSource())
-        XCTAssertTrue(items.contains { $0.kind == .endSession && $0.title == "Retry recovery" })
+        XCTAssertTrue(items.contains { $0.kind == .retryRecovery && $0.title == "Retry recovery" })
         XCTAssertFalse(items.contains { $0.kind == .startSession })
         h.guardFake.throwOn = []
-        _ = await m.end(reason: .user)
+        let controller = StatusItemController(
+            manager: m, status: RecordingStatusSource(), showSettings: {},
+            makeStatusItem: TestStatusItem.make, configureStatusItem: TestStatusItem.configure,
+            defaults: TestStatusItem.defaults, presentation: TestUIPresentation.value
+        )
+        controller.menuRetryRecovery()
+        await controller.sessionRequest?.value
         XCTAssertEqual(m.sessionPhase, .idle)
     }
 

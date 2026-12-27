@@ -34,6 +34,25 @@ final class TimeChangeTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    func testAppRetiresImmutableSessionBeforeUndoAndRestart() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let file = h.home.paths.sessionFile
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path) }
+        h.clock.advance(-600)
+        await m.checkSleepHeld()
+        XCTAssertTrue(h.store.sessionRetired)
+        h.clock.advance(600)
+        XCTAssertThrowsError(try h.store.loadSession(validatingAt: h.clock.now))
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path)
+        let restarted = h.makeManager()
+        await restarted.reconcile()
+        XCTAssertNil(restarted.session)
+        XCTAssertFalse(h.store.sessionRetired)
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 1" }.count, 1)
+    }
+
     func testLiveClockRollbackUsesDiskToleranceAndPreservesRejectedSession() async throws {
         h.clock.now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 0.8)
         let m = h.makeManager()

@@ -44,6 +44,7 @@ enum StatusMenu {
             case separator
             /// End a session, cancel a start or retry an incomplete end.
             case endSession
+            case retryRecovery
             /// Start the configured default mode: a fixed preset, or Workday.
             case startSession
             case settings
@@ -185,7 +186,7 @@ enum StatusMenu {
             out.append(Item(title: "", kind: .separator))
         }
         if phase == .recoveryPending {
-            out.append(Item(title: L10n.tr("Retry recovery"), kind: .endSession))
+            out.append(Item(title: L10n.tr("Retry recovery"), kind: .retryRecovery))
         } else if workdayModeEnabled || phase != .idle {
             out.append(Item(title: endSessionTitle, kind: .endSession))
         } else {
@@ -223,6 +224,7 @@ enum StatusMenu {
         _ items: [Item],
         target: AnyObject?,
         endSession: Selector,
+        retryRecovery: Selector? = nil,
         startSession: Selector? = nil,
         settings: Selector,
         quit: Selector,
@@ -245,6 +247,10 @@ enum StatusMenu {
                 entry.view = StatusMenuLabel(title: item.title, warning: item.kind == .warning)
                 entry.setAccessibilityLabel(item.title)
                 menu.addItem(entry)
+            case .retryRecovery:
+                if let retryRecovery {
+                    menu.addItem(action(title: item.title, selector: retryRecovery, key: "", target: target))
+                }
             case .endSession:
                 menu.addItem(action(title: item.title, selector: endSession, key: "", target: target))
             case .startSession:

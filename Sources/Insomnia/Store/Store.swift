@@ -252,6 +252,9 @@ struct Store: Sendable {
             // Validate at the recovery boundary, using the caller's clock.
             // A lower current user preference must not truncate an older session.
             if let now {
+                guard !sessionRetired else {
+                    throw StoreError.unreadable(file: paths.sessionFile.path, detail: "session already retired")
+                }
                 guard session.hasValidTimeRange(at: now) else {
                     throw StoreError.unreadable(file: paths.sessionFile.path, detail: "invalid session time range")
                 }
@@ -261,8 +264,42 @@ struct Store: Sendable {
             throw StoreError.unreadable(file: paths.sessionFile.path, detail: Self.brief(error))
         }
     }
-    func saveSession(_ s: Session) throws { try write(s, to: paths.sessionFile) }
-    func deleteSession() throws { try remove(at: paths.sessionFile) }
+    // Shared with backstop.sh. Only needed when the live name could not
+    // be removed. Never open a marker or recursively remove its contents.
+    private var retirementPath: String { paths.sessionFile.path + ".retired" }
+
+    var sessionRetired: Bool {
+        var info = stat()
+        return lstat(retirementPath, &info) == 0
+    }
+
+    func markRetainedSessionEnded() {
+        guard (try? checkEntry(paths.sessionFile)) == true else { return }
+        if mkdir(retirementPath, 0o700) != 0 && errno != EEXIST {
+            Log.error("could not persist session retirement")
+        }
+    }
+
+    private func clearRetirementIfAbsent() throws {
+        guard !OwnerOnly.isSymlink(paths.appSupport.path) else { throw StoreError.symlink(file: paths.appSupport.path) }
+        var info = stat()
+        guard lstat(retirementPath, &info) == 0 else {
+            if errno == ENOENT { return }
+            throw StoreError.unsafeFile(file: retirementPath)
+        }
+        guard !sessionEntryExists(), info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFDIR,
+              rmdir(retirementPath) == 0 else { throw StoreError.unsafeFile(file: retirementPath) }
+    }
+
+    func saveSession(_ s: Session) throws {
+        try clearRetirementIfAbsent()
+        try write(s, to: paths.sessionFile)
+    }
+
+    func deleteSession() throws {
+        try remove(at: paths.sessionFile)
+        try? clearRetirementIfAbsent()
+    }
     /// Whether anything is at session.json, a dangling symlink included.
     /// lstat(2) only: the entry is never opened.
     func sessionEntryExists() -> Bool {
@@ -274,7 +311,9 @@ struct Store: Sendable {
     /// Paths.unreadableSessionPrefix) and returns the new location. The
     /// bytes are kept for inspection; the next reader sees no session.
     func moveAsideUnreadableSession(now: Date) throws -> URL {
-        try moveAside(paths.sessionFile, prefix: Paths.unreadableSessionPrefix, now: now)
+        let moved = try moveAside(paths.sessionFile, prefix: Paths.unreadableSessionPrefix, now: now)
+        try? clearRetirementIfAbsent()
+        return moved
     }
 
     /// The same for an unreadable config.json. Defaults can be written in

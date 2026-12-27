@@ -23,6 +23,30 @@ agent has already removed or quarantined the file, the app stops its
 session services and restores only outstanding journal entries. A failed
 file lookup alone does not establish that the file is gone.
 
+### When the clock changes during recovery
+
+Once recovery starts, correcting the clock must never turn the same
+session back into a running session. The app and agent use the recovery
+lock to retire the live name before changing system settings. The journal
+remains the list of work to finish, including brightness or audio changes
+that need the app.
+
+- The agent moves a session with an invalid time range to
+  `session.json.unreadable-<time>`. For a normal expiry or forced end
+  with changes to undo, it uses `session.json.ended-<time>`. It removes
+  that ended copy on success in the same run. An interrupted or incomplete
+  run leaves the copy for inspection. Neither kind of copy can resume.
+- If a regular file cannot be retired, for example because it is immutable,
+  an empty `session.json.retired` directory records the decision. The app
+  and agent reject that session even if its dates become valid again.
+  A retry can clear the marker once the live file has gone. A new start
+  cannot overwrite a marked session.
+- If the directory also refuses writes, no process can persist this
+  decision there. Recovery still attempts to restore sleep. Resolve the
+  file permissions and retry recovery before relying on the saved session.
+
+### Checking the sleep setting
+
 After the sleep restore command succeeds, the app and the recovery agent
 save `sleepRestorePendingVerification` before querying `pmset -g`. With
 that marker on disk, even an interrupted check resumes by reading the
@@ -65,8 +89,9 @@ unreadable journals are preserved instead of treated as clean. A regular session
 that does not parse counts as expired and is renamed to
 `session.json.unreadable-<time>` beside it, never deleting or overwriting
 anything: the app does this at launch, before restoring whatever the journal
-holds, and says where the file went; the agent does it once the journal is
-clean. A session file that cannot be read at all (permissions, or not a
+holds, and says where the file went. The agent moves structurally malformed
+files once the journal is clean. The timing rules above apply to files
+with invalid dates. A session file that cannot be read at all (permissions, or not a
 regular file, excluding the symlink case above) also counts as expired, since its end
 time is unknown: the journal is restored and the file is renamed the same
 way without being opened, so a later launch cannot resume a session that

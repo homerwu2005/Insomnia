@@ -99,7 +99,9 @@ file and explains how upgrades replace them.
    window, the session can start for the remaining time. Insomnia rechecks
    the lid and schedule while starting. If macOS cannot report the lid
    state, Insomnia waits 30 seconds before checking again. It only starts
-   once the lid is confirmed open.
+   once the lid is confirmed open. A manual start waiting for the recovery
+   lock shows **Session starting**. Use **End session** or double-click
+   again to cancel it.
 2. **End early.** Double-click the eye or right-click the menu bar item and
    choose **End session**. Ending also closes Workday mode. The eye opens
    while a session runs and closes when it ends; Workday waiting is shown as
@@ -155,7 +157,9 @@ file and explains how upgrades replace them.
    runs or after its time has passed.
    The running app reports `session starting` or `session ending` during
    transitions. If it reports `recovery pending`, check the menu warning
-   and use **Retry recovery** or `--session end` after resolving the issue.
+   and use **Retry recovery** after resolving the issue. Retrying an
+   automatic end keeps Workday enabled. An explicit `--session end`
+   also turns Workday off.
    When idle with Workday off it reports `no session is running`. When no compatible app is running, the command
    reads the saved session only. Workday mode ends when the app quits.
 

@@ -44,9 +44,8 @@ enum EndOutcome: Sendable, Equatable {
     /// The recovery lock stayed busy; nothing was read or changed and the
     /// session is still active. An in-process retry is scheduled.
     case locked
-    /// session.json could not be removed. Whatever the journal held was
-    /// undone, but a relaunch would find a valid session and hold sleep
-    /// again, so the end is retried in process and quit is refused.
+    /// The live file could not be removed. Try to mark it retired and
+    /// keep retrying cleanup in process before allowing quit.
     case sessionRetained
     /// state.json cannot be read. Nothing was changed: Insomnia does not
     /// know what to undo and will not guess. The session stays active until
@@ -256,7 +255,7 @@ final class SessionManager {
 
     var isEnding: Bool { endsRunning > 0 || pendingEnd != nil }
     var endIsWaiting: Bool { endsRunning == 0 && pendingEnd != nil }
-    private var startingSession = false
+    private var manualStarts = 0
 
     enum SessionPhase: Equatable {
         case idle, starting, running, ending, recoveryPending
@@ -273,7 +272,7 @@ final class SessionManager {
             if !session.isLive(at: now) { return .ending }
             return scheduledDeadline == nil ? .starting : .running
         }
-        if startingSession && !workdayStartPending { return .starting }
+        if manualStarts > 0 { return .starting }
         return .idle
     }
 
@@ -616,7 +615,8 @@ final class SessionManager {
     /// Set by an end request, cleared when a session starts. From the
     /// request on the display is not held, even while a refused end (busy
     /// lock, unreadable journal) leaves the session active.
-    private var endRequestedSinceStart = false
+    private var requestedEndReason: EndReason?
+    private var endRequestedSinceStart: Bool { requestedEndReason != nil }
 
     @ObservationIgnored private var deadlineTimer: Timer?
     /// Workday mode is process-only state: quitting closes it. The timer
@@ -1741,6 +1741,9 @@ final class SessionManager {
         workdayCheck = .start(next)
         workdayScheduler.schedule(at: next) { [weak self] in
             guard let self, self.workdayCheck == .start(next) else { return }
+            // The one-shot has fired. A backward step before this callback
+            // can make the same date the next deadline again.
+            self.workdayCheck = nil
             // Entering a new workday 07:00 starts a fresh retry budget.
             self.workdayRetryCount = 0
             self.evaluateWorkdayMode()
@@ -1803,6 +1806,12 @@ final class SessionManager {
             return false
         }
         let ticket = endTicket
+        // Include queue and lock waits. An end invalidates the whole batch,
+        // so an old completion must never decrement a newer batch.
+        if workdayGeneration == nil { manualStarts += 1 }
+        defer {
+            if workdayGeneration == nil, endTicket == ticket { manualStarts -= 1 }
+        }
         let started = await exclusive("start") {
             // The transaction queue and lock wait can outlive a CLI caller.
             if let commandDeadline, ContinuousClock.now >= commandDeadline {
@@ -1850,8 +1859,6 @@ final class SessionManager {
         // What was on disk before this attempt, read under the lock. A
         // rollback puts exactly this back: an entry an earlier failed restore
         // left behind is evidence, not something this start may clear.
-        startingSession = true
-        defer { startingSession = false }
         let journalBefore = state
         let sessionBefore: Session?
         do {
@@ -1942,7 +1949,7 @@ final class SessionManager {
         Log.info("session started until \(SessionMath.formatLocalDateTime(new.endsAt, includeSeconds: true)) (\(Int(requested))s requested)")
         await armDeadline(new.endsAt)
         applyAppNapInJournal()
-        endRequestedSinceStart = false
+        requestedEndReason = nil
         syncScreenAwake()
         // The Mac is awake now: only a start that reached this point drops
         // the sleep owed for the closed lid by an earlier end. A failed
@@ -1971,10 +1978,11 @@ final class SessionManager {
         // same end keeps the one already posted for this reason.
         if !isRetry { announcedEndRetryReason = nil }
         endTicket += 1
+        manualStarts = 0
         // Before the lock or the journal can refuse the end: a refused end
         // leaves the session active, and the display must not stay held
         // past the deadline or the user's end.
-        endRequestedSinceStart = true
+        requestedEndReason = reason
         syncScreenAwake()
         if reason == .user || reason == .quit { stopWorkdayMode() }
         if reason == .quit { quitRequested = true }
@@ -2217,9 +2225,11 @@ final class SessionManager {
         let had = session != nil
         // Preserve rejected bytes under the same lock as launch recovery.
         // If the agent already moved them, retryMovingAside sees no file.
-        if keptSessionFile == nil, let saved = session ?? (try? store.loadSession()),
-           !saved.hasValidTimeRange(at: clock()) {
-            keptSessionFile = .notASession
+        if keptSessionFile == nil {
+            let saved = session ?? (try? store.loadSession())
+            if store.sessionRetired || saved?.hasValidTimeRange(at: clock()) == false {
+                keptSessionFile = .notASession
+            }
         }
         if had { lastEndReason = reason }
         Log.info("session end (\(reason.rawValue))")
@@ -2251,10 +2261,11 @@ final class SessionManager {
             do {
                 try store.deleteSession()
             } catch {
-                retainedBecause = L10n.tr("session.json could not be removed (%@); a relaunch would hold sleep again for it.", error.localizedDescription)
+                retainedBecause = L10n.tr("Could not remove session.json (%@). Recovery will retry cleanup.", error.localizedDescription)
                 fail(L10n.tr("could not remove session.json: %@", error.localizedDescription))
             }
         }
+        if retainedBecause != nil { store.markRetainedSessionEnded() }
         let stuck = await restoreAll()
         services?.stop()
         syncScreenAwake()
@@ -2387,16 +2398,24 @@ final class SessionManager {
         notifier.post(title: title, body: body)
     }
 
+    /// A broken lock has no timer, but its original end reason still applies.
+    func retryRecovery() async -> EndOutcome? {
+        guard sessionPhase == .recoveryPending,
+              let reason = pendingEnd ?? requestedEndReason else { return nil }
+        Log.info("retrying pending end (\(reason.rawValue))")
+        return await end(reason: reason == .quit ? .user : reason, isRetry: true)
+    }
+
     private func scheduleEndRetry(_ reason: EndReason) {
         pendingEnd = reason
         // The app is staying alive for this, so a quit reason no longer applies.
         quitRequested = false
         retryTimer?.invalidate()
+        let ticket = endTicket
         let timer = Timer(timeInterval: recoveryRetryDelay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let pending = self.pendingEnd else { return }
-                Log.info("retrying pending end (\(pending.rawValue))")
-                await self.end(reason: pending == .quit ? .user : pending, isRetry: true)
+                guard let self, self.endTicket == ticket, self.pendingEnd == reason else { return }
+                _ = await self.retryRecovery()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -4081,7 +4100,7 @@ final class SessionManager {
         let now = clock()
         if !session.isLive(at: now) { return .timer }
         do {
-            if try Store.regularFileDate(paths.sessionFile) == nil { return .backstop }
+            if try Store.regularFileDate(paths.sessionFile) == nil || store.sessionRetired { return .backstop }
         } catch { return nil }
         return nil
     }
@@ -4134,8 +4153,12 @@ final class SessionManager {
 
     private func scheduleDeadlineTimer(fire: Date) {
         deadlineTimer?.invalidate()
+        let ticket = endTicket
         let timer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
-            Task { @MainActor in await self?.deadlineTimerFired() }
+            Task { @MainActor in
+                guard let self, self.endTicket == ticket, !self.isEnding else { return }
+                await self.deadlineTimerFired()
+            }
         }
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
@@ -4149,6 +4172,10 @@ final class SessionManager {
     /// that ran early cannot leave the session running with 00:00 on screen.
     private func deadlineTimerFired() async {
         guard let s = session else { return }
+        if let reason = invalidSessionEndReason() {
+            await end(reason: reason)
+            return
+        }
         let remaining = s.endsAt.timeIntervalSince(clock())
         guard remaining <= 0 else {
             // The timer runs on the real run loop, so it is scheduled from

@@ -135,6 +135,9 @@
 #     the failure is visible and the next periodic run retries.
 #   - state.json unreadable, not a JSON object, or with a known key of the
 #     wrong type: nothing is touched, exit 1.
+#   - A time-invalid session is quarantined before undo. Expired and
+#     forced sessions move to session.json.ended-<stamp> until success.
+#     A later clock correction cannot revive a partially undone session.
 #   - session.json present but not a session: readable, but not the shape
 #     the app's Session decoder accepts (session_shape_problems). It is
 #     treated as expired. Once the journal is clean (already, or after the
@@ -279,6 +282,7 @@ else
   LOG_DIR="$HOME/Library/Logs/Insomnia"
 fi
 SESSION="$APP_SUPPORT/session.json"
+RETIRED="$SESSION.retired"
 STATE="$APP_SUPPORT/state.json"
 LOCK="$APP_SUPPORT/.recovery.lock"
 LOG="$LOG_DIR/insomnia.log"
@@ -1075,12 +1079,17 @@ session_shape_problems() { # file
 session_state=none
 unreadable_why=""
 session_problems=""
+retire_before_undo=0
 if [[ -L "$SESSION" ]] || unsafe_regular "$SESSION"; then
   session_state=linked
 elif [[ -e "$SESSION" ]]; then
   # Only a regular file is opened: open(2) on a FIFO with no writer, or on
   # some devices, blocks, and this run holds the recovery lock.
-  if [[ ! -f "$SESSION" ]]; then
+  if [[ -e "$RETIRED" || -L "$RETIRED" ]]; then
+    session_problems="session already retired"
+    session_state=malformed
+    retire_before_undo=1
+  elif [[ ! -f "$SESSION" ]]; then
     session_state=unreadable
     unreadable_why="it is not a regular file, so it is not opened"
   elif ! bytes="$("$STAT" -f %z "$SESSION")"; then
@@ -1103,6 +1112,7 @@ elif [[ -e "$SESSION" ]]; then
       now_epoch="$("$DATE" -u +%s)"
       if [[ -z "$start_epoch" || -z "$end_epoch" ]] ||
          (( end_epoch <= start_epoch || end_epoch - start_epoch > 365 * 86400 || start_epoch > now_epoch + 300 )); then
+        retire_before_undo=1
         session_problems="invalid session time range"
         session_state=malformed
       elif (( end_epoch > now_epoch )); then
@@ -1206,14 +1216,9 @@ if (( refused_display == 1 || refused_keyboard == 1 )); then
   refused_note="$(IFS=,; echo "${refused[*]}") kept: the app's private-call guard refused that restore on this macOS, so nothing here or in that app build can restore it; set the level with the brightness keys"
 fi
 
-# session.json that is not a session, or cannot be read. Its bytes are
-# kept beside it under a name the app writes too and `uninstall.sh --purge`
-# removes; the next run then sees no session. A rename never opens the
-# file, so a FIFO or a file without read permission moves the same way.
-# Called only once the journal is clean, so nothing recorded is lost with
-# it. Never overwrites: a taken name gets -1, -2, ... and `mv -n` declines
-# rather than replace a file that appeared meanwhile (it exits 0 then,
-# hence the check of both paths afterwards).
+# Keep rejected bytes for inspection. For an ordinary expiry or forced
+# end, discard the archived copy only on success. mv -n may exit zero
+# without moving, so verify both paths before proceeding.
 quarantine_session() {
   local base dest n line what
   while IFS= read -r line; do
@@ -1222,11 +1227,29 @@ quarantine_session() {
   what="session.json unreadable"
   [[ "$session_state" == unreadable ]] && what="session.json cannot be read ($unreadable_why)"
   base="$SESSION.unreadable-$(local_stamp)"
+  if [[ "$session_state" == expired || "$session_state" == valid ]]; then
+    base="$SESSION.ended-$(local_stamp)"
+    what="session ended"
+  fi
   dest="$base"; n=0
   while [[ -e "$dest" || -L "$dest" ]]; do n=$((n + 1)); dest="$base-$n"; done
   if "$MV" -n "$SESSION" "$dest" 2>/dev/null && [[ ! -e "$SESSION" && ! -L "$SESSION" ]] && [[ -e "$dest" || -L "$dest" ]]; then
-    log warn "$what; moved to $dest and treated as no session"
+    if [[ -d "$RETIRED" && ! -L "$RETIRED" && -O "$RETIRED" ]]; then
+      /bin/rmdir "$RETIRED" 2>/dev/null || log warn "could not clear the retirement marker"
+    fi
+    if [[ "$session_state" == expired || "$session_state" == valid ]]; then
+      ended_evidence="$dest"
+    else
+      log warn "$what; moved to $dest and treated as no session"
+    fi
     return 0
+  fi
+  if (( retire_before_undo )); then
+    # An immutable file may still have a writable parent. Reserve an empty
+    # directory without following or replacing any existing entry.
+    if [[ ! -e "$RETIRED" && ! -L "$RETIRED" ]] && ! "$MKDIR" "$RETIRED" 2>/dev/null; then
+      log error "could not record session retirement; move session.json aside before correcting the clock"
+    fi
   fi
   if [[ "$session_state" == unreadable ]]; then
     log error "$what and could not be moved to $dest; kept in place, and the next run tries again. Remove it or move it out of $APP_SUPPORT: if it became readable there, the app would resume it: $SESSION"
@@ -1286,6 +1309,18 @@ fi
 log info "$session_note; restoring from journal"
 
 failures=()   # what is still journaled after this run
+# Retire the live name under the recovery lock before any side effect,
+# including an undo that times out or needs the app to finish. Never let
+# a rename failure prevent emergency sleep restoration.
+ended_evidence=""
+if [[ "$session_state" == expired || "$session_state" == valid ]]; then retire_before_undo=1; fi
+if (( retire_before_undo )); then
+  if quarantine_session; then
+    session_state=none
+  else
+    failures+=("could not move retired session.json; will retry")
+  fi
+fi
 changed=0     # whether the journal needs republishing
 if [[ -n "$over_limit" ]]; then failures+=("$over_limit; only sleep recovery attempted, open Insomnia"); fi
 if [[ "$session_state" == linked ]]; then failures+=("$session_note"); fi
@@ -1817,6 +1852,7 @@ else
 fi
 case "$session_state" in
   malformed|unreadable) quarantine_session || exit 1 ;;
+  none)                 if [[ -n "$ended_evidence" ]]; then "$RM" -f "$ended_evidence"; fi ;;
   *)                    "$RM" -f "$SESSION" ;;
 esac
 exit 0

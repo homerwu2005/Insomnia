@@ -94,6 +94,28 @@ final class UIFeedbackTests: XCTestCase {
         XCTAssertEqual(recorder.cues, [.activated, .deactivated])
     }
 
+    func testDoubleClickCancelsManualStartWaitingForLock() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager(lockTimeout: 5)
+        let recorder = CueRecorder()
+        let controller = recorder.controller(manager)
+        let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        controller.iconDoubleTapped()
+        await settle { manager.sessionPhase == .starting }
+        XCTAssertEqual(manager.commandStatus, "session starting")
+        let ticket = manager.endTicket
+        controller.iconDoubleTapped()
+        await settle { manager.endTicket != ticket }
+        XCTAssertNotEqual(manager.endTicket, ticket)
+        lock.release()
+        await controller.sessionRequest?.value
+        XCTAssertEqual(manager.sessionPhase, .idle)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertFalse(h.guardFake.calls.contains("disablesleep 1"))
+        XCTAssertTrue(recorder.cues.isEmpty)
+    }
+
     func testADoubleClickStartAndEndPlayToo() async {
         let h = Harness()
         defer { h.home.destroy() }

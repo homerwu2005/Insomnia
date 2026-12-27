@@ -341,14 +341,14 @@ final class BrowserThrottleTests: XCTestCase {
 
         let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
-        XCTAssertEqual(outcome, .argumentsUnreadable("ps timed out"))
+        XCTAssertEqual(outcome, .argumentsUnreadable)
         XCTAssertEqual(failing.terminated.count, 0)
         XCTAssertEqual(failing.launches.count, 0)
 
         let empty = FakeBrowserProcesses(pids: [42])
         let outcomeOfEmpty = await BrowserThrottle(argvReader: { _ in [] }, processes: empty).relaunchUnthrottled(.confirmedChrome)
 
-        XCTAssertEqual(outcomeOfEmpty, .argumentsUnreadable("complete argv unavailable"))
+        XCTAssertEqual(outcomeOfEmpty, .argumentsUnreadable)
         XCTAssertEqual(empty.terminated.count, 0)
         XCTAssertEqual(empty.launches.count, 0)
     }
@@ -375,7 +375,7 @@ final class BrowserThrottleTests: XCTestCase {
 
         let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
-        XCTAssertEqual(outcome, .launchFailed("LSOpenURLsWithRole() failed with error -10810"))
+        XCTAssertEqual(outcome, .launchFailed)
         XCTAssertEqual(processes.terminated, [[42]])
         XCTAssertEqual(processes.launches.count, 1)
         XCTAssertEqual(processes.startWaits, [])
@@ -481,7 +481,7 @@ final class BrowserThrottleTests: XCTestCase {
 
         let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
-        XCTAssertEqual(outcome, .argumentsUnreadable("pid 42 exited while they were read, or could not be checked"))
+        XCTAssertEqual(outcome, .argumentsUnreadable)
         XCTAssertEqual(processes.terminated, [])
         XCTAssertEqual(processes.launches.count, 0)
         XCTAssertEqual(processes.processes.filter { $0.bundleId == "com.apple.finder" }.map(\.running), [true])
@@ -502,13 +502,13 @@ final class BrowserThrottleTests: XCTestCase {
 
         let outcome = await throttle.relaunchUnthrottled(.confirmedChrome)
 
-        XCTAssertEqual(outcome, .argumentsUnreadable("the start time of pid 42 could not be read to check them"))
+        XCTAssertEqual(outcome, .argumentsUnreadable)
         XCTAssertEqual(reads.value, 0)
         XCTAssertEqual(processes.terminated, [])
         XCTAssertEqual(processes.launches.count, 0)
         XCTAssertEqual(
             outcome.explanation(browser: "Chrome"),
-            "Could not read Chrome's profile arguments (the start time of pid 42 could not be read to check them), so a relaunch could have opened the wrong profile. Chrome was not quit."
+            "Could not read Chrome's profile arguments. The browser was left running."
         )
     }
 
@@ -548,7 +548,7 @@ final class BrowserThrottleTests: XCTestCase {
         let status = await browser.scan(config: Config())
         XCTAssertEqual(status.first?.unthrottled, true)
         let outcome = await browser.relaunchUnthrottled(.confirmedChrome)
-        XCTAssertEqual(outcome, .argumentsUnreadable("complete argv unavailable"))
+        XCTAssertEqual(outcome, .argumentsUnreadable)
         XCTAssertTrue(processes.quitRequests.isEmpty)
         XCTAssertTrue(processes.launches.isEmpty)
     }
@@ -583,12 +583,12 @@ final class BrowserThrottleTests: XCTestCase {
             "Arc is not running. Nothing was quit or relaunched."
         )
         XCTAssertEqual(
-            RelaunchOutcome.argumentsUnreadable("ps timed out").explanation(browser: "Arc"),
-            "Could not read Arc's profile arguments (ps timed out), so a relaunch could have opened the wrong profile. Arc was not quit."
+            RelaunchOutcome.argumentsUnreadable.explanation(browser: "Arc"),
+            "Could not read Arc's profile arguments. The browser was left running."
         )
         XCTAssertEqual(
-            RelaunchOutcome.launchFailed("open exited with status 1").explanation(browser: "Chromium"),
-            "Chromium quit but could not be relaunched: open exited with status 1. Open it yourself."
+            RelaunchOutcome.launchFailed.explanation(browser: "Chromium"),
+            "Chromium quit but could not be relaunched. Open it yourself."
         )
         XCTAssertEqual(
             RelaunchOutcome.didNotStart.explanation(browser: "Chromium"),
