@@ -41,7 +41,11 @@ after 1 MiB when possible, keeping one older copy. Log writers skip symlinked
 logs and log directories, special files and files with multiple hard links.
 The app escapes control and bidirectional formatting characters in plain-text
 diagnostics. Power, launch agent and notification command failures are logged
-with an operation and status or error code. The verification fallback omits
+with an operation and status or error code. Power failures expose only
+fixed diagnostics, exit status and, when relevant, permission repair
+guidance to the menu, CLI and notifications. Raw command error output
+from pmset, sudo and launchctl bootstrap stays out of these messages.
+The verification fallback omits
 raw signature diagnostics. A logging failure does not stop recovery.
 The app checks JSON sizes before decoding and caps reads at 1 MiB plus
 one byte to detect growth. The store checks file ownership and requires

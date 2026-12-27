@@ -33,7 +33,8 @@ that need the app.
 
 - The agent moves a session with an invalid time range to
   `session.json.unreadable-<time>`. For a normal expiry or forced end
-  with changes to undo, it uses `session.json.ended-<time>`. It removes
+  it uses `session.json.ended-<time>`, even if the journal is clean or
+  missing. Both paths record a failed move in the same way. It removes
   that ended copy on success in the same run. An interrupted or incomplete
   run leaves the copy for inspection. Neither kind of copy can resume.
 - If a regular file cannot be retired, for example because it is immutable,
@@ -44,6 +45,21 @@ that need the app.
 - If the directory also refuses writes, no process can persist this
   decision there. Recovery still attempts to restore sleep. Resolve the
   file permissions and retry recovery before relying on the saved session.
+
+### Actions during recovery
+
+The app can learn about an agent cleanup after a lid or battery event
+has already arrived. Before a new lid action, a session power change or a
+sleep reassertion, it checks the saved start and deadline under the lock
+against the running session at whole-second precision. A missing, replaced,
+retired or unreadable session cannot authorize these changes. Undo still
+uses the journal. A warning about lost sleep protection can be shown even
+when a busy lock prevents the corrective write.
+
+A configured screen lock runs when the lid observer accepts a close.
+It needs no journal entry, so it can run even if the journal is unreadable
+or a recovery command is still running. Replaying deferred changes skips
+the screen lock.
 
 ### Checking the sleep setting
 

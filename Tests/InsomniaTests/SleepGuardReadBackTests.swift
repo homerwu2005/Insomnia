@@ -152,7 +152,7 @@ final class SleepGuardReadBackTests: XCTestCase {
             try await disableSleep(sleepGuard)
             XCTFail("a failed read back returned")
         } catch let error as SleepGuardError {
-            XCTAssertEqual(error.localizedDescription, "`pmset -g` failed with status 3: pmset: cannot read settings")
+            XCTAssertEqual(error.localizedDescription, "Power command failed (status 3).")
         }
         XCTAssertEqual(try calls(), expectedCalls)
     }

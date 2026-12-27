@@ -111,6 +111,18 @@ final class LogPrivacyTests: XCTestCase {
 
 extension LogPrivacyTests {
     @MainActor
+    func testPowerDiagnosticsDiscardPathsAndRawOutput() {
+        let sensitive = "/Users/example-person/private\nextra diagnostic"
+        let error = SleepGuardError(status: 13, stderr: "sudo: " + sensitive)
+        XCTAssertTrue(error.localizedDescription.contains("install.sh"))
+        XCTAssertTrue(error.localizedDescription.contains("13"))
+        XCTAssertFalse(error.localizedDescription.contains("example-person"))
+        XCTAssertFalse(error.localizedDescription.contains("extra diagnostic"))
+        XCTAssertFalse(PmsetSleepGuard.lowPowerModeUnreadable("Battery Power:\n lowpowermode " + sensitive).contains("example-person"))
+        XCTAssertFalse(ShellError.launchFailed(exe: sensitive, underlying: sensitive).localizedDescription.contains("example-person"))
+    }
+
+    @MainActor
     func testSleepFailureStillExplainsTheFixWithoutLoggingStderr() async throws {
         let h = Harness()
         defer { h.home.destroy() }
@@ -124,7 +136,7 @@ extension LogPrivacyTests {
     }
 
     func testCommandDiagnosticsDoNotInterpolateArgumentsOrOutput() {
-        let error = SleepGuardError(command: "pmset private-argument", status: 72, stderr: "private-stderr")
+        let error = SleepGuardError(status: 72, stderr: "private-stderr")
         XCTAssertEqual(Log.commandFailure("probe failed", error), "probe failed (status 72)")
         let failure = BackstopError(message: "launchctl private-stderr")
         XCTAssertFalse(Log.commandFailure("bootstrap failed", failure).contains("private-stderr"))

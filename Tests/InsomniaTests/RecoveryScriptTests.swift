@@ -727,6 +727,29 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
     }
 
+    func testRetirementFailureWithCleanOrAbsentJournalBlocksRevival() throws {
+        for clean in [true, false] {
+            for forced in [true, false] {
+                let f = try ScriptFixture()
+                defer { f.destroy() }
+                if clean { try f.writeState(#"{"sleepDisabledByUs":false}"#) }
+                try f.writeSession(endsAt: Date(timeIntervalSinceNow: forced ? 3600 : -60))
+                try f.failMoves([("*/session.json", "*")])
+                let result = try f.run(f.backstop, forced ? ["--force"] : [])
+                XCTAssertEqual(result.status, 1, f.log())
+                let marker = f.home.appendingPathComponent("session.json.retired")
+                XCTAssertTrue(f.exists(marker))
+                XCTAssertTrue(f.exists(f.session))
+                try FileManager.default.removeItem(at: f.root.appendingPathComponent("mv.fail"))
+                let retry = try f.run(f.backstop)
+                XCTAssertEqual(retry.status, 0, f.log())
+                XCTAssertFalse(f.exists(f.session))
+                XCTAssertFalse(f.exists(marker))
+                XCTAssertFalse(f.calls().contains { $0.hasPrefix("sudo ") })
+            }
+        }
+    }
+
     func testExpiredSessionWithMissingJournalRunsNothingPrivileged() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
 

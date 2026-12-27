@@ -55,14 +55,30 @@ final class LidActions {
         return lidEvents
     }
 
+    /// Protect the screen as soon as the observer accepts a close. Only
+    /// reversible work goes through the queue and its recovery lock.
+    func recordClose() -> Int {
+        let event = lidEventArrived()
+        if let manager, manager.isActive, manager.config.lockScreenOnLidClose {
+            do {
+                try screenLock.lockNow()
+                Log.info("screen locked on lid close")
+            } catch {
+                manager.fail("lid close: could not lock the screen: \(error.localizedDescription)")
+            }
+        }
+        return event
+    }
+
     /// `event` is the number `lidEventArrived` gave this close; nil (tests
     /// that call this directly) records a new event here.
     func onClose(event: Int? = nil) async {
-        let event = event ?? lidEventArrived()
         guard let manager, manager.isActive, !Task.isCancelled else {
             Log.info("lid closed: no session, nothing to do")
             return
         }
+        let event = event ?? recordClose()
+        let ticket = manager.endTicket
         // One lifecycle transaction: journal writes and SIGSTOPs happen
         // under the recovery lock, after any end already in flight.
         let ran = await manager.runExclusive("lid close") { [self, manager] in
@@ -71,29 +87,13 @@ final class LidActions {
                 Log.info("lid close actions skipped: the lid opened again before they ran")
                 return
             }
-            let ticket = manager.endTicket
             let config = manager.config
             // Stop applying actions if the close is cancelled or superseded.
             let stillCurrent = { [self] in
                 manager.canApplySessionActions && manager.endTicket == ticket && lidEvents == event && !Task.isCancelled
             }
 
-            // Not journaled and not undone: the lid opening does nothing for
-            // it, the login password does. A failure is shown in the menu
-            // (the private call can break with an OS update) and the rest
-            // of the close still runs.
-            if config.lockScreenOnLidClose {
-                do {
-                    try screenLock.lockNow()
-                    Log.info("screen locked on lid close")
-                } catch {
-                    manager.fail("lid close: could not lock the screen: \(error.localizedDescription)")
-                }
-            }
-
-            // A requested lock still protects the screen if an end is
-            // blocked. Never add new recovery work to that session.
-            guard stillCurrent() else { return }
+            guard manager.canBeginSessionMutation(since: ticket) else { return }
             // Only a close that actually runs cancels the pending restore
             // re-assert; a refused transaction leaves the panel's second
             // write alone, since nothing was darkened.

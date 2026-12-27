@@ -225,7 +225,9 @@ recovery; newly written journals use `frozenProcesses`.
   reached or an end in flight reports `session ending`. If the end cannot
   complete in process, `recovery pending` replaces the running or idle
   status and the menu offers **Retry recovery**, even after the in-memory
-  session was cleared.
+  session was cleared. The five-minute reminder requires a running phase
+  and matching live session file at scheduling and delivery. A blocked
+  end cancels it even while the session object remains in memory.
   During a pending automatic start they show “Workday starting” and
   `workday starting`, respectively. An unavailable lid reading has a
   distinct CLI status of `workday lid state unknown; retry at …`.
@@ -278,7 +280,10 @@ recovery; newly written journals use `frozenProcesses`.
   tries again. A resume at launch that fails, or stops at a `sudo pmset`
   still running, drops the session and any hold the toggle took
   meanwhile, before the restore waits on a command. The
-  assertion also times out at the session's deadline (`TimeoutActionTurnOff`),
+  assertion uses a relative timeout. A system clock change recreates it
+  using the remaining wall time, including when the previous assertion
+  timed out but still has an ID. A time-zone or locale change leaves it
+  alone. The assertion also times out at the session's deadline (`TimeoutActionTurnOff`),
   so an app that hangs can't keep the screen unlocked past the
   deadline while the backstop restores sleep. No
   root, no journal entry: the assertion belongs to the process, so macOS
@@ -331,14 +336,18 @@ recovery; newly written journals use `frozenProcesses`.
   `AppleClamshellCausesSleep` is no substitute: on Apple Silicon it is set
   at lid changes only, and stays No after the display is unplugged.
 - Lid events do nothing when no session is active.
-- Each lid event is numbered as it arrives, before its actions queue behind
-  earlier ones. An open makes every earlier close stale. A close still
-  queued does nothing when its turn comes.
+- Each lid event is numbered as it arrives. If enabled, screen locking
+  runs immediately for an accepted close before the queue or recovery
+  lock. Replaying deferred work does not lock again. An open cancels any
+  earlier close still waiting to make reversible changes.
 
 ### 4. Lid-close actions (battery)
 
-All actions are recorded in RuntimeState and reversed on lid open, session end,
-Quit, or reconcile.
+Reversible system changes are recorded in RuntimeState and undone on lid
+open, session end, Quit, or reconcile. Under the recovery lock the app
+checks that the running session matches the saved start and deadline before
+adding work. A changed or retired file cannot authorize new freezes, muting,
+dimming, or session power settings. See [recovery](recovery.md#actions-during-recovery).
 
 | action | on close | on open |
 |---|---|---|
@@ -1454,7 +1463,9 @@ does not redraw every second.
 **Double-click toggle.** "Start or end a session with a double click"
 (`doubleClickToggles`) is on by default. A plain double click on the eye
 starts the configured mode when idle and ends a running session; a plain
-single click and Option-click do nothing. Right-click opens the status,
+single click and Option-click do nothing. The interval uses a continuous
+clock so a wall-clock adjustment cannot join two unrelated taps or split
+a double click. Right-click opens the status,
 browser actions, Settings, and Quit menu. The event monitor takes the press,
 its drags and its release before SwiftUI sees them, so a Control-click opens
 the menu and never reaches the eye's click.

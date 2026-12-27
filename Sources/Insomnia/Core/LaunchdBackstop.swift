@@ -371,7 +371,7 @@ struct LaunchdBackstop: BackstopScheduling {
         _ = try await run(Self.launchctl, ["bootout", "\(domain)/\(label)"])
         let r = try await run(Self.launchctl, ["bootstrap", domain, candidate.path])
         if !r.succeeded {
-            throw BackstopError(message: "launchctl bootstrap failed (\(r.status)): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+            throw BackstopError(message: "launchctl bootstrap failed (\(r.status))")
         }
     }
 }

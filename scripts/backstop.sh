@@ -1276,6 +1276,28 @@ esac
 
 outputs_note="saved audio for $output_count output device(s), kept for the app, which restores each once it is connected"
 
+failures=()   # what is still journaled after this run
+# Retire the live name under the recovery lock before any side effect,
+# including an undo that times out or needs the app to finish. Never let
+# a rename failure prevent emergency sleep restoration.
+ended_evidence=""
+if [[ "$session_state" == expired || "$session_state" == valid ]]; then retire_before_undo=1; fi
+if (( retire_before_undo )); then
+  if ! quarantine_session; then
+    failures+=("could not move retired session.json; will retry")
+  fi
+fi
+
+# The journal decides which changes to undo, never whether an expired
+# session may resume. Both clean and dirty paths finish the same retirement.
+finish_session() {
+  if (( retire_before_undo )); then
+    if [[ -n "$ended_evidence" ]]; then "$RM" -f "$ended_evidence"; fi
+  elif [[ "$session_state" == malformed || "$session_state" == unreadable ]]; then
+    quarantine_session
+  fi
+}
+
 if [[ "$journal_state" != dirty ]]; then
   if [[ "$session_state" == linked ]]; then
     log error "$session_note"
@@ -1290,37 +1312,22 @@ if [[ "$journal_state" != dirty ]]; then
   fi
   if [[ "$session_state" == malformed || "$session_state" == unreadable ]]; then
     [[ -n "$refused_note" ]] && log info "$refused_note"
-    quarantine_session || exit 1
-    exit 0
-  fi
-  if [[ "$session_state" != none ]]; then
+  elif [[ "$session_state" != none ]]; then
     if [[ "$journal_state" == missing ]]; then
       log warn "$session_note; no journal on disk, nothing recorded to undo"
     else
       log info "$session_note; journal already clean"
     fi
     [[ -n "$refused_note" ]] && log info "$refused_note"
-    "$RM" -f "$SESSION"
   fi
+  (( ${#failures[@]} == 0 )) || exit 1
+  finish_session || exit 1
   exit 0
 fi
 
 # --- Undo --------------------------------------------------------------------
 log info "$session_note; restoring from journal"
 
-failures=()   # what is still journaled after this run
-# Retire the live name under the recovery lock before any side effect,
-# including an undo that times out or needs the app to finish. Never let
-# a rename failure prevent emergency sleep restoration.
-ended_evidence=""
-if [[ "$session_state" == expired || "$session_state" == valid ]]; then retire_before_undo=1; fi
-if (( retire_before_undo )); then
-  if quarantine_session; then
-    session_state=none
-  else
-    failures+=("could not move retired session.json; will retry")
-  fi
-fi
 changed=0     # whether the journal needs republishing
 if [[ -n "$over_limit" ]]; then failures+=("$over_limit; only sleep recovery attempted, open Insomnia"); fi
 if [[ "$session_state" == linked ]]; then failures+=("$session_note"); fi
@@ -1850,9 +1857,5 @@ if (( output_count > 0 )); then
 else
   log info "journal cleared"
 fi
-case "$session_state" in
-  malformed|unreadable) quarantine_session || exit 1 ;;
-  none)                 if [[ -n "$ended_evidence" ]]; then "$RM" -f "$ended_evidence"; fi ;;
-  *)                    "$RM" -f "$SESSION" ;;
-esac
+finish_session || exit 1
 exit 0

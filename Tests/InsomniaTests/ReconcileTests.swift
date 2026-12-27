@@ -343,7 +343,7 @@ final class ReconcileTests: XCTestCase {
         // with no session and a clean journal).
         XCTAssertEqual(h.backstop.arms, 1)
         let err = try XCTUnwrap(m.lastError)
-        XCTAssertTrue(err.contains("password is required"), err)
+        XCTAssertTrue(err.contains("install.sh"), err)
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"])
     }
 

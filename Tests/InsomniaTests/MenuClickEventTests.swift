@@ -10,6 +10,7 @@ import XCTest
 @MainActor
 final class MenuClickEventTests: XCTestCase {
     private final class Counts {
+        var instant = ContinuousClock.now
         var menus = 0
         var held: NSEvent.ModifierFlags = []
     }
@@ -42,6 +43,7 @@ final class MenuClickEventTests: XCTestCase {
         let controller = StatusItemController(
             manager: manager, status: PlaceholderStatus(), showSettings: {},
             clock: { h.clock.now },
+            clickClock: { counts.instant },
             heldModifiers: { counts.held },
             makeStatusItem: TestStatusItem.make,
             configureStatusItem: TestStatusItem.configure,
@@ -90,6 +92,21 @@ final class MenuClickEventTests: XCTestCase {
             XCTAssertFalse(rig.manager.isActive, "macOS \(os)")
             rig.tearDown()
         }
+    }
+
+    func testWallTimeChangesDoNotJoinOrSplitClicks() async {
+        let rig = await makeRig()
+        defer { rig.tearDown() }
+        rig.controller.eyeTapped()
+        rig.h.clock.advance(-3600)
+        rig.counts.instant += .seconds(NSEvent.doubleClickInterval + 1)
+        rig.controller.eyeTapped()
+        XCTAssertNil(rig.controller.sessionRequest)
+        rig.h.clock.advance(3600)
+        rig.controller.eyeTapped()
+        await rig.controller.sessionRequest?.value
+        XCTAssertTrue(rig.manager.isActive)
+        await rig.manager.end(reason: .user)
     }
 
     /// Two taps are one double click: the first starts the configured

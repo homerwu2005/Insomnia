@@ -171,9 +171,8 @@ final class PrivilegedCommandLockTests: XCTestCase {
             try await RecoveryLock.$held.withValue(again) { try await refused.sudoPmset(["-a", "disablesleep", "0"], sudoOptions: ["-k"]) }
             XCTFail("a failed check returned")
         } catch let error as SleepGuardError {
-            XCTAssertEqual(error.command, "sudo -k -n /usr/bin/pmset -a disablesleep 0")
             XCTAssertEqual(error.status, 1)
-            XCTAssertTrue(error.stderr.contains("a password is required"), error.stderr)
+            XCTAssertTrue(error.localizedDescription.contains("install.sh"))
         }
     }
 
@@ -188,7 +187,7 @@ final class PrivilegedCommandLockTests: XCTestCase {
             XCTFail("ran without the recovery lock")
         } catch let error as SleepGuardError {
             XCTAssertEqual(error.status, -1)
-            XCTAssertTrue(error.stderr.contains("no recovery transaction holds the lock"), error.stderr)
+            XCTAssertTrue(error.localizedDescription.contains("no recovery transaction holds the lock"), error.localizedDescription)
         }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file("ready")), "the command was launched")

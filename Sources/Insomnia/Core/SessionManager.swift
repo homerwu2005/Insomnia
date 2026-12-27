@@ -279,7 +279,7 @@ final class SessionManager {
     /// The last end request remains binding even if the lock file broke
     /// and the end could not schedule a retry.
     var canApplySessionActions: Bool {
-        !endRequestedSinceStart && !isEnding && !quitRequested && session?.isLive(at: clock()) == true
+        !quitRequested && sessionPhase == .running
     }
 
     /// Journal edits owed by a freeze that `LidActions` undid because the
@@ -997,10 +997,17 @@ final class SessionManager {
     /// process. A retry that fails the same way leaves a newer line about
     /// anything else in place. Once the hold matches again, that menu line
     /// goes if it is still the line shown; a newer failure stays.
-    func syncScreenAwake() {
+    func syncScreenAwake(resetTimeout: Bool = false) {
         let now = clock()
         if let session, config.keepScreenAwake, !endRequestedSinceStart,
-           session.isLive(at: now) {
+           session.isLive(at: now), matchesPersistedSession() {
+            // The timeout is relative. A clock step changes it even when
+            // endsAt is unchanged. Recreate since a timed-out id can still
+            // exist with its assertion turned off.
+            if resetTimeout && !screenAwake.release() {
+                reportScreenAwakeFailure(Self.screenAwakeReleaseFailure)
+                return
+            }
             if screenAwake.hold(until: session.endsAt, now: now) {
                 clearScreenAwakeFailure()
             } else {
@@ -2492,7 +2499,7 @@ final class SessionManager {
 
     private func performSetLowPower(_ on: Bool, ticket: Int) async -> Bool {
         if on {
-            guard !state.lowPowerSetByUs, endTicket == ticket, session == nil || canApplySessionActions else { return false }
+            guard !state.lowPowerSetByUs, canBeginSessionMutation(since: ticket) else { return false }
             do {
                 if try await sleepGuard.isLowPowerModeOn() {
                     Log.info("low power mode already on; leaving it alone")
@@ -2502,7 +2509,7 @@ final class SessionManager {
                 Log.error(Log.commandFailure("could not read low power mode; not enabling it", error))
                 return false
             }
-            guard endTicket == ticket, session == nil || canApplySessionActions else { return false }
+            guard canBeginSessionMutation(since: ticket) else { return false }
             willEnableLowPower?()
             if effectiveState.displayRestoredUnderLowPower != nil {
                 Log.info("display restore after low power mode dropped: a new low power mode interval starts")
@@ -3952,7 +3959,10 @@ final class SessionManager {
         }
         // Refused before the read under the lock. An end asked for
         // meanwhile, or a backstop restore, leaves the bit at 0 anyway.
-        guard case let .failure(refusal) = checked, maySetSleepAgain(since: ticket) else { return }
+        // Reporting a failed check must also work when we could not take
+        // the lock. It authorizes no write.
+        guard case let .failure(refusal) = checked, endTicket == ticket,
+              mayHoldSleepAgain, matchesPersistedSession() else { return }
         switch refusal {
         case let .lockBusy(line), let .journalUnreadable(line), let .lockUnavailable(line):
             reportSleepNotHeld("SleepDisabled reads 0: \(line)")
@@ -3972,15 +3982,32 @@ final class SessionManager {
     /// check took `ticket`, the session still holds sleep with nothing
     /// ending it, and session.json is still live.
     private func maySetSleepAgain(since ticket: Int) -> Bool {
-        endTicket == ticket && mayHoldSleepAgain && sessionFileIsLive()
+        state.sleepDisabledByUs && canBeginSessionMutation(since: ticket)
     }
 
-    /// session.json is on disk and has not reached its end. The backstop
-    /// removes it when it ends a session (`backstop.sh`), so a check that
-    /// finds it gone or ended leaves the bit to the backstop.
-    private func sessionFileIsLive() -> Bool {
-        guard keptSessionFile == nil, let saved = try? store.loadSession(validatingAt: clock()) else { return false }
-        return saved.endsAt > clock()
+    /// Under the recovery lock, require the same live session on disk.
+    /// A clock correction can make stale memory look live after the agent
+    /// has retired the file. Unreadable files never authorize new changes.
+    func canBeginSessionMutation(since ticket: Int) -> Bool {
+        guard RecoveryLock.held != nil, endTicket == ticket, canApplySessionActions else { return false }
+        return matchesPersistedSession()
+    }
+
+    private func matchesPersistedSession() -> Bool {
+        let now = clock()
+        guard let session, keptSessionFile == nil,
+              let saved = try? store.loadSession(validatingAt: now), saved.isLive(at: now) else { return false }
+        // Store persists whole seconds, whereas an in-memory start can
+        // include a fractional second.
+        return floor(session.startedAt.timeIntervalSince1970) == saved.startedAt.timeIntervalSince1970 &&
+            floor(session.endsAt.timeIntervalSince1970) == saved.endsAt.timeIntervalSince1970
+    }
+
+    /// Check again at notification delivery, even if observation of an end
+    /// or agent cleanup has yet to reach the status item.
+    var reminderDeadline: Date? {
+        guard canApplySessionActions, matchesPersistedSession() else { return nil }
+        return scheduledDeadline
     }
 
     private func markSleepHeld() {
@@ -4075,8 +4102,11 @@ final class SessionManager {
     /// Clock, calendar, locale or time-zone change arrived from the system.
     /// Refresh the displayed countdown and re-evaluate the Workday window,
     /// which may now be at a different local hour/weekday.
-    func timeZoneChanged() {
+    func timeZoneChanged(wallClockChanged: Bool = false) {
         refreshCountdown()
+        if wallClockChanged, canApplySessionActions {
+            syncScreenAwake(resetTimeout: true)
+        }
         revalidateSessionAndWorkday()
     }
 

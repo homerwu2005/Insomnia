@@ -208,6 +208,28 @@ final class SessionScreenAwakeTests: XCTestCase {
         return m
     }
 
+    func testOnlyClockStepsRebuildTheRelativeDisplayTimeout() async {
+        let m = make()
+        await m.start(duration: 7200)
+        h.clock.advance(3600)
+        m.timeZoneChanged()
+        XCTAssertEqual(fake.timeouts, [7200])
+        h.clock.advance(-1800)
+        m.timeZoneChanged(wallClockChanged: true)
+        XCTAssertEqual(fake.timeouts, [7200, 5400])
+        h.clock.advance(1200)
+        m.timeZoneChanged(wallClockChanged: true)
+        XCTAssertEqual(fake.timeouts, [7200, 5400, 4200])
+        XCTAssertEqual(fake.released, [41, 42])
+        h.clock.advance(-3600)
+        m.timeZoneChanged(wallClockChanged: true)
+        for _ in 0..<1000 where m.isActive { await Task.yield() }
+        await m.waitForQueuedWork()
+        XCTAssertFalse(m.screenAwakeHeld)
+        XCTAssertEqual(fake.released, [41, 42, 43])
+        XCTAssertEqual(fake.created.count, 3)
+    }
+
     func testASessionHoldsTheDisplayFromStartToEnd() async {
         let m = make()
         XCTAssertFalse(m.screenAwakeHeld, "nothing is held without a session")

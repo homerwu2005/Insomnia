@@ -52,7 +52,8 @@ final class StatusItemController: NSObject {
     var nativeStatusItem: NSStatusItem { statusItem }
     private var hostingView: StatusHostingView?
     /// Time of the first plain left click, for a tap-based double-click.
-    private var lastPlainIconTap: Date?
+    private let clickClock: () -> ContinuousClock.Instant
+    private var lastPlainIconTap: ContinuousClock.Instant?
     /// The latest start or end handed to the manager.
     private(set) var sessionRequest: Task<Void, Never>?
     /// The width the status item is heading for.
@@ -72,6 +73,7 @@ final class StatusItemController: NSObject {
         showSettings: @escaping () -> Void,
         confirmRelaunch: (@MainActor (String) -> Bool)? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
+        clickClock: @escaping () -> ContinuousClock.Instant = { .now },
         heldModifiers: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
         readLid: @escaping @MainActor () -> Bool? = { LidObserver.readClamshellState() },
         playSessionSound: @escaping @MainActor (SessionSoundCue) -> Void = { _ in },
@@ -85,12 +87,13 @@ final class StatusItemController: NSObject {
         presentation: Presentation = Presentation()
     ) {
         self.manager = manager
-        self.reminder = ReminderScheduler { [weak manager] in manager?.session?.endsAt }
+        self.reminder = ReminderScheduler { [weak manager] in manager?.reminderDeadline }
         self.heldModifiers = heldModifiers
         self.status = status
         self.showSettings = showSettings
         self.confirmRelaunch = confirmRelaunch ?? Self.askBeforeRelaunch
         self.clock = clock
+        self.clickClock = clickClock
         self.playSessionSound = playSessionSound
         self.readLid = readLid
         self.presentation = presentation
@@ -98,9 +101,9 @@ final class StatusItemController: NSObject {
         statusItem = makeStatusItem()
         configureStatusItem(statusItem)
         super.init()
-        timeChange = TimeChangeObserver { [weak self] in
+        timeChange = TimeChangeObserver { [weak self] _ in
             guard let self else { return }
-            self.reminder.sync(endsAt: self.manager.session?.endsAt)
+            self.reminder.sync(endsAt: self.manager.reminderDeadline)
         }
         installHostingView()
         observeManager()
@@ -172,15 +175,14 @@ final class StatusItemController: NSObject {
     /// the manager; the eye observes the same session phase as the menu.
     private func observeManager() {
         withObservationTracking {
-            _ = manager.session
+            reminder.sync(endsAt: manager.reminderDeadline)
+            if !manager.config.doubleClickToggles { lastPlainIconTap = nil }
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                self.reminder.sync(endsAt: self.manager.session?.endsAt)
                 self.observeManager()
             }
         }
-        reminder.sync(endsAt: manager.session?.endsAt)
     }
 
     // MARK: Clicks
@@ -198,10 +200,13 @@ final class StatusItemController: NSObject {
             lastPlainIconTap = nil
             return
         }
-        guard manager.config.doubleClickToggles else { return }
-        let now = clock()
-        if let first = lastPlainIconTap,
-           now.timeIntervalSince(first) <= NSEvent.doubleClickInterval {
+        guard manager.config.doubleClickToggles else {
+            lastPlainIconTap = nil
+            return
+        }
+        let now = clickClock()
+        if let first = lastPlainIconTap, now >= first,
+           first.duration(to: now) <= .seconds(NSEvent.doubleClickInterval) {
             lastPlainIconTap = nil
             _ = iconDoubleTapped()
         } else {

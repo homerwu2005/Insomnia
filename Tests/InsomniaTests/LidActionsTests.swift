@@ -910,6 +910,64 @@ final class LidActionsTests: XCTestCase {
         XCTAssertEqual(h.procs.suspended, [[100, 101, 102]])
     }
 
+    func testLockDoesNotWaitForRecoveryOrRepeatDuringReplay() async throws {
+        let (m, actions) = await make(lockTimeout: 0.02)
+        m.config.lockScreenOnLidClose = true
+        await m.start(duration: 3600)
+        let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        let event = actions.recordClose()
+        XCTAssertEqual(locker.calls, 1)
+        await actions.onClose(event: event)
+        lock.release()
+        XCTAssertTrue(h.display.sets.isEmpty)
+        XCTAssertEqual(h.audio.mutes, 0)
+        XCTAssertTrue(h.procs.suspended.isEmpty)
+        await actions.onClose(event: actions.lidEventArrived())
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertEqual(h.audio.mutes, 1)
+        await m.end(reason: .user)
+    }
+
+    func testLockDoesNotDependOnReadableJournal() async throws {
+        let (m, actions) = await make()
+        m.config.lockScreenOnLidClose = true
+        await m.start(duration: 3600)
+        try Data("{".utf8).write(to: h.home.paths.stateFile)
+        await actions.onClose()
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertTrue(h.display.sets.isEmpty)
+        XCTAssertEqual(h.audio.mutes, 0)
+        XCTAssertTrue(h.procs.suspended.isEmpty)
+    }
+
+    func testStaleMemoryNeverAuthorizesNewLidOrPowerChanges() async throws {
+        let (m, actions) = await make()
+        m.config.lockScreenOnLidClose = true
+        h.clock.advance(0.75)
+        await m.start(duration: 3600)
+        let saved = try XCTUnwrap(try h.store.loadSession())
+        for scenario in 0..<4 {
+            switch scenario {
+            case 0: try h.store.deleteSession()
+            case 1: try h.store.saveSession(Session(startedAt: saved.startedAt.addingTimeInterval(-5), endsAt: saved.endsAt))
+            case 2: try Data("{".utf8).write(to: h.home.paths.sessionFile)
+            default:
+                try h.store.saveSession(saved)
+                h.store.markRetainedSessionEnded()
+            }
+            await actions.onClose()
+            let enabled = await m.setLowPower(true)
+            XCTAssertFalse(enabled)
+            XCTAssertTrue(h.display.sets.isEmpty)
+            XCTAssertEqual(h.audio.mutes, 0)
+            XCTAssertTrue(h.procs.suspended.isEmpty)
+            XCTAssertNil(m.reminderDeadline)
+        }
+        XCTAssertEqual(locker.calls, 4)
+        XCTAssertFalse(h.guardFake.calls.contains("lowpowermode 1"))
+        await m.end(reason: .user)
+    }
+
     func testInvalidSessionStillLocksButDoesNotAddRecoveryWork() async {
         let (m, actions) = await make()
         m.config.lockScreenOnLidClose = true

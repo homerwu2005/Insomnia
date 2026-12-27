@@ -13,8 +13,8 @@ enum ShellError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case let .launchFailed(exe, underlying):
-            return "could not launch \(exe): \(underlying)"
+        case .launchFailed:
+            return L10n.tr("Could not launch the system command.")
         }
     }
 }

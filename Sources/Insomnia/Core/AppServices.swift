@@ -415,17 +415,17 @@ final class AppServices {
         }
         lid.whenSettled { [weak self] delivered in
             guard let self, self.running, !delivered else { return }
-            self.lidChanged(self.lastLidEvent ?? self.status.lidClosed)
+            self.lidChanged(self.lastLidEvent ?? self.status.lidClosed, replay: true)
         }
     }
 
-    private func lidChanged(_ closed: Bool) {
+    private func lidChanged(_ closed: Bool, replay: Bool = false) {
         lastLidEvent = closed
         status.lidClosed = closed
         guard let actions = lidActions else { return }
         // Numbered now, not when its turn comes: an open makes a close that
         // is still queued stale at once.
-        let event = actions.lidEventArrived()
+        let event = closed && !replay ? actions.recordClose() : actions.lidEventArrived()
         enqueueTask(in: \.lidTasks) {
             if closed { await actions.onClose(event: event) } else { await actions.onOpen() }
             guard !Task.isCancelled, self.running else { return }

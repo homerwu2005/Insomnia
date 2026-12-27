@@ -61,10 +61,10 @@ final class PmsetParsingTests: XCTestCase {
     }
 
     func testErrorMessageMentionsInstall() {
-        let e = SleepGuardError(command: "sudo -n pmset -a disablesleep 1", status: 1, stderr: "sudo: a password is required\n")
+        let e = SleepGuardError(status: 1, stderr: "sudo: a password is required\n")
         let msg = e.errorDescription ?? ""
-        XCTAssertTrue(msg.contains("disablesleep 1"))
-        XCTAssertTrue(msg.contains("password is required"))
+        XCTAssertTrue(msg.contains("status 1"))
+        XCTAssertFalse(msg.contains("password is required"))
         XCTAssertTrue(msg.contains("install.sh"))
         XCTAssertFalse(msg.contains("/etc/sudoers.d/insomnia"))
     }

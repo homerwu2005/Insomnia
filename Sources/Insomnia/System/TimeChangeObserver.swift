@@ -19,11 +19,11 @@ final class TimeChangeObserver {
     nonisolated(unsafe) private var tokens: [NSObjectProtocol] = []
 
     /// `center` is the default one; tests pass their own.
-    init(center: NotificationCenter = .default, onChange: @escaping @MainActor () -> Void) {
+    init(center: NotificationCenter = .default, onChange: @escaping @MainActor (Notification.Name) -> Void) {
         self.center = center
         for name in Self.names {
             tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { onChange() }
+                MainActor.assumeIsolated { onChange(name) }
             })
         }
     }

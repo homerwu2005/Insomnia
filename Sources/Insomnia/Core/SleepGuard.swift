@@ -20,18 +20,23 @@ struct SleepRestoreUnconfirmed: LocalizedError {
 }
 
 struct SleepGuardError: Error, LocalizedError, Sendable {
-    let command: String
     let status: Int32
-    let stderr: String
+    let errorDescription: String?
 
-    var errorDescription: String? {
-        let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        var msg = "`\(command)` failed with status \(status)"
-        if !detail.isEmpty { msg += ": \(detail)" }
-        if detail.contains("password") || detail.contains("sudo") {
-            msg += " (run scripts/install.sh to repair the power permissions)"
+    // Classify diagnostics at the process boundary. Neither stderr nor
+    // argv is retained by the error shared by the menu, CLI and notifier.
+    init(status: Int32, stderr: String) {
+        self.status = status
+        var text = L10n.tr("Power command failed (status %d).", Int(status))
+        if stderr.localizedCaseInsensitiveContains("password") || stderr.localizedCaseInsensitiveContains("sudo") {
+            text += " " + L10n.tr("Check power permissions with scripts/install.sh.")
         }
-        return msg
+        errorDescription = text
+    }
+
+    fileprivate init(status: Int32, diagnostic: String) {
+        self.status = status
+        errorDescription = diagnostic
     }
 }
 
@@ -107,7 +112,7 @@ struct PmsetSleepGuard: SleepGuarding {
         case false?:
             throw SleepDisableRevertedError(settle: settleDelay)
         case nil:
-            throw SleepGuardError(command: "pmset -g", status: 0, stderr: "no SleepDisabled line reading 0 or 1, so `pmset -a disablesleep 1` could not be read back")
+            throw SleepGuardError(status: 0, diagnostic: "`pmset -g` failed with status 0: no SleepDisabled line reading 0 or 1, so `pmset -a disablesleep 1` could not be read back")
         }
     }
 
@@ -127,7 +132,7 @@ struct PmsetSleepGuard: SleepGuarding {
 
     func isSleepDisabled() async throws -> Bool {
         guard let disabled = Self.readSleepDisabled(try await pmsetG()) else {
-            throw SleepGuardError(command: "pmset -g", status: 0, stderr: "no SleepDisabled line reading 0 or 1")
+            throw SleepGuardError(status: 0, diagnostic: "`pmset -g` failed with status 0: no SleepDisabled line reading 0 or 1")
         }
         return disabled
     }
@@ -136,7 +141,7 @@ struct PmsetSleepGuard: SleepGuarding {
     private func pmsetG() async throws -> String {
         let r = try await runner.run(pmsetPath, ["-g"], timeout: commandTimeout)
         guard r.succeeded else {
-            throw SleepGuardError(command: "pmset -g", status: r.status, stderr: r.stderr)
+            throw SleepGuardError(status: r.status, stderr: r.stderr)
         }
         return r.stdout
     }
@@ -144,10 +149,10 @@ struct PmsetSleepGuard: SleepGuarding {
     func isLowPowerModeOn() async throws -> Bool {
         let r = try await runner.run(pmsetPath, ["-g", "custom"], timeout: commandTimeout)
         guard r.succeeded else {
-            throw SleepGuardError(command: "pmset -g custom", status: r.status, stderr: r.stderr)
+            throw SleepGuardError(status: r.status, stderr: r.stderr)
         }
         guard let on = Self.parseLowPowerMode(r.stdout) else {
-            throw SleepGuardError(command: "pmset -g custom", status: 0, stderr: Self.lowPowerModeUnreadable(r.stdout))
+            throw SleepGuardError(status: 0, diagnostic: "`pmset -g custom` failed with status 0: \(Self.lowPowerModeUnreadable(r.stdout))")
         }
         return on
     }
@@ -227,7 +232,10 @@ struct PmsetSleepGuard: SleepGuarding {
         if line.key == "powermode", line.value == "2" {
             return "powermode 2 under Battery Power is High Power, not Low Power Mode on or off"
         }
-        let value = line.value.isEmpty ? "no value" : "value \(line.value)"
+        let value: String
+        if line.value.isEmpty { value = "no value" }
+        else if let mode = UInt8(line.value) { value = "value \(mode)" }
+        else { value = "an invalid value" }
         return "\(line.key) under Battery Power has \(value), not 0 or 1"
     }
 
@@ -249,9 +257,8 @@ struct PmsetSleepGuard: SleepGuarding {
     func sudoPmset(_ args: [String], sudoOptions: [String] = []) async throws {
         let full = [pmsetPath] + args
         let options = sudoOptions + ["-n"]
-        let command = "sudo \(options.joined(separator: " ")) \(full.joined(separator: " "))"
         guard let lock = RecoveryLock.held else {
-            throw SleepGuardError(command: command, status: -1, stderr: "not run: no recovery transaction holds the lock")
+            throw SleepGuardError(status: -1, diagnostic: "not run: no recovery transaction holds the lock")
         }
         // CancellableCommand, not Shell.run(timeout:): it reports a child
         // that had to be stopped at the deadline as a timeout even if the
@@ -259,7 +266,7 @@ struct PmsetSleepGuard: SleepGuarding {
         // the child instead of leaving it running.
         let r = try await runner.run(sudoPath, options + full, timeout: commandTimeout, stop: .terminateOnly(grace: grace), holding: lock)
         guard r.succeeded else {
-            throw SleepGuardError(command: command, status: r.status, stderr: r.stderr)
+            throw SleepGuardError(status: r.status, stderr: r.stderr)
         }
     }
 }

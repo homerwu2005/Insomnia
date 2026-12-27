@@ -106,7 +106,7 @@ final class SessionCommandTests: XCTestCase {
         let m = h.makeManager()
         let answer = await m.run(.start(seconds: 3600))
         let error = try XCTUnwrap(answer)
-        XCTAssertTrue(error.contains("password is required"), error)
+        XCTAssertTrue(error.contains("install.sh"), error)
         XCTAssertNil(m.session)
     }
 

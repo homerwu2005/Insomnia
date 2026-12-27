@@ -65,6 +65,27 @@ final class UIFeedbackTests: XCTestCase {
         while !complete(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
+    func testReminderStopsWhileBlockedEndKeepsSessionInMemory() async throws {
+        let h = Harness(now: Date())
+        defer { h.home.destroy() }
+        let manager = h.makeManager(lockTimeout: 0.03)
+        let controller = CueRecorder().controller(manager)
+        await manager.start(duration: 3600)
+        await settle { controller.reminder.scheduledFor != nil }
+        let due = try XCTUnwrap(controller.reminder.scheduledFor)
+        let token = controller.reminder.generation
+        let deadline = try XCTUnwrap(manager.session?.endsAt)
+        let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        await manager.end(reason: .user)
+        lock.release()
+        XCTAssertNotNil(manager.session)
+        XCTAssertNil(manager.reminderDeadline)
+        XCTAssertEqual(manager.sessionPhase, .recoveryPending)
+        XCTAssertFalse(controller.reminder.consume(token, endsAt: deadline, now: due))
+        XCTAssertNil(controller.reminder.scheduledFor)
+        _ = await manager.retryRecovery()
+    }
+
     func testAMenuStartAndEndPlayAfterTheyComplete() async {
         let h = Harness()
         defer { h.home.destroy() }

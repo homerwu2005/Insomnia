@@ -386,7 +386,7 @@ final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
             lock.withLock { _unlocked.append(c) }
         }
         if throwOn.contains(c) {
-            throw SleepGuardError(command: c, status: 1, stderr: "sudo: a password is required")
+            throw SleepGuardError(status: 1, stderr: "sudo: a password is required")
         }
         let reported: (child: UnfinishedCommand, exitsAtOnce: Bool)? = lock.withLock {
             guard _stillRunning.contains(c) else { return nil }
@@ -433,7 +433,7 @@ final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
         if let gate = readGate { await gate.wait() }
         if RecoveryLock.held != nil, let gate = lockedReadGate { await gate.wait() }
         if RecoveryLock.held != nil, throwOnLockedRead {
-            throw SleepGuardError(command: "pmset -g", status: 1, stderr: "pmset: read failed")
+            throw SleepGuardError(status: 1, stderr: "pmset: read failed")
         }
         return sleepDisabled
     }

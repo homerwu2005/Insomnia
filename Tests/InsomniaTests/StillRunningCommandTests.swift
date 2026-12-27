@@ -244,8 +244,16 @@ final class StillRunningCommandTests: XCTestCase {
     /// nothing runs after the exit (no session, nothing pending).
     func testRecordIsRemovedWhenTheCommandExits() async throws {
         let m = h.makeManager()
-        h.guardFake.stillRunning = ["lowpowermode 1"]
-        _ = await m.setLowPower(true)
+        // An idle process may complete a journaled undo, but cannot
+        // acquire a new power setting for a session that doesn't exist.
+        let enabled = await m.setLowPower(true)
+        XCTAssertFalse(enabled)
+        XCTAssertTrue(h.guardFake.calls.isEmpty)
+        var state = RuntimeState.clean
+        state.lowPowerSetByUs = true
+        try h.store.saveState(state)
+        h.guardFake.stillRunning = ["lowpowermode 0"]
+        _ = await m.setLowPower(false)
         XCTAssertEqual(h.store.loadUnfinishedCommand()?.pid, 4242)
 
         h.guardFake.stillRunning = []
@@ -253,7 +261,7 @@ final class StillRunningCommandTests: XCTestCase {
         await waitUntil("the lock was never released") { m.unfinishedCommand == nil }
 
         XCTAssertNil(h.store.loadUnfinishedCommand(), "the record outlived the command")
-        XCTAssertEqual(h.guardFake.calls, ["pmset -g custom", "lowpowermode 1"], "a transaction ran after the exit")
+        XCTAssertEqual(h.guardFake.calls, ["lowpowermode 0"], "a transaction ran after the exit")
         XCTAssertFalse(try lockIsHeld())
     }
 

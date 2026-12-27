@@ -21,7 +21,7 @@ final class TimeChangeTests: XCTestCase {
         await m.start(duration: endsAt.timeIntervalSince(h.clock.now))
         XCTAssertEqual(m.session?.endsAt, endsAt)
         let center = NotificationCenter()
-        let observer = TimeChangeObserver(center: center) { m.refreshCountdown() }
+        let observer = TimeChangeObserver(center: center) { _ in m.refreshCountdown() }
         let before = m.countdownText
         XCTAssertEqual(before, SessionMath.formatEndTime(endsAt, now: h.clock.now))
         XCTAssertEqual(before, SessionMath.formatLocalDateTime(endsAt))
@@ -59,7 +59,7 @@ final class TimeChangeTests: XCTestCase {
         await m.start(duration: 3600)
         let bytes = try Data(contentsOf: h.home.paths.sessionFile)
         let center = NotificationCenter()
-        let observer = TimeChangeObserver(center: center) { m.timeZoneChanged() }
+        let observer = TimeChangeObserver(center: center) { name in m.timeZoneChanged(wallClockChanged: name == .NSSystemClockDidChange) }
         defer { withExtendedLifetime(observer) {} }
 
         h.clock.advance(-300.5) // Still exactly 300 seconds in persisted precision.
@@ -124,7 +124,7 @@ final class TimeChangeTests: XCTestCase {
         final class Seen { var count = 0 }
         let center = NotificationCenter()
         let seen = Seen()
-        let observer = TimeChangeObserver(center: center) { seen.count += 1 }
+        let observer = TimeChangeObserver(center: center) { _ in seen.count += 1 }
         for name in TimeChangeObserver.names { center.post(name: name, object: nil) }
         XCTAssertEqual(Set(TimeChangeObserver.names).count, 4)
         XCTAssertEqual(seen.count, 4)

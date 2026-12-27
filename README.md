@@ -157,7 +157,8 @@ file and explains how upgrades replace them.
    runs or after its time has passed.
    The running app reports `session starting` or `session ending` during
    transitions. If it reports `recovery pending`, check the menu warning
-   and use **Retry recovery** after resolving the issue. Retrying an
+   and use **Retry recovery** after resolving the issue. The five-minute
+   reminder stops when an end is requested. Retrying an
    automatic end keeps Workday enabled. An explicit `--session end`
    also turns Workday off.
    When idle with Workday off it reports `no session is running`. When no compatible app is running, the command
@@ -223,7 +224,9 @@ to undo them. The timer keeps counting down while the lid is closed.
   running, but agents that work through the screen, such as computer use, wait
   until you sign in. Off, the Mac stays signed in with the lid closed. A lid
   closed on an external display locks only once the display is unplugged. It
-  uses a private macOS call, so the menu shows a line if it fails.
+  requests the lock before waiting for recovery work, even if the recovery
+  journal cannot be read. It uses a private macOS call that can fail.
+  Check the menu for a warning if the screen does not lock.
 - **Audio is muted.** Lid open unmutes each output Insomnia muted, even if you
   switched to another one.
 - **Low Power Mode turns on.** It turns off when the lid opens, unless a
