@@ -35,9 +35,23 @@ struct Session: Codable, Equatable, Sendable {
         try values.encode([TimeInterval](), forKey: .extensions)
     }
 
+    func isLive(at now: Date) -> Bool {
+        hasValidTimeRange(at: now) && !isExpired(at: now)
+    }
+
     /// Seconds left until `endsAt`, never negative.
     func remaining(at now: Date) -> TimeInterval {
         SessionMath.remaining(until: endsAt, at: now)
+    }
+
+    /// Match the whole-second timestamps encoded by Store and compared by
+    /// backstop.sh. The tolerance is relative to the saved start, not the
+    /// size of the last clock correction.
+    func hasValidTimeRange(at now: Date) -> Bool {
+        let start = floor(startedAt.timeIntervalSince1970)
+        let span = floor(endsAt.timeIntervalSince1970) - start
+        return span > 0 && span <= Config.maxDurationMax &&
+            start <= floor(now.timeIntervalSince1970) + 300
     }
 
     /// True once `now` reaches `endsAt`.

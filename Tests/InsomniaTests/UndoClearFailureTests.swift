@@ -117,6 +117,57 @@ final class UndoClearFailureTests: XCTestCase {
         try assertShown(m, "sleep restored")
     }
 
+    func testBackendVerificationRefreshOnlyClearsItsOwnWarning() async throws {
+        for newerError in [false, true] {
+            let m = h.makeManager()
+            await m.start(duration: 3600)
+            h.guardFake.restoreUnconfirmed = true
+            _ = await m.end(reason: .user)
+            XCTAssertTrue(menuLines(m).contains("Sleep restoration awaiting verification"))
+            XCTAssertFalse(menuLines(m).contains("Sleep still held with no session"))
+            XCTAssertNotNil(m.lastError)
+            if newerError { m.fail("newer error") }
+            try h.store.saveState(.clean)
+            m.recheckUnclearedEntry()
+            XCTAssertFalse(m.state.sleepDisabledByUs)
+            XCTAssertEqual(m.lastError, newerError ? "newer error" : nil)
+            XCTAssertFalse(menuLines(m).contains("Sleep restoration awaiting verification"))
+        }
+    }
+
+    func testPendingEndWithoutSessionOffersRetryInsteadOfStart() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        h.guardFake.throwOn = ["disablesleep 0"]
+        h.backstop.failArm = true
+        _ = await m.end(reason: .user)
+        XCTAssertNil(m.session)
+        XCTAssertEqual(m.commandStatus, "recovery pending")
+        let items = StatusItemController.menuItems(manager: m, status: RecordingStatusSource())
+        XCTAssertTrue(items.contains { $0.kind == .endSession && $0.title == "Retry recovery" })
+        XCTAssertFalse(items.contains { $0.kind == .startSession })
+        h.guardFake.throwOn = []
+        _ = await m.end(reason: .user)
+        XCTAssertEqual(m.sessionPhase, .idle)
+    }
+
+    func testExpiredSessionWithBusyLockShowsRecoveryInMenuAndCLI() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        defer { lock.release() }
+        h.clock.advance(3601)
+        XCTAssertEqual(m.commandStatus, "session ending")
+        XCTAssertTrue(menuLines(m).contains("Ending…"))
+        await m.checkSleepHeld()
+        XCTAssertTrue(m.endIsWaiting)
+        XCTAssertEqual(m.commandStatus, "recovery pending")
+        XCTAssertTrue(menuLines(m).contains("Recovery pending"))
+        lock.release()
+        _ = await m.end(reason: .timer)
+        XCTAssertEqual(m.commandStatus, "no session is running")
+    }
+
     private func menuLines(_ m: SessionManager) -> [String] {
         StatusItemController.menuItems(manager: m, status: RecordingStatusSource()).map(\.title)
     }

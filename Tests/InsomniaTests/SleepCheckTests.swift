@@ -357,7 +357,8 @@ final class SleepCheckTests: XCTestCase {
         h.guardFake.sleepDisabled = false
         let before = h.guardFake.calls.count
         await m.checkSleepHeld()
-        XCTAssertEqual(callsAfter(before), [])
+        XCTAssertEqual(callsAfter(before), ["disablesleep 0"])
+        XCTAssertFalse(m.isActive)
         XCTAssertFalse(h.guardFake.sleepDisabled)
     }
 
@@ -374,7 +375,8 @@ final class SleepCheckTests: XCTestCase {
             await m.checkSleepHeld()
             XCTAssertFalse(callsAfter(before).contains("disablesleep 1"), "journal cleared: \(journalCleared)")
             XCTAssertFalse(h.guardFake.sleepDisabled, "journal cleared: \(journalCleared)")
-            _ = await m.end(reason: .user)
+            XCTAssertNil(m.session)
+            XCTAssertNil(m.scheduledDeadline)
         }
     }
 

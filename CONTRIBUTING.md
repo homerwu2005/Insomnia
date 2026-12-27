@@ -32,7 +32,9 @@ private script copies with the system tools and paths replaced.
 `scripts/run-tests.sh full` compares battery Low Power Mode before and after
 testing. It accepts a pre-existing setting that stays on and still checks
 for stale sessions. A changed setting, failed query or unrecognized battery
-mode fails verification. The checks also run after a test failure.
+mode fails verification. The first `SleepDisabled` field in `pmset -g`
+must explicitly read 0 or 1. Missing or invalid values fail verification.
+The checks also run after a test failure.
 The gate reads existing journals with the app's `RuntimeState` decoder.
 A missing file is clean. Unreadable, unsafe, oversized or malformed files
 fail the check. A clean test run must leave no pending recovery entries.

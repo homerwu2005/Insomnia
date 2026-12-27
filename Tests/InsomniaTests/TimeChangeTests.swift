@@ -34,6 +34,73 @@ final class TimeChangeTests: XCTestCase {
         withExtendedLifetime(observer) {}
     }
 
+    func testLiveClockRollbackUsesDiskToleranceAndPreservesRejectedSession() async throws {
+        h.clock.now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 0.8)
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let bytes = try Data(contentsOf: h.home.paths.sessionFile)
+        let center = NotificationCenter()
+        let observer = TimeChangeObserver(center: center) { m.timeZoneChanged() }
+        defer { withExtendedLifetime(observer) {} }
+
+        h.clock.advance(-300.5) // Still exactly 300 seconds in persisted precision.
+        center.post(name: .NSSystemClockDidChange, object: nil)
+        center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        XCTAssertEqual(m.sessionPhase, .running)
+        XCTAssertNotNil(try h.store.loadSession(validatingAt: h.clock.now))
+        h.clock.advance(-1)
+        XCTAssertThrowsError(try h.store.loadSession(validatingAt: h.clock.now))
+        center.post(name: .NSSystemClockDidChange, object: nil)
+        center.post(name: .NSSystemClockDidChange, object: nil)
+        for _ in 0..<1000 where m.isActive { await Task.yield() }
+        await m.waitForQueuedWork()
+        XCTAssertNil(m.session)
+        XCTAssertNil(m.scheduledDeadline)
+        XCTAssertEqual(m.commandStatus, "no session is running")
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 0" }.count, 1)
+        XCTAssertEqual(try h.store.loadState(), .clean)
+        let files = try FileManager.default.contentsOfDirectory(at: h.home.paths.appSupport, includingPropertiesForKeys: nil)
+        let saved = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix(Paths.unreadableSessionPrefix) })
+        XCTAssertEqual(try Data(contentsOf: saved), bytes)
+    }
+
+    func testRollbackWhileStartingOrResumingCannotPublishALiveSession() async throws {
+        for resume in [false, true] {
+            for writing in [false, true] {
+                let h = Harness()
+                defer { h.home.destroy() }
+                let m = h.makeManager()
+                if resume {
+                    try h.store.saveSession(Session(startedAt: h.clock.now, endsAt: h.clock.now.addingTimeInterval(3600)))
+                }
+                let gate = AsyncGate()
+                if writing { h.guardFake.sleepGate = gate } else { h.backstop.armGate = gate }
+                let task = Task {
+                    if resume { await m.reconcile() } else { await m.start(duration: 3600) }
+                }
+                await gate.waitUntilStarted()
+                h.clock.advance(-600)
+                m.timeZoneChanged()
+                await gate.open()
+                await task.value
+                XCTAssertNil(m.session)
+                XCTAssertNil(try h.store.loadSession())
+                XCTAssertEqual(h.guardFake.calls.contains("disablesleep 1"), writing)
+                XCTAssertFalse(h.guardFake.sleepDisabled)
+            }
+        }
+    }
+
+    func testMissedClockNotificationEndsAtPeriodicCheckEvenIfSleepStillHeld() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        h.clock.advance(-600)
+        await m.checkSleepHeld()
+        XCTAssertNil(m.session)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertNil(try h.store.loadSession())
+    }
+
     func testEachTimeChangeIsReported() {
         final class Seen { var count = 0 }
         let center = NotificationCenter()

@@ -71,15 +71,11 @@ final class LidActions {
                 Log.info("lid close actions skipped: the lid opened again before they ran")
                 return
             }
-            // Only a close that actually runs cancels the pending restore
-            // re-assert; a refused transaction leaves the panel's second
-            // write alone, since nothing was darkened.
-            if lidEvents == event { manager.cancelBrightnessReassert() }
             let ticket = manager.endTicket
             let config = manager.config
             // Stop applying actions if the close is cancelled or superseded.
             let stillCurrent = { [self] in
-                manager.isActive && manager.endTicket == ticket && lidEvents == event && !Task.isCancelled
+                manager.canApplySessionActions && manager.endTicket == ticket && lidEvents == event && !Task.isCancelled
             }
 
             // Not journaled and not undone: the lid opening does nothing for
@@ -94,6 +90,14 @@ final class LidActions {
                     manager.fail("lid close: could not lock the screen: \(error.localizedDescription)")
                 }
             }
+
+            // A requested lock still protects the screen if an end is
+            // blocked. Never add new recovery work to that session.
+            guard stillCurrent() else { return }
+            // Only a close that actually runs cancels the pending restore
+            // re-assert; a refused transaction leaves the panel's second
+            // write alone, since nothing was darkened.
+            if lidEvents == event { manager.cancelBrightnessReassert() }
 
             // Off, the built-in display is under a lid closed at a desk, or
             // one whose external display was just unplugged: macOS keeps the

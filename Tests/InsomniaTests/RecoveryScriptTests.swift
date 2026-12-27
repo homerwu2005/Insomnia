@@ -2654,12 +2654,39 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    /// run-tests.sh's pmset hygiene matches SleepGuard's strict `SleepDisabled 1`
-    /// line and its session check catches dangling symlinks too.
-    func testRunTestsHygieneMatchesSleepGuardAndCatchesDanglingSymlinks() throws {
+    func testRunTestsHygieneRequiresAnExplicitSleepReading() throws {
+        let source = ScriptFixture.productionScripts.appendingPathComponent("run-tests.sh")
+        let copy = fx.root.appendingPathComponent("sleep-gate.sh")
+        let pmset = fx.root.appendingPathComponent("probe")
+        let suite = fx.root.appendingPathComponent("suite")
+        try TestScripts.write(#"""
+        #!/bin/bash
+        if [[ "$2" == custom ]]; then printf 'Battery Power:\n lowpowermode 0\n'; exit 0; fi
+        value="$BEFORE"
+        if [[ -e "$HOME/finished" ]]; then value="$AFTER"; fi
+        if [[ "$value" == fail ]]; then exit 1; fi
+        printf '%s\n' "$value"
+        """#, to: pmset)
+        try TestScripts.write("#!/bin/bash\n/usr/bin/touch \"$HOME/finished\"\n", to: suite)
+        let text = try String(contentsOf: source, encoding: .utf8)
+            .replacingOccurrences(of: "/usr/bin/pmset", with: "\"\(pmset.path)\"")
+        try ScriptFixture.patch(text, ["SWIFT": suite.path]).write(to: copy, atomically: true, encoding: .utf8)
+        let off = "SleepDisabled 0", on = "SleepDisabled 1"
+        let cases = [(off, off, true), (on, on, true), (off, on, false),
+                     ("", off, false), (off, "sleep 0", false), (off, "SleepDisabled 2", false),
+                     ("SleepDisabled 00", off, false), (off, "fail", false)]
+        for (index, item) in cases.enumerated() {
+            let home = fx.root.appendingPathComponent("sleep-user-\(index)")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            let result = try fx.run(copy, ["full"], extraEnvironment: [
+                "HOME": home.path, "INSOMNIA_HOME": "", "BEFORE": item.0, "AFTER": item.1
+            ])
+            XCTAssertEqual(result.status == 0, item.2, "\(item) \(result.stderr)")
+        }
+    }
+
+    func testHygieneCatchesDanglingSessionLinks() throws {
         let text = try String(contentsOf: ScriptFixture.productionScripts.appendingPathComponent("run-tests.sh"), encoding: .utf8)
-        XCTAssertTrue(text.contains("$1 == \"SleepDisabled\" && $2 == \"1\""), "hygiene must use the exact flag SleepGuard reads")
-        XCTAssertFalse(text.contains("$2 != \"0\""), "any non-zero value is not sleep prevention")
         XCTAssertTrue(text.contains("[[ -e \"$session\" || -L \"$session\" ]]"), "hygiene must catch a dangling session symlink")
         XCTAssertTrue(text.contains("[[ -e \"$dir/session.json\" || -L \"$dir/session.json\" ]]"), "the snapshot must catch a dangling session symlink")
         XCTAssertTrue(text.contains("if ! disabled=\"$(pmset_disablesleep_lines)\"; then"), "pmset failure must be reported, not silently exit")
@@ -8957,6 +8984,30 @@ final class AgentModeExitInANewBootTests: XCTestCase {
 /// the app then restores the device.
 @MainActor
 final class AppEncodedJournalScriptTests: XCTestCase {
+    func testAgentFinishesRollbackBeforeAppReceivesClockEvent() async throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        let h = Harness()
+        defer { h.home.destroy() }
+        // The fixture agent sees real time. Start the app ten minutes ahead
+        // to model a rollback without changing the machine clock.
+        h.clock.now = Date().addingTimeInterval(600)
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let result = try f.run(f.backstop, extraEnvironment: ["INSOMNIA_HOME": h.home.paths.appSupport.path])
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertEqual(f.calls().filter { $0.hasSuffix("disablesleep 0") }.count, 1)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, false)
+        // Even after a second correction hides the rollback, the missing file
+        // must retire the old session. No second power write is necessary.
+        let before = h.guardFake.calls
+        await m.checkSleepHeld()
+        XCTAssertNil(m.session)
+        XCTAssertNil(m.scheduledDeadline)
+        XCTAssertEqual(h.guardFake.calls, before)
+    }
+
     private static let escapedName = "Headset \(backslash)u0041"
     private static let escapedUID = "Device-\(backslash)u0041"
 

@@ -15,13 +15,13 @@ struct StatusRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotionEnv
 
     private var reduceMotion: Bool { reduceMotionEnv || Motion.reduceMotion }
-    private var isRunning: Bool { manager.isActive }
+    private var isRunning: Bool { manager.sessionPhase == .running }
     /// The eye opens with a live session and closes when there is none.
     private var eyeOpen: Bool { isRunning }
     /// Workday is armed but no session is live yet. The eye stays closed;
     /// `EyeMarkView` draws a small hole inside it.
     private var workdayWaiting: Bool {
-        Self.workdayWaiting(workdayModeEnabled: manager.workdayModeEnabled, isActive: isRunning)
+        manager.sessionPhase == .idle && Self.workdayWaiting(workdayModeEnabled: manager.workdayModeEnabled, isActive: isRunning)
     }
 
     /// The eye's size in the bar, in points.

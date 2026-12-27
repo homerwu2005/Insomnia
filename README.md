@@ -153,8 +153,10 @@ file and explains how upgrades replace them.
    with the same local retry time as the menu. Unrelated settings changes
    leave the retry time unchanged, and a retry is not shown while a session
    runs or after its time has passed.
-   With both off, the result is
-   `no session is running`. When no compatible app is running, the command
+   The running app reports `session starting` or `session ending` during
+   transitions. If it reports `recovery pending`, check the menu warning
+   and use **Retry recovery** or `--session end` after resolving the issue.
+   When idle with Workday off it reports `no session is running`. When no compatible app is running, the command
    reads the saved session only. Workday mode ends when the app quits.
 
    Scripts can check `InsomniaSessionCommandVersion` in the bundle's

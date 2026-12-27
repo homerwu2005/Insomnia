@@ -82,7 +82,6 @@ final class SessionManagerCleanupTests: XCTestCase {
         await m.start(duration: 3600)
         try FileManager.default.removeItem(at: h.home.paths.recoveryLock)
         try FileManager.default.createDirectory(at: h.home.paths.recoveryLock, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: h.home.paths.recoveryLock) }
 
         let before = h.notifier.posts.count
         let outcome = await m.end(reason: .user)
@@ -95,6 +94,14 @@ final class SessionManagerCleanupTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(h.notifier.posts.dropFirst(before).count, 1, "no end-retry notification")
         XCTAssertNil(m.pendingEnd)
+        try FileManager.default.removeItem(at: h.home.paths.recoveryLock)
+        h.guardFake.sleepDisabled = false
+        await m.checkSleepHeld()
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 1" }.count, 1)
+        XCTAssertEqual(m.commandStatus, "recovery pending")
+        let retry = await m.end(reason: .user)
+        XCTAssertEqual(retry, .restored)
     }
 
     /// A failed start must not clear the sleep owed by an earlier closed-lid

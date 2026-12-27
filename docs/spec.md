@@ -110,8 +110,12 @@ recovery; newly written journals use `frozenProcesses`.
   the power change or runs normal recovery if power already changed.
   Manual starts also check the deadline after both steps and use the
   same rollback and recovery paths if the requested time has elapsed.
-  A session resumed from disk that expires during either step ends as
-  it would on timer expiry.
+  Starts and resumes also reject a start more than 300 whole seconds
+  ahead of the clock, using the persisted timestamp precision. An expired
+  or invalid resumed session follows the timer end path. The app rechecks
+  active sessions on clock changes, display wake and the 30-second tick.
+  A session removed by the recovery agent is retired even if the clock
+  has since returned to normal.
   An unreadable lid state during the window schedules another check.
   Failed starts and unknown lid readings share up to 20 short retries
   spaced 30 seconds apart. After exhaustion the next timed check is the
@@ -174,6 +178,11 @@ recovery; newly written journals use `frozenProcesses`.
   could end the new session. The reason goes away once the
   end restores sleep or leaves the rest to the recovery agent, unless a
   newer error has replaced it.
+  A broken lock file requires manual repair. The original end request
+  still prevents new sleep holds, dimming, muting and freezing after
+  repair. An enabled screen lock continues to protect a closed lid
+  while the old session is still in memory.
+  Retry the end from the menu or CLI to complete recovery.
 - Quitting Insomnia always ends the session. There is no "keep awake after quit".
 - `Insomnia --session start <seconds> | end | status` runs
   the same actions from a script or an agent (`SessionCommand.swift`). Each
@@ -202,7 +211,12 @@ recovery; newly written journals use `frozenProcesses`.
   request batch the watcher removes only replies outside that time window.
   A CLI caller can still collect a recent reply after an app restart. In protocol version 2, `status` asks the running app for
   the active session, Workday waiting, startup in progress, a failed start
-  awaiting retry, or idle. The menu and CLI share one status calculation.
+  awaiting retry, or idle. The menu and CLI share the same session phase.
+  Manual starts and launch resumes report `session starting`. A deadline
+  reached or an end in flight reports `session ending`. If the end cannot
+  complete in process, `recovery pending` replaces the running or idle
+  status and the menu offers **Retry recovery**, even after the in-memory
+  session was cleared.
   During a pending automatic start they show “Workday starting” and
   `workday starting`, respectively. An unavailable lid reading has a
   distinct CLI status of `workday lid state unknown; retry at …`.

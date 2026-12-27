@@ -42,8 +42,7 @@ enum StatusMenu {
             /// warning sign to the line; the detail list carries none.
             case warning
             case separator
-            /// End the running session. Offered whenever a session runs; with
-            /// the menu bar countdown off it stands in for the hold-to-end ring.
+            /// End a session, cancel a start or retry an incomplete end.
             case endSession
             /// Start the configured default mode: a fixed preset, or Workday.
             case startSession
@@ -104,7 +103,8 @@ enum StatusMenu {
     /// heads the status block with it. The argument name is kept for callers;
     /// the row is named for what it holds, not for one countdown style.
     static func items(
-        sessionActive: Bool,
+        phase: SessionManager.SessionPhase,
+        verifyingSleep: Bool = false,
         workdayModeEnabled: Bool = false,
         workdayStatus: String? = nil,
         sleepHeld: Bool,
@@ -121,10 +121,19 @@ enum StatusMenu {
         remaining: String? = nil
     ) -> [Item] {
         var out: [Item] = []
-        if sessionActive, let countdown = present(remaining) {
+        if phase == .running, let countdown = present(remaining) {
             out.append(Item(title: countdownLine(countdown), kind: .info))
         }
-        if let held = SleepHeldLine.line(sessionActive: sessionActive, sleepHeld: sleepHeld) {
+        switch phase {
+        case .starting: out.append(Item(title: L10n.tr("Session starting"), kind: .info))
+        case .ending: out.append(Item(title: L10n.tr("Ending…"), kind: .info))
+        case .recoveryPending: out.append(Item(title: L10n.tr("Recovery pending"), kind: .warning))
+        case .idle, .running: break
+        }
+        if verifyingSleep {
+            out.append(Item(title: L10n.tr("Sleep restoration awaiting verification"), kind: .warning))
+        } else if (phase == .idle || phase == .running),
+                  let held = SleepHeldLine.line(sessionActive: phase == .running, sleepHeld: sleepHeld) {
             out.append(Item(title: held.text, kind: held.isWarning ? .warning : .info))
         }
         if let workdayStatus = present(workdayStatus) {
@@ -175,7 +184,9 @@ enum StatusMenu {
         if !out.isEmpty {
             out.append(Item(title: "", kind: .separator))
         }
-        if sessionActive || workdayModeEnabled {
+        if phase == .recoveryPending {
+            out.append(Item(title: L10n.tr("Retry recovery"), kind: .endSession))
+        } else if workdayModeEnabled || phase != .idle {
             out.append(Item(title: endSessionTitle, kind: .endSession))
         } else {
             out.append(Item(title: startSessionTitle, kind: .startSession))

@@ -212,6 +212,7 @@ final class SessionManager {
     }
     /// Last failure worth showing in the menu; cleared on the next success.
     private(set) var lastError: String?
+    @ObservationIgnored private var sleepRestoreWarning: String?
     /// How many times `fail` has run, so an undo can tell a line it put up
     /// from one left by an earlier run.
     @ObservationIgnored private(set) var failCount = 0
@@ -253,19 +254,34 @@ final class SessionManager {
 
     var isActive: Bool { session != nil }
 
-    /// An end runs now or is owed (`pendingEnd`), whoever asked for it: the
-    /// user, the timer, a floor, `--session end`, a reconcile or a failed
-    /// start. True from the request until the end restores sleep or leaves
-    /// what is left to the recovery agent, through every retry. The Compact
-    /// panel and the popover show Ending… while it lasts.
     var isEnding: Bool { endsRunning > 0 || pendingEnd != nil }
+    var endIsWaiting: Bool { endsRunning == 0 && pendingEnd != nil }
+    private var startingSession = false
 
-    /// The end owed changed nothing and nothing runs it now: the session is
-    /// still active, after a busy lock (retried in `recoveryRetryDelay`),
-    /// an unreadable state.json (waits for a person) or a command holding
-    /// the lock (retried when it exits). Asking for the end again tries it
-    /// at once.
-    var endIsWaiting: Bool { endsRunning == 0 && pendingEnd != nil && session != nil }
+    enum SessionPhase: Equatable {
+        case idle, starting, running, ending, recoveryPending
+    }
+
+    /// Shared by the eye, menu actions and the running app's CLI replies.
+    /// Keep the session itself until the end owns the recovery lock.
+    var sessionPhase: SessionPhase {
+        if endIsWaiting { return .recoveryPending }
+        if isEnding { return .ending }
+        if let session {
+            if endRequestedSinceStart { return .recoveryPending }
+            let now = clock()
+            if !session.isLive(at: now) { return .ending }
+            return scheduledDeadline == nil ? .starting : .running
+        }
+        if startingSession && !workdayStartPending { return .starting }
+        return .idle
+    }
+
+    /// The last end request remains binding even if the lock file broke
+    /// and the end could not schedule a retry.
+    var canApplySessionActions: Bool {
+        !endRequestedSinceStart && !isEnding && !quitRequested && session?.isLive(at: clock()) == true
+    }
 
     /// Journal edits owed by a freeze that `LidActions` undid because the
     /// write confirming it failed (`clearUndoneFreeze`).
@@ -600,7 +616,7 @@ final class SessionManager {
     /// Set by an end request, cleared when a session starts. From the
     /// request on the display is not held, even while a refused end (busy
     /// lock, unreadable journal) leaves the session active.
-    @ObservationIgnored private var endRequestedSinceStart = false
+    private var endRequestedSinceStart = false
 
     @ObservationIgnored private var deadlineTimer: Timer?
     /// Workday mode is process-only state: quitting closes it. The timer
@@ -982,8 +998,10 @@ final class SessionManager {
     /// anything else in place. Once the hold matches again, that menu line
     /// goes if it is still the line shown; a newer failure stays.
     func syncScreenAwake() {
-        if isActive, config.keepScreenAwake, !endRequestedSinceStart, let endsAt = session?.endsAt {
-            if screenAwake.hold(until: endsAt, now: clock()) {
+        let now = clock()
+        if let session, config.keepScreenAwake, !endRequestedSinceStart,
+           session.isLive(at: now) {
+            if screenAwake.hold(until: session.endsAt, now: now) {
                 clearScreenAwakeFailure()
             } else {
                 reportScreenAwakeFailure(Self.screenAwakeHoldFailure)
@@ -1152,7 +1170,7 @@ final class SessionManager {
         dropUnclearedLine(ifSettledIn: state, writtenHere: false)
     }
 
-    /// Re-read the journal while a failed clear's line is up, and drop the
+    /// Re-read the journal for a pending sleep check or failed clear. Drop the
     /// line once its entry is gone from disk, as when the backstop cleared
     /// it after this process could not (issue #124). The menu calls this
     /// before it opens. The read takes no lock; a journal that does not
@@ -1163,10 +1181,11 @@ final class SessionManager {
     /// a transaction this only brings it up to date, and inside one the
     /// two are the same.
     func recheckUnclearedEntry() {
-        guard uncleared != nil else { return }
+        let awaitingSleep = session == nil && (state.sleepRestorePendingVerification || sleepRestoreWarning != nil)
+        guard uncleared != nil || awaitingSleep else { return }
         guard let s = try? store.loadState() ?? .clean else { return }
         dropUnclearedLine(ifSettledIn: s, writtenHere: false)
-        guard uncleared == nil else { return }
+        guard uncleared == nil || awaitingSleep else { return }
         state = s
         if claimsLowPowerInThisBoot(s) { lowPowerWasOurs = true }
     }
@@ -1577,8 +1596,12 @@ final class SessionManager {
     var commandStatus: String {
         let now = clock()
         let zone = workdayTimeZone()
-        if let session, !session.isExpired(at: now) {
-            return SessionCommandLine.describe(session, now: now, timeZone: zone)
+        switch sessionPhase {
+        case .recoveryPending: return "recovery pending"
+        case .ending: return "session ending"
+        case .starting: return "session starting"
+        case .running: return SessionCommandLine.describe(session, now: now, timeZone: zone)
+        case .idle: break
         }
         switch workdayStatus(at: now) {
         case .off: return "no session is running"
@@ -1827,6 +1850,8 @@ final class SessionManager {
         // What was on disk before this attempt, read under the lock. A
         // rollback puts exactly this back: an entry an earlier failed restore
         // left behind is evidence, not something this start may clear.
+        startingSession = true
+        defer { startingSession = false }
         let journalBefore = state
         let sessionBefore: Session?
         do {
@@ -1862,7 +1887,8 @@ final class SessionManager {
         }
         func startStillValid() -> Bool {
             if let workdayGeneration { return workdayStartStillValid(new, generation: workdayGeneration) }
-            return !new.isExpired(at: clock())
+            let now = clock()
+            return new.isLive(at: now)
         }
         if !startStillValid() {
             rollBackStart(journal: journalBefore, session: sessionBefore)
@@ -2189,6 +2215,12 @@ final class SessionManager {
         endsRunning += 1
         defer { endsRunning -= 1 }
         let had = session != nil
+        // Preserve rejected bytes under the same lock as launch recovery.
+        // If the agent already moved them, retryMovingAside sees no file.
+        if keptSessionFile == nil, let saved = session ?? (try? store.loadSession()),
+           !saved.hasValidTimeRange(at: clock()) {
+            keptSessionFile = .notASession
+        }
         if had { lastEndReason = reason }
         Log.info("session end (\(reason.rawValue))")
         stopTimers()
@@ -2441,7 +2473,7 @@ final class SessionManager {
 
     private func performSetLowPower(_ on: Bool, ticket: Int) async -> Bool {
         if on {
-            guard !state.lowPowerSetByUs, endTicket == ticket else { return false }
+            guard !state.lowPowerSetByUs, endTicket == ticket, session == nil || canApplySessionActions else { return false }
             do {
                 if try await sleepGuard.isLowPowerModeOn() {
                     Log.info("low power mode already on; leaving it alone")
@@ -2451,7 +2483,7 @@ final class SessionManager {
                 Log.error(Log.commandFailure("could not read low power mode; not enabling it", error))
                 return false
             }
-            guard endTicket == ticket else { return false }
+            guard endTicket == ticket, session == nil || canApplySessionActions else { return false }
             willEnableLowPower?()
             if effectiveState.displayRestoredUnderLowPower != nil {
                 Log.info("display restore after low power mode dropped: a new low power mode interval starts")
@@ -2590,8 +2622,9 @@ final class SessionManager {
                 return still.command
             } catch {
                 if error is SleepRestoreUnconfirmed { markSleepRestorePendingVerification() }
-                fail(L10n.tr("could not restore sleep: %@", error.localizedDescription),
-                     logMessage: Log.commandFailure("could not restore sleep", error))
+                let warning = L10n.tr("could not restore sleep: %@", error.localizedDescription)
+                sleepRestoreWarning = warning
+                fail(warning, logMessage: Log.commandFailure("could not restore sleep", error))
             }
         }
 
@@ -3547,7 +3580,7 @@ final class SessionManager {
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
-            if s.isExpired(at: clock()) {
+            if !s.isLive(at: clock()) {
                 oweClosedLidSleep()
                 _ = await performEnd(reason: .timer)
                 return
@@ -3579,7 +3612,7 @@ final class SessionManager {
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
-            if s.isExpired(at: clock()) {
+            if !s.isLive(at: clock()) {
                 oweClosedLidSleep()
                 _ = await performEnd(reason: .timer)
                 return
@@ -3836,6 +3869,12 @@ final class SessionManager {
                 Task { @MainActor [weak self] in await self?.checkSleepHeld() }
             }
         }
+        // The agent may have finished during sleep, even if the wall clock
+        // has already been corrected by the time this process wakes.
+        if let reason = invalidSessionEndReason() {
+            _ = await end(reason: reason)
+            return
+        }
         await performCheckSleepHeld()
     }
 
@@ -3907,8 +3946,7 @@ final class SessionManager {
     /// end waiting to be retried, no quit, and the end time not reached
     /// (the deadline timer or the backstop is ending it).
     private var mayHoldSleepAgain: Bool {
-        guard let s = session, state.sleepDisabledByUs, pendingEnd == nil, !quitRequested else { return false }
-        return s.endsAt > clock()
+        canApplySessionActions && state.sleepDisabledByUs
     }
 
     /// The sleep check's transaction may go on: no end asked for since the
@@ -4012,18 +4050,40 @@ final class SessionManager {
             // The end time has no redraw to restart.
             if countdownTimer != nil { Log.info("display awake: countdown redraw restarted") }
         }
-        if !asleep { evaluateWorkdayMode() }
+        if !asleep { revalidateSessionAndWorkday() }
     }
 
-    /// Recompute `remainingText` and `countdownText` from the injected clock.
-    /// Each is only assigned when it changes, so observers are not woken every
-    /// second for the minute-granularity text.
     /// Clock, calendar, locale or time-zone change arrived from the system.
     /// Refresh the displayed countdown and re-evaluate the Workday window,
     /// which may now be at a different local hour/weekday.
     func timeZoneChanged() {
         refreshCountdown()
+        revalidateSessionAndWorkday()
+    }
+
+    private func revalidateSessionAndWorkday() {
+        if let reason = invalidSessionEndReason(), let current = session {
+            let ticket = endTicket
+            Task { @MainActor [weak self] in
+                guard let self, self.endTicket == ticket, self.session == current,
+                      !self.isEnding else { return }
+                _ = await self.end(reason: reason)
+            }
+            return
+        }
         evaluateWorkdayMode()
+    }
+
+    /// A scheduled deadline distinguishes a running session from one still
+    /// being adopted under the lock. A read error alone never proves removal.
+    private func invalidSessionEndReason() -> EndReason? {
+        guard let session, scheduledDeadline != nil, !isEnding, !quitRequested else { return nil }
+        let now = clock()
+        if !session.isLive(at: now) { return .timer }
+        do {
+            if try Store.regularFileDate(paths.sessionFile) == nil { return .backstop }
+        } catch { return nil }
+        return nil
     }
 
     func refreshCountdown() {
@@ -4147,6 +4207,10 @@ final class SessionManager {
     /// is off owes none, where the failed clear did. A newer error in the
     /// menu stays.
     private func dropUnclearedLine(ifSettledIn s: RuntimeState, writtenHere: Bool) {
+        if !s.sleepDisabledByUs, let warning = sleepRestoreWarning {
+            if lastError == warning { lastError = nil }
+            sleepRestoreWarning = nil
+        }
         guard let (message, clear) = uncleared else { return }
         var cleared = s
         clear(&cleared)

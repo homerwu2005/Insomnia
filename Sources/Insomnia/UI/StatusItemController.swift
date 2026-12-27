@@ -169,7 +169,7 @@ final class StatusItemController: NSObject {
 
     /// Sessions can start or end without the UI (reconcile at launch, the
     /// deadline timer, the battery floor). Keep the reminder in step with
-    /// the manager; the eye reads `manager.isActive` directly.
+    /// the manager; the eye observes the same session phase as the menu.
     private func observeManager() {
         withObservationTracking {
             _ = manager.session
@@ -217,7 +217,7 @@ final class StatusItemController: NSObject {
         guard manager.config.doubleClickToggles else { return false }
         lastPlainIconTap = nil
         guard !modifiers.contains(.option), !modifiers.contains(.control) else { return false }
-        if manager.isActive || manager.workdayModeEnabled {
+        if manager.sessionPhase != .idle || manager.workdayModeEnabled {
             endSession()
         } else {
             startDefaultLength()
@@ -253,7 +253,7 @@ final class StatusItemController: NSObject {
     /// normal end, with its restoration and retry, and the end sound only
     /// for a session that was running and is restored.
     func endSession() {
-        guard manager.isActive || manager.workdayModeEnabled else { return }
+        guard manager.sessionPhase != .idle || manager.workdayModeEnabled else { return }
         sessionRequest = Task { @MainActor [weak self] in
             guard let self else { return }
             let wasActive = self.manager.isActive
@@ -353,10 +353,12 @@ final class StatusItemController: NSObject {
         status: any StatusSource,
         now: Date = Date()
     ) -> [StatusMenu.Item] {
-        StatusMenu.items(
-            sessionActive: manager.isActive,
+        let phase = manager.sessionPhase
+        return StatusMenu.items(
+            phase: phase,
+            verifyingSleep: manager.state.sleepRestorePendingVerification,
             workdayModeEnabled: manager.workdayModeEnabled,
-            workdayStatus: Self.workdayStatus(manager: manager, now: now),
+            workdayStatus: phase == .idle || phase == .running ? Self.workdayStatus(manager: manager, now: now) : nil,
             sleepHeld: manager.state.sleepDisabledByUs,
             machine: StatusLines.machine(
                 lidClosed: status.lidClosed,
@@ -378,7 +380,7 @@ final class StatusItemController: NSObject {
             foreignSleep: manager.foreignSleepWarning,
             outputsWaiting: manager.outputsWaitingForRestore,
             lidSimulationBuild: LidSimulationBuild.isCompiledIn,
-            remaining: manager.isActive ? manager.countdownText : nil
+            remaining: phase == .running ? manager.countdownText : nil
         )
     }
 

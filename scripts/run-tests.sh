@@ -86,7 +86,12 @@ pmset_disablesleep_lines() {
   # SleepGuard reads the global SleepDisabled line from `pmset -g`;
   # `pmset -g custom` can omit it when the bit is set outside a power-source
   # setting. Match what the app itself considers sleep prevention.
-  /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '$1 == "SleepDisabled" && $2 == "1" { print }'
+  /usr/bin/pmset -g 2>/dev/null | /usr/bin/awk '
+    $1 == "SleepDisabled" { value = $2; exit }
+    END {
+      if (value !~ /^[01]$/) exit 1
+      if (value == "1") print "SleepDisabled 1"
+    }'
 }
 
 pmset_lowpower_state() {
@@ -162,7 +167,7 @@ hygiene() {
 hygiene_pmset() {
   local rc=0 disabled
   if ! disabled="$(pmset_disablesleep_lines)"; then
-    echo "test hygiene: could not read pmset state ('pmset -g' failed)" >&2
+    echo "test hygiene: could not read pmset state ('pmset -g' failed or returned no usable SleepDisabled value)" >&2
     return 1
   fi
   if [[ -n "$disabled" ]]; then

@@ -252,9 +252,7 @@ struct Store: Sendable {
             // Validate at the recovery boundary, using the caller's clock.
             // A lower current user preference must not truncate an older session.
             if let now {
-                let span = session.endsAt.timeIntervalSince(session.startedAt)
-                guard span > 0, span <= Config.maxDurationMax,
-                      session.startedAt.timeIntervalSince(now) <= 300 else {
+                guard session.hasValidTimeRange(at: now) else {
                     throw StoreError.unreadable(file: paths.sessionFile.path, detail: "invalid session time range")
                 }
             }

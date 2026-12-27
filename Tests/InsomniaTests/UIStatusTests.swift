@@ -97,7 +97,7 @@ final class UIStatusTests: XCTestCase {
     func testThrottleWarning() {
         func line(_ names: [String]) -> String? {
             let browsers = names.map { ThrottledBrowser(bundleId: "test.\($0)", name: $0) }
-            return StatusMenu.items(sessionActive: false, sleepHeld: false, machine: nil, actions: nil,
+            return StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil,
                                     throttledBrowsers: browsers, error: nil)
                 .first { $0.kind == .warning }?.title
         }
@@ -108,7 +108,7 @@ final class UIStatusTests: XCTestCase {
     }
 
     func testIdleMenuIsJustStartSettingsAndQuitWithNoLeadingSeparator() {
-        let items = StatusMenu.items(sessionActive: false, sleepHeld: false, machine: nil, actions: nil,
+        let items = StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil,
                                      throttledBrowsers: [], error: "")
         XCTAssertEqual(items, [
             StatusMenu.Item(title: StatusMenu.startSessionTitle, kind: .startSession),
@@ -120,7 +120,7 @@ final class UIStatusTests: XCTestCase {
     func testRunningMenuCarriesCountdownThenStatusThenActions() {
         let chrome = ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")
         let items = StatusMenu.items(
-            sessionActive: true, sleepHeld: true, machine: "Lid: closed · 82%",
+            phase: .running, sleepHeld: true, machine: "Lid: closed · 82%",
             network: "Network available", actions: "3 apps frozen",
             throttledBrowsers: [chrome], error: nil, remaining: "2h 14m"
         )
@@ -142,7 +142,7 @@ final class UIStatusTests: XCTestCase {
     func testCountdownLineIsTheOnlyTimeLineInTheMenu() {
         XCTAssertEqual(StatusMenu.countdownLine("2h 14m"), "Countdown: 2h 14m")
         let items = StatusMenu.items(
-            sessionActive: false, sleepHeld: false, machine: nil, actions: nil,
+            phase: .idle, sleepHeld: false, machine: nil, actions: nil,
             throttledBrowsers: [], error: nil, remaining: "2h 14m"
         )
         XCTAssertFalse(items.contains { $0.title.hasPrefix("Countdown:") })

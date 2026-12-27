@@ -10,9 +10,18 @@ has passed. It leaves a valid, unexpired session alone.
 
 The app and agent reject a saved session if its end is at or before its
 start, its duration exceeds 365 days, or its start is more than five
-minutes ahead of the local clock. This allows small clock corrections.
-They preserve the rejected file for inspection and recover outstanding
-changes as they would for a malformed session.
+minutes ahead of the local clock. Both compare whole seconds against the
+saved start. A clock correction from 10:30 to 10:10 during a session
+started at 10:00 keeps it running. A correction to 09:54 ends it.
+Changing only the time zone does not change the absolute timestamps.
+
+The app checks during startup, when resuming a saved session, on clock
+changes and display wake, and at the regular 30-second sleep check. An
+invalid active session follows the normal end and retry path under the
+recovery lock. The rejected file is moved aside for inspection. If the
+agent has already removed or quarantined the file, the app stops its
+session services and restores only outstanding journal entries. A failed
+file lookup alone does not establish that the file is gone.
 
 After the sleep restore command succeeds, the app and the recovery agent
 save `sleepRestorePendingVerification` before querying `pmset -g`. With
@@ -23,6 +32,10 @@ be written, a later run may have to repeat a command.
 If this persists, check `pmset -g` and other power managers. Resolve any
 conflict before re-enabling sleep. Once the value reads 0, the next check
 clears the entry. Commands that actually failed remain eligible for retry.
+
+While verification is pending, the menu reports that the result is
+unknown. Opening the menu after the agent clears the sleep entry removes
+the corresponding warning and preserves unrelated errors.
 
 The backstop can restore sleep even if it cannot write its diagnostic log.
 It skips unsafe destinations such as symlinks, hard-linked files, directories

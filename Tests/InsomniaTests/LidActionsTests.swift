@@ -910,6 +910,22 @@ final class LidActionsTests: XCTestCase {
         XCTAssertEqual(h.procs.suspended, [[100, 101, 102]])
     }
 
+    func testInvalidSessionStillLocksButDoesNotAddRecoveryWork() async {
+        let (m, actions) = await make()
+        m.config.lockScreenOnLidClose = true
+        await m.start(duration: 3600)
+        h.clock.advance(-600)
+        await actions.onClose()
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertTrue(h.display.sets.isEmpty)
+        XCTAssertEqual(h.audio.mutes, 0)
+        XCTAssertTrue(h.procs.suspended.isEmpty)
+        let enabled = await m.setLowPower(true)
+        XCTAssertFalse(enabled)
+        await m.checkSleepHeld()
+        XCTAssertNil(m.session)
+    }
+
     func testCloseLocksTheScreenOnceWhenOn() async throws {
         let (m, actions) = await make()
         m.config.lockScreenOnLidClose = true

@@ -7,7 +7,7 @@ import XCTest
 /// becomes visible; the eye itself never ticks.
 @MainActor
 final class MenuBarCountdownOptionTests: XCTestCase {
-    override func setUp() {
+    override func setUp() async throws {
         resetTestGlobals()
     }
 
@@ -15,7 +15,7 @@ final class MenuBarCountdownOptionTests: XCTestCase {
     /// style: it reads "Countdown: …" in both languages.
     func testTheMenuNamesTheCountdownLine() {
         let items = StatusMenu.items(
-            sessionActive: true,
+            phase: .running,
             sleepHeld: true,
             machine: "Lid: open · 82%",
             actions: nil,
