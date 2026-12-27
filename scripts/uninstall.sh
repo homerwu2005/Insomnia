@@ -1409,7 +1409,7 @@ if (( PURGE == 1 )); then
   reply_tmp_re="^\.$command_id\.reply\.tmp-$uuid$"
   lid_re="^(simulate-lid(\.claimed\.[0-9]+)?|\.simulate-lid\.tmp\.([0-9]+|$token))$"
   backstop_re="^\.backstop\.([0-9]+\.[0-9]+\.(pid|rc)|[0-9]+\.read|$token)$"
-  state_re="^\.state\.json\.backstop(\.([0-9]+|$token)|-boot\.$token)$"
+  state_re="^\.state\.json\.backstop(\.([0-9]+|$token)|-(boot|sleep)\.$token)$"
   for f in "$APP_SUPPORT"/simulate-lid* "$APP_SUPPORT"/.simulate-lid.tmp.* \
            "$APP_SUPPORT"/session-command.* "$APP_SUPPORT"/.session-command.*.reply.tmp-* \
            "$APP_SUPPORT"/.backstop.* "$APP_SUPPORT"/.state.json.backstop*; do

@@ -270,6 +270,11 @@ final class AppServices {
         power.instantWatts()
     }
 
+    func finishBrowsersForTermination() async {
+        cancelBrowserTasks()
+        await browser.finishForTermination()
+    }
+
     /// Cancel browser scans and relaunches in flight. `stop()` calls this
     /// when the session ends; a relaunch waiting for the browser to start
     /// then returns at once and posts nothing.

@@ -14,10 +14,12 @@ minutes ahead of the local clock. This allows small clock corrections.
 They preserve the rejected file for inspection and recover outstanding
 changes as they would for a malformed session.
 
-After a successful sleep restore command, Insomnia looks for
-`SleepDisabled 0` in `pmset -g`. If it cannot confirm that value, it
-retains the sleep entry and records `sleepRestorePendingVerification`.
-Subsequent checks read the setting without repeating the successful write.
+After the sleep restore command succeeds, the app and the recovery agent
+save `sleepRestorePendingVerification` before querying `pmset -g`. With
+that marker on disk, even an interrupted check resumes by reading the
+setting without repeating the write. A confirmed `SleepDisabled 0` clears
+the sleep entry before other recovery work starts. If the journal cannot
+be written, a later run may have to repeat a command.
 If this persists, check `pmset -g` and other power managers. Resolve any
 conflict before re-enabling sleep. Once the value reads 0, the next check
 clears the entry. Commands that actually failed remain eligible for retry.
@@ -112,7 +114,7 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   is sent SIGTERM, never SIGKILL: killing sudo could leave a root pmset
   changing power settings after the journal has moved on. If it is still
   running 3 s later the transaction stops where it is, as the backstop's
-  does: nothing else is undone, the journal keeps its entries, and the
+  does. The journal retains unfinished entries and the
   recovery lock stays held until the command exits. The command holds the
   lock itself (its stdin is a descriptor on the lock file), so if Insomnia
   crashes or is force-quit meanwhile, the backstop still waits for the

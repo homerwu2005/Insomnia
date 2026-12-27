@@ -27,7 +27,15 @@ final class ReconcileTests: XCTestCase {
         state.sleepDisabledByUs = true
         try h.store.saveState(state)
         h.guardFake.restoreUnconfirmed = true
-        await h.makeManager().reconcile()
+        let gate = AsyncGate()
+        h.guardFake.verificationGate = gate
+        let manager = h.makeManager()
+        let recovery = Task { await manager.reconcile() }
+        await gate.waitUntilStarted()
+        XCTAssertEqual(try h.store.loadState()?.sleepRestorePendingVerification, true)
+        await gate.open()
+        await recovery.value
+        h.guardFake.verificationGate = nil
         XCTAssertEqual(try h.store.loadState()?.sleepRestorePendingVerification, true)
         h.guardFake.restoreUnconfirmed = false
         await h.makeManager().reconcile()
@@ -50,6 +58,27 @@ final class ReconcileTests: XCTestCase {
         XCTAssertNil(try h.store.loadSession())
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: h.home.paths.appSupport.path)
             .contains { $0.hasPrefix(Paths.unreadableSessionPrefix) })
+    }
+
+    func testSessionExpiringWhileResumingIsEndedBeforeServicesStart() async throws {
+        for changingSleep in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let now = h.clock.now
+            try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(60)))
+            let manager = h.makeManager()
+            let gate = AsyncGate()
+            if changingSleep { h.guardFake.sleepGate = gate } else { h.backstop.armGate = gate }
+            let resume = Task { await manager.reconcile() }
+            await gate.waitUntilStarted()
+            h.clock.now.addTimeInterval(61)
+            await gate.open()
+            await resume.value
+            XCTAssertNil(manager.session)
+            XCTAssertNil(try h.store.loadSession())
+            XCTAssertEqual(h.guardFake.calls.contains("disablesleep 1"), changingSleep)
+            XCTAssertFalse(h.guardFake.sleepDisabled)
+        }
     }
 
     // (a) expired session on disk -> sleep restored, pids resumed, low power cleared, files cleared

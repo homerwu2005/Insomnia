@@ -128,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             let outcome = await manager.end(reason: .quit)
             if manager.letsQuitGo(after: outcome) {
+                await manager.services?.finishBrowsersForTermination()
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
                 let why = outcome.letsQuitGo

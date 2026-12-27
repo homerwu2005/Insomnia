@@ -315,6 +315,9 @@ CHECK_GRANTS='
     exempt = ($1 == "NOPASSWD:")
     sub(/^(NOPASSWD|PASSWD):[[:space:]]*/, "")
     if ($0 in wanted) allowed[$0]=exempt
+    # A literal command with different arguments cannot override a grant.
+    # Keep rejecting ambiguous lists, wildcards and patterns conservatively.
+    else if ($0 ~ /^\/usr\/bin\/pmset( [-a-zA-Z0-9_]+)+$/) next
     else if (!exempt && ($0 ~ /(^|[ ,])ALL([ ,]|$)/ || $0 ~ /pmset/))
       for (cmd in wanted) allowed[cmd]=0
   }

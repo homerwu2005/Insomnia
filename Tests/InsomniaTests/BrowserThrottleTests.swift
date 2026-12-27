@@ -209,6 +209,26 @@ final class BrowserThrottleTests: XCTestCase {
     }
 
     @MainActor
+    func testTerminationWaitsForCommittedOpenAndRejectsNewQuit() async {
+        let processes = FakeBrowserProcesses(pids: [42])
+        processes.holdsNextQuit = true
+        let browser = throttle(args: chrome, processes: processes)
+        let relaunch = Task { await browser.relaunchUnthrottled(.confirmedChrome) }
+        await fulfillment(of: [processes.insideQuitWait], timeout: 60)
+        relaunch.cancel()
+        let release = Task { @MainActor in
+            let second = await browser.relaunchUnthrottled(.confirmedChrome)
+            XCTAssertEqual(second, .cancelled)
+            processes.releaseQuit()
+        }
+        await browser.finishForTermination()
+        XCTAssertEqual(processes.launches.count, 1)
+        await release.value
+        _ = await relaunch.value
+        XCTAssertEqual(processes.terminated, [[42]])
+    }
+
+    @MainActor
     func testCancellationDuringQuitWaitStillOpensBrowser() async {
         let processes = FakeBrowserProcesses(pids: [42])
         processes.holdsNextQuit = true

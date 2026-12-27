@@ -33,7 +33,8 @@
 #     runs; an expired session.json is removed. Exit 0. Entries in
 #     savedAudioOutputs alone count as clean (see below).
 #   - state.json dirty: undo each journaled entry from the journal alone:
-#       sleepDisabledByUs   -> sudo -n pmset -a disablesleep 0
+#       sleepDisabledByUs   -> sudo -n pmset -a disablesleep 0 once, then
+#                              verify only while sleepRestorePendingVerification is set
 #       lowPowerSetByUs     -> sudo -n pmset -b lowpowermode 0
 #       frozenProcesses     -> SIGCONT, but only to a pid verified to be the
 #                              process the app froze. Entries that record
@@ -498,7 +499,7 @@ wait_for_status() { # file seconds
 # transaction. Its supervisor keeps waiting and so keeps the lock, and the
 # pid is logged for manual intervention. The caller must then end the
 # transaction (stop_transaction): no later undo command may run beside a live
-# one, and the journal stays as it was. Every later app start and backstop
+# one. Published recovery steps stand. Every later app start and backstop
 # run is refused as "lock held" until that command ends. A missing status
 # ends the transaction the same way: nothing here can tell whether the
 # command still runs, and stopping is the safe side.
@@ -702,10 +703,10 @@ run_app_bounded() { # command args...
 } 2>/dev/null
 
 # End this run right after a timed-out undo command that is still alive:
-# nothing else is undone, the journal and session stay exactly as read, and
+# nothing else is undone, earlier checkpoints remain on disk, and
 # the lock stays with the live command's supervisor.
 stop_transaction() { # what
-  log error "recovery stopped after '$1' (still running); no further undo this run, journal and session kept unchanged until it ends"
+  log error "recovery stopped after '$1' (still running); no further undo this run, keeping the last published journal and session until it ends"
   exit 1
 }
 
@@ -1160,7 +1161,7 @@ sleep_held=false; low_power=false; has_audio=0
 has_display=0; has_keyboard=0; refused_display=0; refused_keyboard=0
 frozen_count=0; legacy_count=0; app_nap_count=0; output_count=0
 if [[ -n "$over_limit" ]]; then
-  # The regular publish path will only replace sleepDisabledByUs. Leave
+  # Only the sleep claim and verification marker may change. Leave
   # all other keys for the app, and report incomplete recovery even on success.
   journal_state=dirty
   is_true "$STATE" sleepDisabledByUs && sleep_held=true
@@ -1322,18 +1323,48 @@ verify_sleep_restored() {
   return 1
 }
 
-new_sleep="$sleep_held"
-verify_only=0
-restore_written=false
+# Commit the sleep step separately. A probe or a later undo can stop the
+# transaction before the final publish. Never discard other recovery work.
+publish_sleep() { # pending | confirmed
+  local tmp
+  tmp="$(private_tmp "$APP_SUPPORT/.state.json.backstop-sleep.XXXXXX")" || return 1
+  if "$CP" "$STATE" "$tmp" && {
+    if [[ "$1" == pending ]]; then
+      "$PLUTIL" -replace sleepRestorePendingVerification -bool true "$tmp"
+    else
+      "$PLUTIL" -replace sleepDisabledByUs -bool false "$tmp" &&
+        { ! is_true "$STATE" sleepRestorePendingVerification ||
+          "$PLUTIL" -remove sleepRestorePendingVerification "$tmp"; }
+    fi
+  } >/dev/null 2>&1 && is_json_object_file "$tmp" && "$MV" -f "$tmp" "$STATE"; then
+    return 0
+  fi
+  "$RM" -f "$tmp"
+  return 1
+}
+
 if [[ "$sleep_held" == true ]]; then
+  verify_only=0
   if is_true "$STATE" sleepRestorePendingVerification; then verify_only=1; fi
   if (( verify_only )) || run_bounded "$SUDO" -n "$PMSET" -a disablesleep 0; then
+    if (( ! verify_only )); then
+      if publish_sleep pending; then
+        verify_only=1
+      else
+        log error "could not checkpoint sleep restoration before verification"
+      fi
+    fi
     if verify_sleep_restored; then
       log info "pmset -a disablesleep 0 ok"
-      new_sleep=false; changed=1
+      if ! publish_sleep confirmed; then
+        failures+=("could not publish the updated journal to $STATE; previous journal kept, will retry")
+      fi
     else
-      if (( ! verify_only )); then changed=1; restore_written=true; fi
-      log error "could not confirm SleepDisabled 0; check other power managers, retrying observation only"
+      if (( verify_only )) || publish_sleep pending; then
+        log error "could not confirm SleepDisabled 0; check other power managers, retrying observation only"
+      else
+        log error "could not record pending verification; a later run may repeat the sleep restore"
+      fi
       failures+=("sleep restoration unconfirmed")
     fi
   else
@@ -1748,14 +1779,6 @@ if (( changed == 1 )); then
   }
   publish_ok=1
   "$CP" "$STATE" "$tmp" || publish_ok=0
-  if (( publish_ok == 1 )) && [[ "$new_sleep" != "$sleep_held" ]]; then
-    "$PLUTIL" -replace sleepDisabledByUs -bool "$new_sleep" "$tmp" >/dev/null 2>&1 || publish_ok=0
-  fi
-  if (( publish_ok == 1 )) && [[ "$sleep_held" == true && "$new_sleep" == false ]] && (( verify_only )); then
-    "$PLUTIL" -remove sleepRestorePendingVerification "$tmp" >/dev/null 2>&1 || publish_ok=0
-  elif (( publish_ok == 1 && ! verify_only )) && [[ "$sleep_held" == true && "$new_sleep" == true && "$restore_written" == true ]]; then
-    "$PLUTIL" -replace sleepRestorePendingVerification -bool true "$tmp" >/dev/null 2>&1 || publish_ok=0
-  fi
   if (( publish_ok == 1 )) && [[ "$new_low" != "$low_power" ]]; then
     "$PLUTIL" -replace lowPowerSetByUs -bool "$new_low" "$tmp" >/dev/null 2>&1 || publish_ok=0
   fi

@@ -3,7 +3,8 @@ import Foundation
 /// The only two things Insomnia ever does as root, both through the four
 /// sudoers-allowed pmset commands written by install.sh.
 protocol SleepGuarding: Sendable {
-    func setSleepDisabled(_ disabled: Bool) async throws
+    func disableSleep() async throws
+    func writeSleepRestore() async throws
     func isSleepDisabled() async throws -> Bool
     func verifySleepRestored() async throws
     func setLowPowerMode(_ on: Bool) async throws
@@ -92,15 +93,13 @@ struct PmsetSleepGuard: SleepGuarding {
         self.runner = runner
     }
 
-    /// A disable that reads SleepDisabled 0 after `settle` throws
-    /// `SleepDisableRevertedError`, and one that cannot be read back throws
-    /// `SleepGuardError`; callers handle both like a failed pmset. Restores also require a confirmed zero.
-    func setSleepDisabled(_ disabled: Bool) async throws {
-        try await sudoPmset(["-a", "disablesleep", disabled ? "1" : "0"])
-        guard disabled else {
-            do { return try await verifySleepRestored() }
-            catch { throw SleepRestoreUnconfirmed() }
-        }
+    /// The manager checkpoints the successful write before starting verification.
+    func writeSleepRestore() async throws {
+        try await sudoPmset(["-a", "disablesleep", "0"])
+    }
+
+    func disableSleep() async throws {
+        try await sudoPmset(["-a", "disablesleep", "1"])
         try await settleWait(settleDelay)
         switch Self.readSleepDisabled(try await pmsetG()) {
         case true?:
@@ -127,7 +126,10 @@ struct PmsetSleepGuard: SleepGuarding {
     }
 
     func isSleepDisabled() async throws -> Bool {
-        Self.parseSleepDisabled(try await pmsetG())
+        guard let disabled = Self.readSleepDisabled(try await pmsetG()) else {
+            throw SleepGuardError(command: "pmset -g", status: 0, stderr: "no SleepDisabled line reading 0 or 1")
+        }
+        return disabled
     }
 
     /// `pmset -g` output; throws when pmset fails.
@@ -148,12 +150,6 @@ struct PmsetSleepGuard: SleepGuarding {
             throw SleepGuardError(command: "pmset -g custom", status: 0, stderr: Self.lowPowerModeUnreadable(r.stdout))
         }
         return on
-    }
-
-    /// True when `pmset -g` output has a line whose first token is
-    /// `SleepDisabled` and whose value is `1`.
-    static func parseSleepDisabled(_ output: String) -> Bool {
-        readSleepDisabled(output) == true
     }
 
     /// The first `SleepDisabled` line in `pmset -g` output: true for `1`,

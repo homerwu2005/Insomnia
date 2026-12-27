@@ -347,21 +347,43 @@ final class SessionCommandTests: XCTestCase {
         XCTAssertTrue(result?.lines.first?.contains("timestamp") == true)
     }
 
-    func testTheWatcherDropsStaleAndMalformedRequestsWithoutServingThem() throws {
+    func testSuspendedCallerGetsExpiryOnFirstPoll() throws {
+        let paths = h.home.paths
+        let watcher = SessionCommandWatcher(now: { Date().addingTimeInterval(SessionCommandLine.staleAfter + 1) })
+        watcher.onRequest = { _ in XCTFail("expired request was dispatched") }
+        watcher.start(paths: paths)
+        defer { watcher.stop() }
+        var polls = 0
+        let output = try XCTUnwrap(SessionCommandLine.run(["--session", "end"], paths: paths,
+                                                         id: "4-4", runningApp: { .current }) { _ in
+            polls += 1
+            watcher.consume()
+        })
+        XCTAssertEqual(polls, 1)
+        XCTAssertEqual(output.status, 1)
+        XCTAssertTrue(output.lines.first?.contains(SessionCommand.expired) == true)
+        XCTAssertNil(try reply("4-4"))
+    }
+
+    func testWatcherAnswersExpiredRequestsWithoutExecutingThem() throws {
         let watcher = SessionCommandWatcher()
         var got: [SessionRequest] = []
         watcher.onRequest = { got.append($0) }
         watcher.start(paths: h.home.paths)
         defer { watcher.stop() }
 
-        // The command line that wrote it gave up long ago.
+        // A suspended caller may still be waiting when the watcher claims it.
         try drop("start 60", id: "1-1", age: SessionCommandLine.staleAfter + 1)
+        try drop("end", id: "3-3", age: -5)
         try drop("start sixty", id: "2-2")
         watcher.consume()
 
         XCTAssertEqual(got, [])
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("1-1")))
         XCTAssertFalse(exists(h.home.paths.sessionCommandRequest("2-2")))
+        XCTAssertEqual(try reply("1-1")?.error, SessionCommand.expired)
+        XCTAssertEqual(try reply("3-3")?.error, SessionCommand.expired)
+        XCTAssertNil(try reply("2-2"))
     }
 
     func testARequestWrittenBeforeTheWatchStartsIsServedAndOldAnswersAreCleared() throws {

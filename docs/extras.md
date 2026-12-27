@@ -61,7 +61,9 @@ right-click menu as a warning line, one per browser, until that browser's next
 relaunch or the next session, so it is there even with notifications off. A
 session ending before the quit cancels the request. Once the quit is
 committed, Insomnia completes the quit and open steps even if the session
-ends. A failure at that point still triggers a notification, without adding
+ends. Normal app quit waits for these steps, including up to 10 s for
+the browser to quit and a 15 s timeout for `open`. Force Quit can interrupt
+them. A failure during session shutdown still triggers a notification, without adding
 a warning to a new session. Only the latest attempt for each browser reports. This is not a guarantee that every web
 app will keep working while the lid is closed.
 

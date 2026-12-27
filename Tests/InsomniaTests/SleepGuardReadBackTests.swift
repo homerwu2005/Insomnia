@@ -80,7 +80,11 @@ final class SleepGuardReadBackTests: XCTestCase {
         let lock = RecoveryLock(url: dir.appendingPathComponent(".recovery.lock"))
         let handle = try XCTUnwrap(try lock.tryAcquire())
         defer { handle.release() }
-        try await RecoveryLock.$held.withValue(handle) { try await sleepGuard.setSleepDisabled(disabled) }
+        try await RecoveryLock.$held.withValue(handle) {
+            if disabled { return try await sleepGuard.disableSleep() }
+            try await sleepGuard.writeSleepRestore()
+            try await sleepGuard.verifySleepRestored()
+        }
     }
 
     /// pmset exits 0 and the bit reads 1, but it reads 0 after the settle
@@ -101,6 +105,14 @@ final class SleepGuardReadBackTests: XCTestCase {
         let guardUnderTest = try fakeGuard(afterSettle: sleepDisabled("0"))
         try await disableSleep(guardUnderTest, disabled: false)
         XCTAssertEqual(try calls().dropFirst(), ["pmset -g", "wait 0.25", "pmset -g"])
+    }
+
+    func testPollingThrowsForUnreadableSleepState() async throws {
+        let pmset = try script("pmset", "echo 'SleepDisabled unknown'")
+        do {
+            _ = try await PmsetSleepGuard(pmset: pmset).isSleepDisabled()
+            XCTFail("unknown sleep setting must not count as zero")
+        } catch is SleepGuardError {}
     }
 
     func testRestoreRejectsUnknownState() async throws {

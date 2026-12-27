@@ -36,28 +36,28 @@ final class PmsetParsingTests: XCTestCase {
     """
 
     func testDetectsSleepDisabledOne() {
-        XCTAssertTrue(PmsetSleepGuard.parseSleepDisabled(withFlag))
+        XCTAssertEqual(PmsetSleepGuard.readSleepDisabled(withFlag), true)
     }
 
-    func testAbsentFlagIsFalse() {
-        XCTAssertFalse(PmsetSleepGuard.parseSleepDisabled(withoutFlag))
+    func testAbsentFlagIsUnknown() {
+        XCTAssertNil(PmsetSleepGuard.readSleepDisabled(withoutFlag))
     }
 
     func testZeroFlagIsFalse() {
-        XCTAssertFalse(PmsetSleepGuard.parseSleepDisabled(zeroFlag))
+        XCTAssertEqual(PmsetSleepGuard.readSleepDisabled(zeroFlag), false)
     }
 
-    func testEmptyOutputIsFalse() {
-        XCTAssertFalse(PmsetSleepGuard.parseSleepDisabled(""))
+    func testEmptyOutputIsUnknown() {
+        XCTAssertNil(PmsetSleepGuard.readSleepDisabled(""))
     }
 
     func testDoesNotMatchSubstringsOfOtherKeys() {
-        XCTAssertFalse(PmsetSleepGuard.parseSleepDisabled(" SleepDisabledFoo 1\n"))
-        XCTAssertFalse(PmsetSleepGuard.parseSleepDisabled(" sleep 1\n"))
+        XCTAssertNil(PmsetSleepGuard.readSleepDisabled(" SleepDisabledFoo 1\n"))
+        XCTAssertNil(PmsetSleepGuard.readSleepDisabled(" sleep 1\n"))
     }
 
     func testTabSeparated() {
-        XCTAssertTrue(PmsetSleepGuard.parseSleepDisabled("SleepDisabled\t1\n"))
+        XCTAssertEqual(PmsetSleepGuard.readSleepDisabled("SleepDisabled\t1\n"), true)
     }
 
     func testErrorMessageMentionsInstall() {

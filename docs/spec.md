@@ -108,6 +108,10 @@ recovery; newly written journals use `frozenProcesses`.
   sleep, it checks the open lid, current Workday mode, local window and
   deadline including the duration cap. A stale attempt rolls back before
   the power change or runs normal recovery if power already changed.
+  Manual starts also check the deadline after both steps and use the
+  same rollback and recovery paths if the requested time has elapsed.
+  A session resumed from disk that expires during either step ends as
+  it would on timer expiry.
   An unreadable lid state during the window schedules another check.
   Failed starts and unknown lid readings share up to 20 short retries
   spaced 30 seconds apart. After exhaustion the next timed check is the
@@ -133,7 +137,8 @@ recovery; newly written journals use `frozenProcesses`.
   journal and backstop always exist before sleep is disabled.
 - Sleep check during a session (`SessionManager.checkSleepHeld`):
   `pmset -g` is read every 30 s, on the same timer as the brightness sample.
-  The read takes no lock.
+  The first read takes no lock. A missing or invalid SleepDisabled value
+  is a read failure. It cannot justify a power change or clear a warning.
   When SleepDisabled reads 0 while the session holds sleep and nothing is
   ending it, the app takes the session lock, reads the journal from disk
   and the bit again, checks once more that nothing is ending the session,
@@ -157,8 +162,9 @@ recovery; newly written journals use `frozenProcesses`.
 - Session end (timer, End session, Quit, battery floor, thermal critical):
   `sudo pmset -a disablesleep 0`, undo every RuntimeState entry, delete
   session, notify. Clear the sleep claim only after `pmset -g` reports
-  `SleepDisabled 0`. If the write succeeds but the readback fails,
-  persist `sleepRestorePendingVerification`. Automatic retries check
+  `SleepDisabled 0`. Both the app and the agent persist
+  `sleepRestorePendingVerification` after a successful write and before
+  the first readback. Automatic retries with this marker check
   the value again without repeating the write. A new sleep claim resets
   that marker.
 - An end that cannot finish stays pending until a retry finishes it. One
@@ -183,8 +189,9 @@ recovery; newly written journals use `frozenProcesses`.
   session after `start` returns exit code 1 and an explicit warning that
   the action succeeded but its result could not be confirmed. A missing
   file after `end` is normal. A request that nothing claims within 2 s
-  is taken back, because the app is not running, and a request older than
-  5 s when the app reads it is dropped. Requests and replies more than
+  is taken back. If the app claims a request older than 5 s it replies
+  with an expiry error without executing it, so a suspended caller can
+  learn the result immediately on resume. Requests and replies more than
   1 s ahead of the local clock are rejected after a clock rollback. A
   reply older than 60 s cannot confirm a command. The app uses a
   continuous clock to reject commands that waited 60 s after claim.
@@ -794,7 +801,8 @@ last held while it was on was the battery or thermal floor, not the lid.
     browser not running by then is reported too. A session that ends during
     that wait cancels it at once and nothing is reported, since the user
     ended the session. Once committed, the quit and open steps finish
-    together across cancellation. A failure then still triggers a
+    together across cancellation. Normal application termination waits
+    for committed pairs and blocks new ones. A failure then still triggers a
     notification without changing the next session's menu. Only the newest relaunch of a browser reports, so one
     that a newer relaunch of the same browser overtook reports nothing
     either. Every other outcome short of a relaunch is a "Browser not
@@ -1630,7 +1638,7 @@ validation record.
 2. **Stays awake.** Start 30m session, close lid, wait 5 minutes, ping the Mac
    from the phone or check the heartbeat log. Open lid: session still running,
    sleep still disabled until end.
-3. **Restores.** End session → `pmset -g` shows no `SleepDisabled`. Quit → same.
+3. **Restores.** End session → `pmset -g` shows `SleepDisabled 0`. Quit → same.
    Timer expiry → same, plus notification.
 4. **Backstop.** Force-quit a supervised disposable session, then verify
    deadline recovery and retry after an injected restore failure. Separately

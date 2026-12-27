@@ -1249,9 +1249,9 @@ final class SessionManager {
     /// (`dropDisplayWriteIfMoved`).
     private func confirmUndo(_ undo: PendingUndo, by command: UnfinishedCommand) async {
         if case .sleepRestored = undo {
+            if (try? loadJournal()) != nil { markSleepRestorePendingVerification() }
             do { try await sleepGuard.verifySleepRestored() }
             catch {
-                if (try? loadJournal()) != nil { markSleepRestorePendingVerification() }
                 Log.error(Log.commandFailure("late sleep restore unconfirmed, retaining journal", error))
                 return
             }
@@ -1860,9 +1860,13 @@ final class SessionManager {
                  logMessage: Log.commandFailure("could not arm backstop", error))
             return false
         }
-        if let workdayGeneration, !workdayStartStillValid(new, generation: workdayGeneration) {
+        func startStillValid() -> Bool {
+            if let workdayGeneration { return workdayStartStillValid(new, generation: workdayGeneration) }
+            return !new.isExpired(at: clock())
+        }
+        if !startStillValid() {
             rollBackStart(journal: journalBefore, session: sessionBefore)
-            Log.info("workday start abandoned before disabling sleep: workday start no longer valid")
+            Log.info("start abandoned before disabling sleep: session no longer valid")
             return false
         }
         guard endTicket == ticket else {
@@ -1872,7 +1876,7 @@ final class SessionManager {
         }
 
         do {
-            try await sleepGuard.setSleepDisabled(true)
+            try await sleepGuard.disableSleep()
         } catch let still as CommandStillRunningError {
             // Whether the setting was applied is unknown and no second pmset
             // may run beside this one. session.json and the journal stay as
@@ -1893,10 +1897,10 @@ final class SessionManager {
             Log.info("start abandoned after disabling sleep: end requested meanwhile; journal left for it")
             return false
         }
-        if let workdayGeneration, !workdayStartStillValid(new, generation: workdayGeneration) {
+        if !startStillValid() {
             // No end was requested for this cancellation, so nothing else
             // would restore the sleep just disabled or remove session.json.
-            Log.info("workday start abandoned after disabling sleep: workday start no longer valid; undoing the start")
+            Log.info("start abandoned after disabling sleep: session no longer valid; undoing the start")
             _ = await performEnd(reason: .startFailed)
             return false
         }
@@ -2574,11 +2578,11 @@ final class SessionManager {
     func restoreAll() async -> UnfinishedCommand? {
         if state.sleepDisabledByUs {
             do {
-                if state.sleepRestorePendingVerification {
-                    try await sleepGuard.verifySleepRestored()
-                } else {
-                    try await sleepGuard.setSleepDisabled(false)
+                if !state.sleepRestorePendingVerification {
+                    try await sleepGuard.writeSleepRestore()
+                    markSleepRestorePendingVerification()
                 }
+                try await sleepGuard.verifySleepRestored()
                 clearUndone("sleep restored") { $0.sleepDisabledByUs = false }
                 Log.info("sleep restored")
             } catch let still as CommandStillRunningError {
@@ -3543,6 +3547,11 @@ final class SessionManager {
                 _ = await performEnd(reason: .recoveryUnavailable)
                 return
             }
+            if s.isExpired(at: clock()) {
+                oweClosedLidSleep()
+                _ = await performEnd(reason: .timer)
+                return
+            }
             if !state.sleepDisabledByUs || state.sleepRestorePendingVerification {
                 do {
                     try journal { $0.sleepDisabledByUs = true }
@@ -3553,7 +3562,7 @@ final class SessionManager {
                 }
             }
             do {
-                try await sleepGuard.setSleepDisabled(true)
+                try await sleepGuard.disableSleep()
                 lastError = nil
             } catch let still as CommandStillRunningError {
                 // Not surfaced: the session file and journal stay for the end
@@ -3568,6 +3577,11 @@ final class SessionManager {
                 fail(L10n.tr("could not re-apply sleep guard: %@; ending session", error.localizedDescription),
                      logMessage: Log.commandFailure("could not re-apply sleep guard", error))
                 _ = await performEnd(reason: .recoveryUnavailable)
+                return
+            }
+            if s.isExpired(at: clock()) {
+                oweClosedLidSleep()
+                _ = await performEnd(reason: .timer)
                 return
             }
             Log.info("reconcile: session valid until \(SessionMath.formatLocalDateTime(s.endsAt, includeSeconds: true))")
@@ -3863,7 +3877,7 @@ final class SessionManager {
             }
             Log.info("sleep check: SleepDisabled reads 0 during the session; setting it again")
             do {
-                try await self.sleepGuard.setSleepDisabled(true)
+                try await self.sleepGuard.disableSleep()
                 Log.info("sleep check: SleepDisabled set again")
                 self.markSleepHeld()
             } catch let still as CommandStillRunningError {

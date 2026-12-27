@@ -71,7 +71,9 @@ The installer ignores cached sudo credentials during policy checks.
 It checks each command individually and looks for all four explicit
 `NOPASSWD` grants in the policy listing. A missing grant, an unrecognized
 listing or a later password requirement for these commands can stop
-installation. Check local sudo policy with your administrator in that
+installation. A separate literal command such as `pmset -g` does not
+override the four grants. Ambiguous lists or wildcard overrides can still
+stop installation. Check local sudo policy with your administrator in that
 case. These checks do not execute power commands or guarantee that a
 custom policy will allow a later invocation.
 

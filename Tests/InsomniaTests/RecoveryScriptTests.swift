@@ -2236,7 +2236,8 @@ final class RecoveryScriptTests: XCTestCase {
             "session-command.4242-17.request", "session-command.4242-17.reply",
             "session-command.4242-17.request.tmp-\(UUID().uuidString)",
             ".session-command.4242-17.reply.tmp-\(UUID().uuidString)",
-            ".state.json.backstop-boot.a1B2c3", "simulate-lid.claimed.4242",
+            ".state.json.backstop-boot.a1B2c3", ".state.json.backstop-sleep.a1B2c3",
+            "simulate-lid.claimed.4242",
             ".backstop.4242.1.pid", ".backstop.4242.1.rc", ".backstop.4242.read",
             ".backstop-resume.4242", ".state.json.backstop.4242",
             ".backstop.a1B2c3",   // backstop.sh's private_tmp(".backstop.XXXXXX") probe
@@ -3507,9 +3508,8 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    /// A record that already has this boot needs nothing before the mode
-    /// goes off: one journal is published, after the undo.
-    func testBackstopPublishesNothingBeforeTheModeGoesOffForARecordOfThisBoot() throws {
+    /// The current boot record needs no update before the mode goes off.
+    func testBackstopKeepsAnExistingRecordOfThisBoot() throws {
         let json = Self.keptDisplayJournal(#""keptDisplayUnderLowPower":0.8,"keptDisplayUnderLowPowerBoot":"\#(fx.bootUUID)""#)
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
         try fx.writeState(json)
@@ -3548,8 +3548,8 @@ final class RecoveryScriptTests: XCTestCase {
     }
 
     /// The mode goes off, and then the journal of the undo cannot be
-    /// published (its rename fails). state.json still says the mode and
-    /// sleep are ours, but its record already has this boot, published
+    /// published (its rename fails). The sleep checkpoint is complete,
+    /// but the mode is still ours and its record has this boot, published
     /// before the mode went off, so the app reads the claim as its own
     /// mode on in this boot. A retry once the rename works clears the
     /// claim.
@@ -3569,7 +3569,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.log().contains("could not publish the updated journal to \(fx.state.path); previous journal kept, will retry"), fx.log())
         let after = try fx.stateJSON()
         XCTAssertEqual(after["lowPowerSetByUs"] as? Bool, true)
-        XCTAssertEqual(after["sleepDisabledByUs"] as? Bool, true)
+        XCTAssertEqual(after["sleepDisabledByUs"] as? Bool, false)
         XCTAssertEqual(after["keptDisplayUnderLowPowerBoot"] as? String, fx.bootUUID)
         XCTAssertEqual(after["keptDisplayReadLit"] as? Double, 0.8)
         XCTAssertEqual(try Data(contentsOf: fx.session), sessionBytes)
@@ -3581,6 +3581,7 @@ final class RecoveryScriptTests: XCTestCase {
         let again = try fx.run(fx.backstop)
 
         XCTAssertEqual(again.status, 0, again.stderr + fx.log())
+        XCTAssertEqual(fx.calls().filter { $0.hasSuffix("disablesleep 0") }.count, 1)
         let retried = try fx.stateJSON()
         XCTAssertEqual(retried["lowPowerSetByUs"] as? Bool, false)
         XCTAssertEqual(retried["sleepDisabledByUs"] as? Bool, false)
@@ -7512,6 +7513,8 @@ private final class ScriptFixture {
                 if [[ $# == 2 ]]; then
                   echo '    (ALL : ALL) ALL'
                   /usr/bin/sed -n '2,5s/^.*NOPASSWD:/    (root) NOPASSWD:/p' "\(sudoers.path)"
+                  if [[ "$mode" == unrelated-query ]]; then echo '    (root) PASSWD: /usr/bin/pmset -g'; fi
+                  if [[ "$mode" == wildcard-override ]]; then echo '    (root) PASSWD: /usr/bin/pmset -a *'; fi
                   if [[ "$mode" == password-override ]]; then echo '    (root) PASSWD: /usr/bin/pmset -a disablesleep 0'; fi
                   exit 0
                 fi
@@ -7526,7 +7529,7 @@ private final class ScriptFixture {
                 esac
               fi
               case "$mode" in
-                ok|migration-fail|password-override) exit 0 ;;
+                ok|migration-fail|password-override|unrelated-query|wildcard-override) exit 0 ;;
                 hang) exec /bin/sleep 60 ;;
                 ignore-term) trap '' TERM; deadline=$(( $(date +%s) + 60 ))
                   while [[ ! -e "\(r)/release" && -d "\(r)" && $(date +%s) -lt $deadline ]]; do /bin/sleep 0.1; done
@@ -7627,6 +7630,14 @@ private final class ScriptFixture {
         try writeFake("pmset", """
         if [[ "$*" == "-g" ]]; then
           case "$(cat "\(r)/pmset.mode" 2>/dev/null)" in
+            stalled-probe)
+              trap '' TERM
+              deadline=$((SECONDS + 60))
+              while [[ ! -e "\(r)/release" && -d "\(r)" && $SECONDS -lt $deadline ]]; do /bin/sleep 0.1; done
+              exit 1 ;;
+            checkpoint)
+              /usr/bin/plutil -extract sleepRestorePendingVerification raw "\(state.path)" > "\(r)/checkpoint"
+              echo 'SleepDisabled 0' ;;
             held) echo 'SleepDisabled 1' ;;
             unreadable) echo 'unknown' ;;
             fail) exit 1 ;;
@@ -9442,6 +9453,19 @@ extension RecoveryScriptTests {
         }
     }
 
+    func testUnrelatedQueryDoesNotInvalidateGrantsButWildcardDoes() throws {
+        for mode in ["unrelated-query", "wildcard-override"] {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            try f.prepareInstall()
+            f.setMode("launchctl", "loaded")
+            f.setMode("sudo", mode)
+            let result = try f.run(f.installRedirected)
+            XCTAssertEqual(result.status == 0, mode == "unrelated-query", result.stderr)
+            XCTAssertTrue(f.calls().contains("sudo -n -l -k"))
+        }
+    }
+
     func testPasswordOverrideStopsInstallBeforeMigration() throws {
         try fx.prepareInstall()
         fx.setMode("sudo", "password-override")
@@ -9451,6 +9475,34 @@ extension RecoveryScriptTests {
         XCTAssertTrue(fx.calls().contains("sudo -n -l -k"))
         XCTAssertFalse(fx.calls().contains("sudo migrate-rules"))
         XCTAssertTrue(fx.exists(fx.legacyRule))
+    }
+
+    func testStalledSleepProbeRetainsCheckpointAndRetrySkipsWrite() throws {
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":true,"frozenProcesses":[]}"#)
+        fx.setMode("pmset", "stalled-probe")
+        defer { fx.releaseCommand() }
+        let result = try fx.run(try backstop(commandTimeout: 1))
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertFalse(try fx.lockIsFree())
+        XCTAssertEqual(try fx.stateJSON()["sleepRestorePendingVerification"] as? Bool, true)
+        XCTAssertFalse(fx.calls().contains { $0.contains("lowpowermode") })
+        fx.releaseCommand()
+        XCTAssertTrue(try fx.waitUntilLockIsFree())
+        fx.setMode("pmset", "ok")
+        let retry = try fx.run(fx.backstop)
+        XCTAssertEqual(retry.status, 0, retry.stderr + fx.log())
+        XCTAssertEqual(fx.calls().filter { $0.hasSuffix("disablesleep 0") }.count, 1)
+        XCTAssertEqual(fx.calls().filter { $0.hasSuffix("lowpowermode 0") }.count, 1)
+    }
+
+    func testSleepRestoreCheckpointExistsBeforeFirstProbe() throws {
+        try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
+        fx.setMode("pmset", "checkpoint")
+        let result = try fx.run(fx.backstop)
+        XCTAssertEqual(result.status, 0, result.stderr + fx.log())
+        let marker = try String(contentsOf: fx.root.appendingPathComponent("checkpoint"), encoding: .utf8)
+        XCTAssertEqual(marker.trimmingCharacters(in: .whitespacesAndNewlines), "true")
+        XCTAssertNil(try fx.stateJSON()["sleepRestorePendingVerification"])
     }
 
     func testUnconfirmedSleepRestoreRetainsClaim() throws {

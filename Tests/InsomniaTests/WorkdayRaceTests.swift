@@ -457,6 +457,26 @@ extension WorkdayRaceTests {
         m.stopWorkdayMode()
     }
 
+    func testManualStartExpiringDuringArmOrDisableIsUndone() async throws {
+        for changingSleep in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let m = h.makeManager()
+            let gate = AsyncGate()
+            if changingSleep { h.guardFake.sleepGate = gate } else { h.backstop.armGate = gate }
+            let start = Task { await m.tryStart(duration: 60) }
+            await gate.waitUntilStarted()
+            h.clock.now.addTimeInterval(60)
+            await gate.open()
+            let started = await start.value
+            XCTAssertFalse(started)
+            XCTAssertNil(m.session)
+            XCTAssertNil(try h.store.loadSession())
+            XCTAssertEqual(h.guardFake.calls, changingSleep ? ["disablesleep 1", "disablesleep 0"] : [])
+            XCTAssertFalse(h.guardFake.sleepDisabled)
+        }
+    }
+
     func testUnknownLidWhileStartingRollsBackThenRetries() async throws {
         for changingSleep in [false, true] {
             let h = Harness()

@@ -397,6 +397,17 @@ final class BrowserThrottle {
     /// before the relaunch is reported as failed.
     nonisolated static let startTimeout: TimeInterval = 5
 
+    // Session cancellation can discard the caller while quit/open is in flight.
+    // Keep those operations until application termination can await them.
+    private var committed: [UUID: Task<RelaunchOutcome?, Never>] = [:]
+    private var terminating = false
+
+    func finishForTermination() async {
+        terminating = true
+        // Each pair is already bounded by the quit and open timeouts.
+        for operation in committed.values { _ = await operation.value }
+    }
+
     private(set) var statuses: [BrowserStatus] = []
     /// Running Chromium browsers missing either flag.
     var throttledBrowsers: [ThrottledBrowser] {
@@ -503,6 +514,7 @@ final class BrowserThrottle {
     /// by then is reported, so the user is not left without a browser and
     /// without a word.
     func relaunchUnthrottled(_ target: ThrottledBrowser) async -> RelaunchOutcome {
+        guard !terminating else { return .cancelled }
         let bundleId = target.bundleId
         let instances = processes.runningInstances(bundleId: bundleId)
         guard let main = instances.first else {
@@ -526,10 +538,11 @@ final class BrowserThrottle {
             Log.error("relaunch: could not read browser arguments; not quitting")
             return .argumentsUnreadable(error.localizedDescription)
         }
-        guard !Task.isCancelled else { return .cancelled }
+        guard !terminating, !Task.isCancelled else { return .cancelled }
         // Once committed, keep the bounded quit/open pair together even
         // if the session ends. Only the subsequent status poll is cancellable.
-        let failure = await Task { @MainActor [processes] () -> RelaunchOutcome? in
+        let id = UUID()
+        let operation = Task { @MainActor [processes] () -> RelaunchOutcome? in
             guard processes.isRunning(main) else { return .instanceChanged }
             guard processes.runningInstances(bundleId: bundleId).count == 1 else { return .multipleInstances }
             let quit = await processes.terminateAndWait(instances, timeout: Self.quitTimeout)
@@ -541,7 +554,10 @@ final class BrowserThrottle {
                 Log.error("browser launch failed (code \((error as NSError).code))")
                 return .launchFailed(error.localizedDescription)
             }
-        }.value
+        }
+        committed[id] = operation
+        let failure = await operation.value
+        committed[id] = nil
         if let failure { return failure }
         guard !Task.isCancelled else { return .cancelled }
         let started: Bool

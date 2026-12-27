@@ -139,8 +139,7 @@ extension SessionManager {
 /// and the simulate-lid trigger: only this user can write the directory. A
 /// request is served only while it is fresh: one written more than
 /// `SessionCommandLine.staleAfter` seconds before the app reads it is
-/// claimed, logged and dropped, never run, because the command line that
-/// wrote it has given up by then.
+/// rejected with an error reply in case its caller was suspended.
 @MainActor
 final class SessionCommandWatcher {
     var onRequest: ((SessionRequest) -> Void)?
@@ -195,7 +194,12 @@ final class SessionCommandWatcher {
         for item in claimed.sorted(by: { ($0.written, $0.id) < ($1.written, $1.id) }) {
             let age = now().timeIntervalSince(item.written)
             guard (-SessionCommandLine.clockTolerance...SessionCommandLine.staleAfter).contains(age) else {
-                Log.info("session command: ignored stale request (\(item.id))")
+                do {
+                    try Store(paths: paths).write(SessionCommandReply(error: SessionCommand.expired),
+                                                  to: paths.sessionCommandReply(item.id))
+                } catch {
+                    Log.error("session command: could not reply to expired request (\(item.id))")
+                }
                 continue
             }
             guard let command = SessionCommand(text: item.text) else {
@@ -255,7 +259,7 @@ enum SessionCommandLine {
     /// How long a running app has to take the request before the command
     /// line takes it back.
     static let claimTimeout: TimeInterval = 2
-    /// A request older than this when the app reads it is dropped. Longer
+    /// A request older than this when claimed gets an expiry reply. Longer
     /// than `claimTimeout` plus a busy main thread.
     static let staleAfter: TimeInterval = 5
     /// Allow small filesystem/clock differences but reject timestamps after a rollback.
