@@ -342,8 +342,13 @@ final class SessionCommandTests: XCTestCase {
     }
 
     func testARequestWrittenBeforeTheWatchStartsIsServedAndOldAnswersAreCleared() throws {
+        let recent = h.home.paths.sessionCommandReply("3-4")
+        try h.store.write(SessionCommandReply(error: nil, status: "running"), to: recent)
         let leftover = h.home.paths.sessionCommandReply("3-3")
         try h.store.write(SessionCommandReply(error: nil), to: leftover)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-SessionCommandLine.replyTimeout - 1)],
+            ofItemAtPath: leftover.path)
         try drop("end", id: "5-5")
         let watcher = SessionCommandWatcher()
         var got: [SessionRequest] = []
@@ -353,7 +358,8 @@ final class SessionCommandTests: XCTestCase {
         defer { watcher.stop() }
 
         XCTAssertEqual(got, [SessionRequest(command: .end, id: "5-5")])
-        XCTAssertFalse(exists(leftover), "nobody waits for an answer from before the launch")
+        XCTAssertFalse(exists(leftover))
+        XCTAssertEqual(try reply("3-4")?.status, "running", "a caller may still be polling across restart")
     }
 
     // MARK: The command line

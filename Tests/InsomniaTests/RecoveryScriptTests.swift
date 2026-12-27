@@ -1434,6 +1434,7 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.uninstall, ["--purge"], extraEnvironment: ["INSOMNIA_HOME": home.path])
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertFalse(fx.calls().contains(fx.removalCall), "no rule directory exists")
         XCTAssertFalse(fx.exists(home.appendingPathComponent(name)))
         XCTAssertEqual(try String(contentsOf: victim, encoding: .utf8), "not Insomnia's")
     }
@@ -1706,13 +1707,16 @@ final class RecoveryScriptTests: XCTestCase {
     /// The normal path: the backstop puts the entries back under
     /// uninstall's lock, the check passes, and everything is removed.
     func testUninstallRestoresAppNapViaBackstopThenRemoves() throws {
+        // This path runs several helpers. Short deadlines belong to the timeout tests.
+        fx.destroy()
+        fx = try ScriptFixture(commandTimeout: 5)
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[],"appNapOverrides":[{"bundleId":"com.google.Chrome"},{"bundleId":"com.apple.Terminal","previous":false}]}"#)
         try fx.defaultsTable([("com.google.Chrome", "1"), ("com.apple.Terminal", "1")])
 
         let r = try fx.run(fx.uninstall)
 
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertEqual(r.status, 0, r.stderr + r.stdout + fx.log())
         XCTAssertTrue(fx.calls().contains("defaults delete com.google.Chrome NSAppSleepDisabled"), "\(fx.calls())")
         XCTAssertTrue(fx.calls().contains("defaults write com.apple.Terminal NSAppSleepDisabled -bool false"), "\(fx.calls())")
         XCTAssertEqual(fx.defaultsValues(), ["com.apple.Terminal": "0"])
@@ -1948,14 +1952,8 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    /// uninstall.sh from a newer checkout must not run its own backstop.sh
-    /// against an installed app that lacks the --resume-frozen mode that
-    /// backstop needs. When the installed Info.plist does not declare the
-    /// version, the backstop.sh installed with that app restores the
-    /// machine instead: the copy sealed in its bundle, or for an install
-    /// before that layout the writable copy in Application Support (each
-    /// the copy its LaunchAgent runs). Here that copy is a stand-in that
-    /// records its run.
+    /// Prefer a compatible sealed script. For pre-seal installs recover
+    /// with the checkout and never run a writable Application Support copy.
     func testUninstallUsesTheInstalledBackstopWhenTheAppDoesNotDeclareTheVersion() throws {
         for version in [nil, "2"] as [String?] {
             for sealed in [true, false] {
@@ -1972,8 +1970,8 @@ final class RecoveryScriptTests: XCTestCase {
 
                 let label = "\(version ?? "no key"), \(sealed ? "sealed" : "legacy") copy"
                 XCTAssertEqual(r.status, 0, "\(label): \(r.stderr)")
-                XCTAssertTrue(f.calls().contains("installed backstop --force"), "\(label): \(f.calls())")
-                XCTAssertTrue(r.stdout.contains("does not declare InsomniaResumeFrozenVersion 1; using the backstop installed with it, \(copy.path)"), "\(label): \(r.stdout)")
+                XCTAssertEqual(f.calls().contains("installed backstop --force"), sealed, "\(label): \(f.calls())")
+                XCTAssertTrue(r.stdout.contains("using \(sealed ? copy.path : f.backstop.path)"), r.stdout)
             }
         }
     }
@@ -2138,7 +2136,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.calls().contains("sudo -n \(fx.fakePmset) -a disablesleep 0"), "\(fx.calls())")
         XCTAssertTrue(fx.calls().contains("launchctl bootout gui/\(fx.uid)/com.insomnia.backstop"), "boot out by service target: \(fx.calls())")
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("launchctl bootout gui/\(fx.uid) \(fx.home.path)") }, "\(fx.calls())")
-        XCTAssertTrue(fx.calls().contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertTrue(fx.calls().contains(fx.removalCall), "\(fx.calls())")
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("sudo -n /usr/bin/test -e") }, "an existing rule needs no sudo probe: \(fx.calls())")
         XCTAssertFalse(fx.exists(fx.plist))
         XCTAssertFalse(fx.exists(fx.sudoers))
@@ -2175,12 +2173,10 @@ final class RecoveryScriptTests: XCTestCase {
         let r = try fx.run(fx.uninstall)
 
         XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertTrue(fx.calls().contains("sudo -n /usr/bin/test -e \(fx.sudoers.path)"), "\(fx.calls())")
-        XCTAssertFalse(fx.calls().contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(fx.calls())")
+        XCTAssertFalse(fx.calls().contains(fx.removalCall), "\(fx.calls())")
     }
 
-    /// Removing the sudoers rule uses fixed absolute /usr/bin/test and
-    /// /bin/rm paths and runs the removal through bounded(). When sudo
+    /// Rule removal runs through bounded(). When sudo
     /// ignores SIGTERM, bounded() returns 125 and uninstall stops before
     /// purging: the app bundle was already removed under the lock, so an
     /// interrupted uninstall cannot leave the app behind without its
@@ -2197,10 +2193,10 @@ final class RecoveryScriptTests: XCTestCase {
 
         XCTAssertEqual(r.status, 1, r.stderr + r.stdout)
         XCTAssertLessThan(elapsed, 30, "bounded sudo must not block until the fake's 60 s watchdog")
-        XCTAssertTrue(r.stderr.contains("bounded sudo /bin/rm -f \(fx.sudoers.path) did not finish"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("nothing else was removed"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("sudoers removal did not finish"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("No further files were removed"), r.stderr)
         let calls = fx.calls()
-        XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains(fx.removalCall), "\(calls)")
         XCTAssertTrue(calls.contains("sudo SIGTERM"), "\(calls)")
         XCTAssertFalse(calls.contains("sudo REFUSED"), "fixed absolute paths must work: \(calls)")
         XCTAssertFalse(fx.exists(fx.app), "the app bundle is removed before the sudoers rule")
@@ -2413,7 +2409,8 @@ final class RecoveryScriptTests: XCTestCase {
         let unlike = [".Insomnia.app.staging.4242", ".Insomnia.app.staging.4242.AAAAAA.old", ".Insomnia.app.staging.x4242.AAAAAA",
                       ".Insomnia.app.previous.old", "Other.app", ".Other.app.previous"]
         let link = ".Insomnia.app.staging.4242.CCCCCC"
-        for name in removable + [live] + unlike {
+        try fx.writePreviousApp(at: fx.appsDir.appendingPathComponent(removable[0]))
+        for name in removable.dropFirst() + [live] + unlike {
             try fx.writeBundle(at: fx.appsDir.appendingPathComponent(name).appendingPathComponent("Insomnia.app"), marker: "left")
         }
         let elsewhere = fx.root.appendingPathComponent("elsewhere", isDirectory: true)
@@ -2435,9 +2432,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     // MARK: - Which backstop uninstall.sh runs
 
-    /// Newest first: the checkout's script (every test above), else the copy
-    /// install.sh sealed into the bundle, else the writable copy of installs
-    /// before that layout. Each marker records which one ran.
+    /// Only the checkout or a verified sealed copy may perform recovery.
     func testUninstallRunsTheSealedCopyWhenTheCheckoutHasNoBackstop() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
@@ -2520,8 +2515,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// With no sealed copy in the installed app, it runs neither a planted
     /// backstop.sh beside it nor the writable copy an install before the
     /// sealed layout left in Application Support, removes nothing, and
-    /// names the checkout's uninstaller (which still runs the writable copy,
-    /// see testUninstallRunsTheLegacyCopyWhenNeitherCheckoutNorBundleHasOne).
+    /// points to a trusted source checkout for recovery.
     func testUninstallFromAZipRunsNoOtherCopyWhenTheBundleHasNoSealedOne() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":true,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
@@ -2686,7 +2680,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.plist), "nothing was removed: the run was killed before")
     }
 
-    func testUninstallRunsTheLegacyCopyWhenNeitherCheckoutNorBundleHasOne() throws {
+    func testUninstallRefusesUnverifiedLegacyCopyWithoutATrustedBackstop() throws {
         try fx.installMachinery()
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         try FileManager.default.removeItem(at: fx.backstop)
@@ -2695,10 +2689,11 @@ final class RecoveryScriptTests: XCTestCase {
 
         let r = try fx.run(fx.uninstall)
 
-        XCTAssertEqual(r.status, 0, r.stderr + r.stdout)
-        XCTAssertEqual(fx.calls().filter { $0.hasPrefix("backstop ") }, ["backstop legacy --force"], "\(fx.calls())")
-        XCTAssertTrue(r.stdout.contains("using \(fx.legacyBackstop.path)"), r.stdout)
-        XCTAssertFalse(fx.exists(fx.legacyBackstop))
+        XCTAssertNotEqual(r.status, 0, r.stderr + r.stdout)
+        XCTAssertFalse(fx.calls().contains("backstop legacy --force"))
+        for file in [fx.legacyBackstop, fx.app, fx.plist, fx.sudoers, fx.state] {
+            XCTAssertTrue(fx.exists(file))
+        }
     }
 
     func testUninstallStopsBeforeRemovingAnythingWhenNoBackstopExists() throws {
@@ -3912,7 +3907,8 @@ final class RecoveryScriptTests: XCTestCase {
         for (output, status) in cases {
             let label = "\(output.debugDescription) exit \(status)"
             fx.destroy()
-            fx = try ScriptFixture()
+            // Exercise answer parsing even when launching the fake takes over a second.
+            fx = try ScriptFixture(commandTimeout: 5)
             try writeMicrosecondEntry(pid: 5105, started: 1_789_388_423, micros: 2)
             try fx.insomniaRaw(output, status: status)
 
@@ -5109,7 +5105,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertNotEqual(r.status, 0)
         XCTAssertTrue(r.stderr.contains("not as root"), r.stderr)
         XCTAssertEqual(fx.calls(), [], "\(fx.calls())")
-        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), "rule")
+        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), fx.grant(fx.uid))
         XCTAssertEqual(try String(contentsOf: fx.installedBackstop, encoding: .utf8), "old helper")
     }
 
@@ -5136,7 +5132,7 @@ final class RecoveryScriptTests: XCTestCase {
         let installed = install.split(separator: " ").map(String.init)
         XCTAssertEqual(Array(installed.dropFirst(8)), [candidate, fx.sudoers.path], install)
         XCTAssertTrue(calls.contains("rm -f \(candidate)"), "the candidate is removed: \(calls)")
-        XCTAssertEqual(try fx.contents(of: fx.sudoers.deletingLastPathComponent()), ["insomnia"])
+        XCTAssertEqual(try fx.contents(of: fx.sudoers.deletingLastPathComponent()), [fx.sudoers.lastPathComponent])
     }
 
     func testInstallRejectsUnknownArguments() throws {
@@ -5292,14 +5288,13 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: targetBinary, encoding: .utf8), "elsewhere\n")
         XCTAssertFalse(fx.calls().contains { $0.contains(previous.path) }, "no move, codesign or rm on the symlink: \(fx.calls())")
 
-        // Recovery clean, nothing at $APP: the install succeeds and leaves
-        // the symlink and its target alone.
+        // Refuse an unsafe backup even if no current bundle needs a swap.
         try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[]}"#)
         fx.setMode("sudo", "ok")
         let clean = try fx.run(fx.installRedirected, extraEnvironment: ["USER": "tester"])
 
-        XCTAssertEqual(clean.status, 0, clean.stderr + clean.stdout)
-        XCTAssertEqual(try fx.contents(of: fx.appsDir), [".Insomnia.app.previous", "Insomnia.app"])
+        XCTAssertEqual(clean.status, 1, clean.stderr + clean.stdout)
+        XCTAssertEqual(try fx.contents(of: fx.appsDir), [".Insomnia.app.previous"])
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: previous.path), target.path)
         XCTAssertEqual(try String(contentsOf: targetBinary, encoding: .utf8), "elsewhere\n")
 
@@ -5610,7 +5605,8 @@ final class RecoveryScriptTests: XCTestCase {
         let staging = fx.appsDir.path + "/.Insomnia.app.staging."
         XCTAssertTrue(calls.contains { $0.hasPrefix("mktemp ") && $0.hasSuffix("/.insomnia.XXXXXX") }, "the sudoers candidate: \(calls)")
         XCTAssertTrue(calls.contains { $0.hasPrefix("mktemp -d \(staging)") && $0.hasSuffix(".XXXXXX") }, "this run's staging directory: \(calls)")
-        XCTAssertTrue(calls.contains("rm -rf \(dead.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains("rm -rf \(dead.path)/Insomnia.app"), "\(calls)")
+        XCTAssertTrue(calls.contains("rmdir \(dead.path)"), "\(calls)")
         XCTAssertTrue(calls.contains { $0.hasPrefix("rm -f ") && $0.hasSuffix(" \(olderCandidate.path)") }, "\(calls)")
         XCTAssertFalse(calls.contains { $0.hasPrefix("rm -f ") && $0.hasSuffix(" \(directoryCandidate.path)") }, "a candidate-named directory is not rm -f'd: \(calls)")
         XCTAssertTrue(fx.exists(directoryCandidate), "a foreign directory is left untouched")
@@ -5621,7 +5617,7 @@ final class RecoveryScriptTests: XCTestCase {
         let bootstrap = try XCTUnwrap(calls.first { $0.hasPrefix("launchctl bootstrap gui/\(fx.uid) ") }, "\(calls)")
         XCTAssertTrue(calls.contains("rm -f \(bootstrap.dropFirst("launchctl bootstrap gui/\(fx.uid) ".count))"), "the candidate, on exit: \(calls)")
         XCTAssertTrue(calls.contains("rmdir \(candidateDir.path)"), "\(calls)")
-        XCTAssertTrue(calls.contains { $0.hasPrefix("rm -rf \(staging)") && $0 != "rm -rf \(dead.path)" }, "this run's staging directory, on exit: \(calls)")
+        XCTAssertTrue(calls.contains { $0.hasPrefix("rm -rf \(staging)") && !$0.hasPrefix("rm -rf \(dead.path)/") }, "this run's staging directory, on exit: \(calls)")
         XCTAssertEqual(try fx.contents(of: fx.appsDir), ["Insomnia.app"])
         XCTAssertEqual(try fx.contents(of: fx.plist.deletingLastPathComponent()), [".com.insomnia.backstop.staging", "com.insomnia.backstop.plist"])
         XCTAssertEqual(try fx.contents(of: candidateDir), ["com.insomnia.backstop.candidate-2.plist"], "the foreign directory stays")
@@ -6661,8 +6657,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fx.app.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "binary", "old bundle replaced")
         XCTAssertEqual(try String(contentsOf: fx.installedBackstop, encoding: .utf8), "old helper", "installed backstop.sh replaced")
         XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "plist", "trusted plist touched")
-        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), "rule", "sudoers rule replaced")
-        XCTAssertTrue(r.stderr.contains("Nothing was changed"), r.stderr)
+        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), fx.grant(fx.uid), "sudoers rule replaced")
+        XCTAssertTrue(r.stderr.contains("authentication"), r.stderr)
     }
 
     /// Authentication passes but the rule it installed does not grant the
@@ -6709,8 +6705,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fx.app.appendingPathComponent("Contents/MacOS/Insomnia"), encoding: .utf8), "binary", "old bundle replaced")
         XCTAssertEqual(try String(contentsOf: fx.installedBackstop, encoding: .utf8), "old helper", "installed backstop.sh replaced")
         XCTAssertEqual(try String(contentsOf: fx.plist, encoding: .utf8), "plist", "trusted plist touched")
-        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), "rule", "sudoers rule replaced")
-        XCTAssertTrue(r.stderr.contains("Nothing was changed"), r.stderr)
+        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), fx.grant(fx.uid), "sudoers rule replaced")
+        XCTAssertTrue(r.stderr.contains("authentication"), r.stderr)
     }
 
     /// Same with the app not running: authentication passes and the rule is
@@ -6849,7 +6845,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(calls.filter { $0 == verifyCall(clientPid) }.count, 3, "\(calls)")
         XCTAssertEqual(count(ignoredLine, in: r.stdout), 1, r.stdout)
         XCTAssertTrue(calls.contains("sudo -n \(fx.fakePmset) -a disablesleep 0"), "\(calls)")
-        XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains(fx.removalCall), "\(calls)")
         XCTAssertFalse(fx.exists(fx.plist))
         XCTAssertFalse(fx.exists(fx.sudoers))
         XCTAssertFalse(fx.exists(fx.app))
@@ -6921,7 +6917,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertEqual(calls.filter { $0 == verifyCall(clientPid) }.count, 2, "\(calls)")
         XCTAssertEqual(count(ignoredLine, in: r.stdout), 1, r.stdout)
         XCTAssertFalse(r.stderr.contains("started again"), r.stderr)
-        XCTAssertTrue(calls.contains("sudo /bin/rm -f \(fx.sudoers.path)"), "\(calls)")
+        XCTAssertTrue(calls.contains(fx.removalCall), "\(calls)")
         XCTAssertFalse(fx.exists(fx.plist))
     }
 
@@ -7092,6 +7088,13 @@ private final class ScriptFixture {
     let appsDir: URL
     let app: URL
     let sudoers: URL
+    var legacyRule: URL { root.appendingPathComponent("etc/sudoers.d/insomnia") }
+    var removalCall: String { "sudo remove-rules \(uid) \(sudoers.path) \(legacyRule.path)" }
+    func grant(_ user: String) -> String {
+        let commands = ["-a disablesleep 1", "-a disablesleep 0", "-b lowpowermode 1", "-b lowpowermode 0"]
+        return "# Installed by Insomnia install.sh. Exactly four commands, nothing else.\n" +
+            commands.map { "#\(user) ALL=(root) NOPASSWD: /usr/bin/pmset \($0)\n" }.joined()
+    }
     let callsLog: URL
     let bootUUID = "0F0F0F0F-1111-2222-3333-444444444444"
     let uid = String(getuid())
@@ -7142,7 +7145,7 @@ private final class ScriptFixture {
         repoScripts = root.appendingPathComponent("repo/scripts", isDirectory: true)
         appsDir = root.appendingPathComponent("Applications", isDirectory: true)
         app = appsDir.appendingPathComponent("Insomnia.app", isDirectory: true)
-        sudoers = root.appendingPathComponent("etc/sudoers.d/insomnia")
+        sudoers = root.appendingPathComponent("etc/sudoers.d/insomnia-\(getuid())")
         callsLog = root.appendingPathComponent("calls.log")
         for dir in [home, bin, repoScripts, appsDir] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -7258,6 +7261,7 @@ private final class ScriptFixture {
     func writePreviousApp(at url: URL? = nil) throws {
         let bundle = url ?? app
         try fm.createDirectory(at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Self.infoPlist(resumeFrozenVersion: "1").write(to: bundle.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
         try "previous\n".write(to: bundle.appendingPathComponent("Contents/MacOS/Insomnia"), atomically: true, encoding: .utf8)
     }
 
@@ -7327,7 +7331,7 @@ private final class ScriptFixture {
             "DEFAULTS": bin.appendingPathComponent("defaults").path,
             "KILL": bin.appendingPathComponent("kill").path,
             "APP": app.path,
-            "SUDOERS": sudoers.path,
+            "LEGACY_SUDOERS": legacyRule.path,
             "DIRNAME": "/usr/bin/dirname",
             "CAT": "/bin/cat",
             "BASENAME": "/usr/bin/basename",
@@ -7365,7 +7369,7 @@ private final class ScriptFixture {
             "APP_SUPPORT": home.path,
             "LOG_DIR": home.appendingPathComponent("Logs").path,
             "LAUNCH_AGENTS": home.appendingPathComponent("LaunchAgents").path,
-            "SUDOERS": sudoers.path,
+            "LEGACY_SUDOERS": legacyRule.path,
             "PGREP": bin.appendingPathComponent("pgrep").path,
             "PS": bin.appendingPathComponent("ps").path,
             "KILL": bin.appendingPathComponent("kill").path,
@@ -7429,7 +7433,7 @@ private final class ScriptFixture {
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0"><dict><key>CFBundleExecutable</key><string>Insomnia</string>\(key)</dict></plist>
+        <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.kgarg.insomnia</string><key>CFBundleExecutable</key><string>Insomnia</string>\(key)</dict></plist>
 
         """
     }
@@ -7464,7 +7468,10 @@ private final class ScriptFixture {
         try writeFake("sudo", """
         # The root shell program is multiline: log its arguments, not the
         # program text, so one invocation stays one line in calls().
-        if [[ "${1:-}" == /bin/sh ]]; then
+        if [[ "$1" == /bin/sh && "$3" == *"echo verified"* ]]; then
+          [[ "$6" == "\(sudoers.path)" && "$7" == "\(legacyRule.path)" ]] || exit 1
+          printf 'sudo remove-rules %s\\n' "${*:5}" >> "\(calls)"
+        elif [[ "$1" == /bin/sh ]]; then
           printf 'sudo /bin/sh -c SUDOERS_ROOT_PROGRAM %s\\n' "${*:4}" >> "\(calls)"
         else
           printf 'sudo %s\\n' "$*" >> "\(calls)"
@@ -7472,16 +7479,13 @@ private final class ScriptFixture {
         mode="$(cat "\(r)/sudo.mode" 2>/dev/null || echo ok)"
         \(sudoHangHere())
         \(lockHeldHere())
-        # uninstall.sh uses fixed absolute /usr/bin/test and /bin/rm for the
-        # sudoers rule. Mode "rm-ignore-term" makes `sudo /bin/rm` ignore
-        # SIGTERM so bounded() reports 125 for the timeout test.
-        if [[ "${1:-}" == /bin/rm && "$mode" == rm-ignore-term ]]; then hang_on_term ignore; fi
-        # Normalize those paths to the bare names the fixture dispatch uses,
-        # and strip -n from `sudo -n test -e` so a missing rule needs no
-        # password just to answer no.
-        if [[ "${1:-}" == -n && ( "${2:-}" == test || "${2:-}" == /usr/bin/test ) ]]; then shift; fi
-        if [[ "${1:-}" == /usr/bin/test ]]; then set -- test "${@:2}"; fi
-        if [[ "${1:-}" == /bin/rm ]]; then set -- rm "${@:2}"; fi
+        if [[ "$1" == /bin/sh && "$3" == *"echo verified"* ]]; then
+          case "$mode" in
+            rm-ignore-term) hang_on_term ignore ;;
+            no-ack) exit 0 ;;
+            false-success) echo verified; exit 0 ;;
+          esac
+        fi
         # "ignore-term" and "closes-fd9" behave like a pmset that ignores
         # SIGTERM: they live until the test creates the release file (or the
         # fixture is destroyed, or a 60 s wall-clock watchdog), so a test decides when
@@ -8060,6 +8064,7 @@ private final class ScriptFixture {
     /// A bundle at `url` whose binary's first line is `marker`.
     func writeBundle(at url: URL, marker: String) throws {
         try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Self.infoPlist(resumeFrozenVersion: "1").write(to: url.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
         try "\(marker)\n".write(to: url.appendingPathComponent("Contents/MacOS/Insomnia"), atomically: true, encoding: .utf8)
     }
 
@@ -8277,7 +8282,7 @@ private final class ScriptFixture {
         try "binary".write(to: app.appendingPathComponent("Contents/MacOS/Insomnia"), atomically: true, encoding: .utf8)
         try Self.infoPlist(resumeFrozenVersion: "1").write(to: appInfo, atomically: true, encoding: .utf8)
         try fm.createDirectory(at: sudoers.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "rule".write(to: sudoers, atomically: true, encoding: .utf8)
+        try grant(uid).write(to: sudoers, atomically: true, encoding: .utf8)
         try fm.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "plist".write(to: plist, atomically: true, encoding: .utf8)
         try fm.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -9337,5 +9342,150 @@ extension RecoveryScriptTests {
         }
         XCTAssertTrue(fx.calls().contains("defaults read org.valid NSAppSleepDisabled"))
         XCTAssertFalse(r.stdout.contains("defaults delete NSGlobalDomain NSAppSleepDisabled"))
+    }
+}
+
+extension RecoveryScriptTests {
+    func testBundleIdentityBeforeInstallOrUninstall() throws {
+        try fx.prepareInstall()
+        try fx.installMachinery()
+        let other = ScriptFixture.infoPlist(resumeFrozenVersion: "1")
+            .replacingOccurrences(of: "com.kgarg.insomnia", with: "com.insomnia.app")
+        let backup = fx.appsDir.appendingPathComponent(".Insomnia.app.previous")
+        try fx.writePreviousApp(at: backup)
+        for info in [fx.appInfo, backup.appendingPathComponent("Contents/Info.plist")] {
+            try other.write(to: info, atomically: true, encoding: .utf8)
+            for script in [fx.installRedirected, fx.uninstall] {
+                let result = try fx.run(script)
+                XCTAssertNotEqual(result.status, 0)
+                XCTAssertTrue(result.stderr.contains("unsafe bundle"), result.stderr)
+                XCTAssertEqual(try String(contentsOf: info, encoding: .utf8), other)
+                XCTAssertTrue(fx.calls().isEmpty, "\(fx.calls())")
+            }
+            try ScriptFixture.infoPlist(resumeFrozenVersion: "1").write(to: info, atomically: true, encoding: .utf8)
+        }
+        try FileManager.default.removeItem(at: fx.appInfo)
+        try FileManager.default.createSymbolicLink(at: fx.appInfo, withDestinationURL: backup.appendingPathComponent("Contents/Info.plist"))
+        XCTAssertNotEqual(try fx.run(fx.uninstall).status, 0)
+        XCTAssertTrue(fx.exists(fx.app))
+    }
+
+    func testUninstallRefusesRootBeforeAnyAction() throws {
+        try fx.installMachinery()
+        let fakeID = fx.bin.appendingPathComponent("id")
+        try TestScripts.write("#!/bin/bash\necho 0\n", to: fakeID)
+        let script = try String(contentsOf: fx.uninstall, encoding: .utf8)
+        try ScriptFixture.patch(script, ["ID": fakeID.path]).write(to: fx.uninstall, atomically: true, encoding: .utf8)
+        let result = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains("not as root"))
+        XCTAssertTrue(fx.calls().isEmpty)
+        XCTAssertTrue(fx.exists(fx.sudoers))
+    }
+
+    func testPerUserRuleMigrationAndForeignRulePreservation() throws {
+        try fx.prepareInstall()
+        fx.setMode("launchctl", "loaded")
+        let foreign = fx.sudoers.deletingLastPathComponent().appendingPathComponent("insomnia-99999")
+        try fx.grant("99999").write(to: foreign, atomically: true, encoding: .utf8)
+        try fx.grant(fx.uid).write(to: fx.legacyRule, atomically: true, encoding: .utf8)
+        let install = try fx.run(fx.installRedirected)
+        XCTAssertEqual(install.status, 0, install.stderr)
+        XCTAssertFalse(fx.exists(fx.legacyRule))
+        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), fx.grant(fx.uid))
+        try fx.grant("99999").write(to: fx.legacyRule, atomically: true, encoding: .utf8)
+        fx.setMode("launchctl", "ok")
+        let uninstall = try fx.run(fx.uninstall)
+        XCTAssertEqual(uninstall.status, 0, uninstall.stderr)
+        XCTAssertFalse(fx.exists(fx.sudoers))
+        for file in [fx.legacyRule, foreign] {
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), fx.grant("99999"))
+        }
+    }
+
+    func testUninstallRemovesOwnLegacyRuleWithoutNewRule() throws {
+        try fx.installMachinery()
+        try FileManager.default.moveItem(at: fx.sudoers, to: fx.legacyRule)
+        let result = try fx.run(fx.uninstall)
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertFalse(fx.exists(fx.legacyRule))
+    }
+
+    func testUninstallRequiresVerifiedRuleRemovalBeforePurge() throws {
+        for mode in ["auth-fail", "no-ack", "false-success", "edited"] {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            try f.installMachinery()
+            if mode == "edited" {
+                try "custom rule".write(to: f.sudoers, atomically: true, encoding: .utf8)
+            }
+            f.setMode("sudo", mode)
+            let result = try f.run(f.uninstall, ["--purge"])
+            XCTAssertNotEqual(result.status, 0, mode)
+            XCTAssertTrue(result.stderr.contains("Could not verify removal"), result.stderr)
+            XCTAssertTrue(f.exists(f.config))
+            XCTAssertTrue(f.exists(f.sudoers))
+        }
+    }
+
+    func testDeadStagingDirectoryKeepsUnknownFilesAndBundles() throws {
+        try fx.installMachinery()
+        fx.setMode("kill.fail", "4242")
+        let dead = fx.appsDir.appendingPathComponent(".Insomnia.app.staging.4242.AAAAAA")
+        let bundle = dead.appendingPathComponent("Insomnia.app")
+        try fx.writePreviousApp(at: bundle)
+        try "unrecognized".write(to: bundle.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+        let note = dead.appendingPathComponent("notes.txt")
+        try "keep".write(to: note, atomically: true, encoding: .utf8)
+        let result = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertTrue(fx.exists(bundle))
+        XCTAssertTrue(fx.exists(note))
+    }
+
+    func testInstallerPreservesEditedRuleAndOtherUsersLegacyGrant() throws {
+        try fx.prepareInstall()
+        try "custom".write(to: fx.sudoers, atomically: true, encoding: .utf8)
+        try fx.grant("99999").write(to: fx.legacyRule, atomically: true, encoding: .utf8)
+        let refused = try fx.run(fx.installRedirected)
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertEqual(try String(contentsOf: fx.sudoers, encoding: .utf8), "custom")
+        try FileManager.default.removeItem(at: fx.sudoers)
+        fx.setMode("launchctl", "loaded")
+        let installed = try fx.run(fx.installRedirected)
+        XCTAssertEqual(installed.status, 0, installed.stderr)
+        XCTAssertEqual(try String(contentsOf: fx.legacyRule, encoding: .utf8), fx.grant("99999"))
+    }
+
+    func testLegacyShortNameGrantOnUpgradeAndDirectUninstall() throws {
+        for upgrade in [false, true] {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            try f.prepareInstall()
+            try f.installMachinery()
+            try FileManager.default.removeItem(at: f.sudoers)
+            let grant = f.grant(f.uid).replacingOccurrences(of: "#\(f.uid) ALL=", with: "\(NSUserName()) ALL=")
+            try grant.write(to: f.legacyRule, atomically: true, encoding: .utf8)
+            if upgrade { f.setMode("launchctl", "loaded") }
+            let result = try f.run(upgrade ? f.installRedirected : f.uninstall,
+                                   extraEnvironment: ["USER": "ignored"])
+            XCTAssertEqual(result.status, 0, result.stderr)
+            XCTAssertFalse(f.exists(f.legacyRule))
+            XCTAssertEqual(f.exists(f.sudoers), upgrade)
+        }
+    }
+
+    func testUnsearchableRuleDirectoryRequiresAuthorization() throws {
+        try fx.installMachinery()
+        let dir = fx.sudoers.deletingLastPathComponent()
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+        fx.setMode("sudo", "auth-fail")
+        let result = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(fx.calls().contains(fx.removalCall))
+        XCTAssertTrue(result.stderr.contains("Could not verify removal"), result.stderr)
+        XCTAssertTrue(fx.exists(fx.config))
     }
 }

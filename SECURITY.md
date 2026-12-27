@@ -11,6 +11,14 @@ on this repository's Security page, use that private channel. Otherwise open a
 public issue containing only a request for a private security contact, without
 the sensitive details, and wait for the maintainer to arrange one.
 
+Run both scripts as the desktop user. Each account gets a separate
+`/etc/sudoers.d/insomnia-<uid>` file. Rule cleanup checks the exact
+grant before deleting it and stops on an unconfirmed result. Power
+settings remain machine-wide. The install and uninstall scripts check
+bundle ownership and identifier to avoid collisions with unrelated apps.
+The uninstaller runs recovery from a trusted checkout or a verified
+sealed bundle and refuses to execute legacy scripts in Application Support.
+
 The installer grants the user account passwordless access to four exact pmset
 commands listed in the README. This grant is not exclusive to the Insomnia app:
 other processes running as that user can invoke them too. The app is not

@@ -66,7 +66,7 @@ The installer sets up the following components.
 - A **recovery agent**, a `launchd` job that runs every minute. If the app is
   gone when a session should have ended, the agent tries to undo the
   session's changes.
-- A **sudoers rule** at `/etc/sudoers.d/insomnia`. A sudoers rule decides who
+- A **sudoers rule** at `/etc/sudoers.d/insomnia-<uid>`. A sudoers rule decides who
   can run what with `sudo`. This one lets your user account, not just
   Insomnia, run these four commands without a password. The account is named
   by the numeric uid the installer reads from the OS, not by the inherited
@@ -311,7 +311,10 @@ From your checkout:
 ./scripts/uninstall.sh --purge  # also removes settings and logs
 ```
 
-The uninstaller undoes any open session first and stops if it can't.
+Run the uninstaller as the desktop user. It refuses to remove an
+unrecognized bundle and stops if it cannot undo an open session. A failed
+permission cleanup can leave a grant behind even after the app is gone.
+Follow the diagnostic and rerun the script from your checkout.
 [docs/install.md](docs/install.md#uninstall) has the details.
 
 ## Development

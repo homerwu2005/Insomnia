@@ -106,8 +106,8 @@ QUIT_WAIT_SECONDS=10
 # launchctl, codesign) may run before it is stopped with SIGTERM, then
 # SIGKILL. A call made under the recovery lock keeps the lock until it has
 # exited or been stopped, even if this run is killed first (see bounded()).
-# backstop.sh bounds its own commands; the sudo probe below uses -n and
-# cannot prompt, while the sudoers removal is bounded like any other call.
+# backstop.sh bounds its own commands. The sudoers check and removal
+# use one bounded call that may ask for administrator authorization.
 CALL_TIMEOUT_SECONDS=30
 # The whole --force recovery step gets its own ceiling, independent of how
 # many journal entries it has to examine.
@@ -115,7 +115,7 @@ TOTAL_RECOVERY_TIMEOUT_SECONDS=120
 RELOCATED_APP=""
 if [[ "${INSOMNIA_RELOCATED_HOME:-}" == 1 && -n "${INSOMNIA_HOME:-}" ]]; then RELOCATED_APP="${INSOMNIA_HOME%/}/Insomnia.app"; fi
 APP="${RELOCATED_APP:-$HOME/Applications/Insomnia.app}"
-SUDOERS=/etc/sudoers.d/insomnia
+LEGACY_SUDOERS=/etc/sudoers.d/insomnia
 # The --resume-frozen interface version this checkout's backstop.sh speaks
 # (see step 3).
 RESUME_FROZEN_VERSION=1
@@ -181,6 +181,11 @@ if [[ ! "$UID_NUM" =~ ^[0-9]+$ ]]; then
   echo "could not read a numeric uid from '$ID -ru' ('${UID_NUM:-<none>}'); nothing was removed." >&2
   exit 1
 fi
+if (( UID_NUM == 0 || EUID == 0 )); then
+  echo "Run uninstall.sh as the user who owns Insomnia, not as root and not through sudo. Nothing was removed." >&2
+  exit 1
+fi
+SUDOERS="$LEGACY_SUDOERS-$UID_NUM"
 
 step() { printf '\n==> %s\n' "$*"; }
 
@@ -990,6 +995,44 @@ app_running() {
   return 0
 }
 
+BUNDLE_ID=com.kgarg.insomnia
+APP_DIR="$("$DIRNAME" "$APP")"
+PREVIOUS_APP="$APP_DIR/.Insomnia.app.previous"
+# Scripts also ship independently. Identify a bundle on disk separately
+# from any running process. Never traverse a linked bundle or metadata path.
+owned_bundle() {
+  local bundle="$1" info="$1/Contents/Info.plist" id
+  [[ ! -L "$bundle" && -d "$bundle" && -O "$bundle" &&
+     ! -L "$bundle/Contents" && -d "$bundle/Contents" && -O "$bundle/Contents" &&
+     ! -L "$info" && -f "$info" && -O "$info" &&
+     "$(/usr/bin/stat -f %l "$info")" == 1 ]] || return 1
+  id="$("$PLUTIL" -extract CFBundleIdentifier raw -o - "$info" 2>/dev/null && printf .)" || return 1
+  [[ "$id" == "$BUNDLE_ID"$'\n'. ]]
+}
+
+check_bundle_paths() {
+  local path
+  for path in "$APP" "$PREVIOUS_APP"; do
+    if [[ -L "$path" || -e "$path" ]] && ! owned_bundle "$path"; then
+      echo "Refusing to replace or remove an unrecognized or unsafe bundle at $path. Expected $BUNDLE_ID." >&2
+      exit 1
+    fi
+  done
+}
+
+# A stopped installer may have left an unrelated file in its staging
+# directory. Remove only recognized bundles and then an empty directory.
+clean_stage() {
+  local dir="$1" bundle
+  [[ ! -L "$dir" && -d "$dir" && -O "$dir" ]] || return 0
+  for bundle in "$dir/Insomnia.app" "$dir/Interrupted.app"; do
+    if owned_bundle "$bundle"; then "$RM" -rf "$bundle"; fi
+  done
+  "$RMDIR" "$dir" 2>/dev/null || true
+}
+
+check_bundle_paths
+
 # 1. Quit the app --------------------------------------------------------------
 # Ask politely and wait. The app refuses to quit while it has unresolved
 # recovery work, and that refusal must stand: no pkill, no force.
@@ -1070,6 +1113,7 @@ if app_running; then
   exit 1
 fi
 
+check_bundle_paths
 # 3. Undo everything via a backstop that matches the installed app ----------
 # The backstop inherits fd 9 and shares this lock instead of waiting on it.
 # From a source checkout, the checkout's backstop.sh hands frozen entries
@@ -1077,12 +1121,10 @@ fi
 # only when the bundle's Info.plist declares InsomniaResumeFrozenVersion
 # RESUME_FROZEN_VERSION (the same value as in backstop.sh; a test keeps the
 # two in step). So the checkout's copy runs when the app declares that
-# version. An app that does not was installed together with its own
-# backstop.sh, which speaks its version: the copy install.sh sealed into the
-# bundle, or for installs before that layout the writable copy in
-# $APP_SUPPORT that the LaunchAgent runs. That copy is used instead when it
-# exists. With neither copy the checkout's backstop runs anyway: it keeps the
-# entries that need the binary, and step 4 stops before removing anything.
+# version. For incompatible versions prefer the verified sealed copy.
+# Without a sealed copy the checkout can still restore legacy journals.
+# Entries requiring an unavailable binary stay journaled and block removal.
+# A writable Application Support script has no trusted integrity reference.
 # From anywhere else, such as a release zip's folder, the sealed copy or
 # nothing: a backstop.sh beside this script there is not from the zip (see
 # SCRIPT_DIR), and the writable copy is older than release zips. The sealed
@@ -1095,16 +1137,20 @@ if [[ -e "$SCRIPT_DIR/backstop.sh" ]] && ! in_checkout; then
   echo "not running $SCRIPT_DIR/backstop.sh: $SCRIPT_DIR is not the scripts folder of a source checkout, and a release zip has no backstop.sh, so it was added after the zip was unpacked." >&2
 fi
 CHECKOUT_BACKSTOP=""
-if in_checkout && [[ -f "$SCRIPT_DIR/backstop.sh" ]]; then
+if in_checkout && [[ ! -L "$SCRIPT_DIR/backstop.sh" && -f "$SCRIPT_DIR/backstop.sh" ]]; then
   CHECKOUT_BACKSTOP="$SCRIPT_DIR/backstop.sh"
 fi
 installed_version=""
 if [[ -f "$APP/Contents/Info.plist" ]]; then
   installed_version="$(extract "$APP/Contents/Info.plist" InsomniaResumeFrozenVersion || true)"
 fi
-if [[ -n "$CHECKOUT_BACKSTOP" ]] && { [[ "$installed_version" == "$RESUME_FROZEN_VERSION" ]] || { [[ ! -f "$APP/Contents/Resources/backstop.sh" ]] && [[ ! -f "$APP_SUPPORT/backstop.sh" ]]; }; }; then
+if [[ -n "$CHECKOUT_BACKSTOP" ]] && { [[ "$installed_version" == "$RESUME_FROZEN_VERSION" ]] || [[ ! -f "$APP/Contents/Resources/backstop.sh" ]]; }; then
   BACKSTOP="$CHECKOUT_BACKSTOP"
 elif [[ -f "$APP/Contents/Resources/backstop.sh" ]]; then
+  if [[ -L "$APP/Contents/Resources" || -L "$APP/Contents/Resources/backstop.sh" ]]; then
+    echo "Refusing a linked recovery script or Resources directory. Nothing was removed." >&2
+    exit 1
+  fi
   verify_rc=0
   bounded "$CODESIGN" --verify --strict "$APP" || verify_rc=$?
   if (( verify_rc == 124 )); then
@@ -1118,10 +1164,8 @@ elif [[ -f "$APP/Contents/Resources/backstop.sh" ]]; then
   fi
   echo "$APP verifies"
   BACKSTOP="$APP/Contents/Resources/backstop.sh"
-elif in_checkout && [[ -f "$APP_SUPPORT/backstop.sh" ]]; then
-  BACKSTOP="$APP_SUPPORT/backstop.sh"
 elif in_checkout; then
-  echo "no backstop.sh found in $SCRIPT_DIR, $APP/Contents/Resources or $APP_SUPPORT; nothing was removed" >&2
+  echo "no backstop.sh found in $SCRIPT_DIR or $APP/Contents/Resources; refusing writable legacy copies; nothing was removed" >&2
   exit 1
 else
   echo "no backstop.sh sealed in $APP/Contents/Resources, and outside a source checkout this script runs no other copy; nothing was removed." >&2
@@ -1198,6 +1242,7 @@ fi
 # run is interrupted or sudoers removal fails, the app cannot be left behind
 # with no agent to undo a session and no rule to let the agent undo it; the
 # sudoers rule (and, until the next step, the plist) is still there instead.
+check_bundle_paths
 step "Removing app bundle"
 "$RM" -rf "$APP"
 # install.sh's leftovers beside the bundle, by the exact names it gives them.
@@ -1209,9 +1254,7 @@ step "Removing app bundle"
 # is corroborated with ps, and a directory whose owner cannot be confirmed is
 # kept rather than deleting a live install's staging area. Symlinks and any
 # other name are left.
-APP_DIR="$("$DIRNAME" "$APP")"
-PREVIOUS_APP="$APP_DIR/.Insomnia.app.previous"
-if [[ -d "$PREVIOUS_APP" && ! -L "$PREVIOUS_APP" ]]; then
+if owned_bundle "$PREVIOUS_APP"; then
   "$RM" -rf "$PREVIOUS_APP"
   echo "removed $PREVIOUS_APP, the previous bundle an interrupted install set aside"
 fi
@@ -1232,8 +1275,8 @@ for dir in "$APP_DIR"/.Insomnia.app.staging.*; do
     echo "kept $dir: the install.sh run that made it (pid $owner) is still running or unconfirmed"
     continue
   fi
-  "$RM" -rf "$dir"
-  echo "removed $dir, left by an install.sh run that is gone"
+  clean_stage "$dir"
+  if [[ ! -d "$dir" ]]; then echo "removed $dir, left by an install.sh run that is gone"; fi
 done
 
 step "Removing LaunchAgent plist"
@@ -1251,19 +1294,64 @@ done
 if [[ -d "$CANDIDATE_DIR" && ! -L "$CANDIDATE_DIR" ]]; then "$RMDIR" "$CANDIDATE_DIR" 2>/dev/null || true; fi
 
 step "Removing $SUDOERS (requires your password)"
-# -n keeps a missing rule from prompting for a password just to answer no.
-# Fixed absolute paths for both commands: neither may come from PATH. Bound
-# the removal too, so a sudo that hangs cannot let this run go on to purge
-# while the rule is still there.
-if [[ -e "$SUDOERS" ]] || bounded "$SUDO" -n /usr/bin/test -e "$SUDOERS"; then
-  sudoers_rc=0
-  bounded "$SUDO" /bin/rm -f "$SUDOERS" || sudoers_rc=$?
-  if (( sudoers_rc != 0 )); then
-    if (( sudoers_rc == 125 )); then
-      echo "bounded sudo /bin/rm -f $SUDOERS did not finish within ${CALL_TIMEOUT_SECONDS}s and is still running as pid ${BOUNDED_PID:-?} after SIGTERM; nothing else was removed. Stop it and rerun." >&2
-    else
-      echo "bounded sudo /bin/rm -f $SUDOERS failed (exit $sudoers_rc${BOUNDED_OUTPUT:+: $BOUNDED_OUTPUT}); nothing else was removed." >&2
+# Absence is conclusive only in a searchable directory. Otherwise let one
+# bounded administrator call inspect, compare, remove and verify both paths.
+# A failed authorization or a missing acknowledgement is never success.
+REMOVE_RULES='
+  set -eu
+  uid="$1"
+  current="$2"
+  legacy="$3"
+  dir=${current%/*}
+  [ -d "$dir" ] && [ -x "$dir" ] && [ ! -L "$dir" ] || exit 1
+  expected() {
+    echo "# Installed by Insomnia install.sh. Exactly four commands, nothing else."
+    for args in "-a disablesleep 1" "-a disablesleep 0" "-b lowpowermode 1" "-b lowpowermode 0"; do
+      echo "$1 ALL=(root) NOPASSWD: /usr/bin/pmset $args"
+    done
+  }
+  for rule in "$legacy" "$current"; do
+    [ ! -L "$rule" ] || exit 1
+    [ -e "$rule" ] || continue
+    [ -f "$rule" ] && [ -O "$rule" ] && [ "$(/usr/bin/stat -f %l "$rule")" = 1 ] || exit 1
+    principal="#$uid"
+    if [ "$rule" = "$legacy" ]; then
+      principal="$(/usr/bin/sed -n "2s/^\\([^ ]*\\) ALL=.*/\\1/p" "$rule")"
     fi
+    expected "$principal" | /usr/bin/cmp -s - "$rule" || exit 1
+    case "$principal" in
+      "#"*) owner=${principal#*#}
+            case "$owner" in ""|*[!0-9]*) exit 1 ;; esac ;;
+      ""|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) exit 1 ;;
+      *) owner="$(/usr/bin/id -u "$principal")" || exit 1 ;;
+    esac
+    [ "$owner" = "$uid" ] || continue
+    /bin/rm -f "$rule"
+    [ ! -e "$rule" ] && [ ! -L "$rule" ] || exit 1
+  done
+  echo verified
+'
+rules_absent() {
+  local dir="${SUDOERS%/*}"
+  [[ ! -L "$dir" ]] || return 1
+  # A clean machine can lack the entire rule directory. Walk up only
+  # through missing components. An inaccessible parent needs sudo.
+  while [[ ! -e "$dir" && ! -L "$dir" && "$dir" == */* && "$dir" != / ]]; do
+    dir="${dir%/*}"
+    [[ -n "$dir" ]] || dir=/
+  done
+  [[ -d "$dir" && -x "$dir" &&
+     ! -e "$SUDOERS" && ! -L "$SUDOERS" &&
+     ! -e "$LEGACY_SUDOERS" && ! -L "$LEGACY_SUDOERS" ]]
+}
+if ! rules_absent; then
+  sudoers_rc=0
+  bounded "$SUDO" /bin/sh -c "$REMOVE_RULES" sh "$UID_NUM" "$SUDOERS" "$LEGACY_SUDOERS" || sudoers_rc=$?
+  if (( sudoers_rc != 0 )) || [[ "$BOUNDED_OUTPUT" != verified || -e "$SUDOERS" || -L "$SUDOERS" ]]; then
+    if (( sudoers_rc == 125 )); then
+      echo "sudoers removal did not finish within ${CALL_TIMEOUT_SECONDS}s and is still running as pid ${BOUNDED_PID:-?} after SIGTERM." >&2
+    fi
+    echo "Uninstall incomplete. Could not verify removal of the grant for UID $UID_NUM in $SUDOERS or $LEGACY_SUDOERS (exit $sudoers_rc). Check the files and retry. No further files were removed." >&2
     exit 1
   fi
 fi

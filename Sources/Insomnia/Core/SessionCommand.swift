@@ -151,9 +151,8 @@ final class SessionCommandWatcher {
     func start(paths: Paths) {
         guard source == nil else { return }
         self.paths = paths
-        // Nobody waits for an answer from before this launch: a command
-        // line waits only while the app that took its request runs.
-        removeAnswers(olderThan: 0)
+        // A CLI caller can outlive the app that wrote its reply.
+        removeExpiredAnswers()
         let fd = open(paths.appSupport.path, O_EVTONLY)
         guard fd >= 0 else {
             Log.error("session command: cannot watch \(paths.appSupport.path): \(String(cString: strerror(errno)))")
@@ -186,7 +185,7 @@ final class SessionCommandWatcher {
         guard !claimed.isEmpty else { return }
         // Answers whose command line stopped waiting go with each new
         // batch, so a long-running app does not collect them.
-        removeAnswers(olderThan: SessionCommandLine.replyTimeout)
+        removeExpiredAnswers()
         for item in claimed.sorted(by: { ($0.written, $0.id) < ($1.written, $1.id) }) {
             let age = now().timeIntervalSince(item.written)
             guard (-SessionCommandLine.clockTolerance...SessionCommandLine.staleAfter).contains(age) else {
@@ -213,14 +212,14 @@ final class SessionCommandWatcher {
         return (id, message.text, message.written)
     }
 
-    private func removeAnswers(olderThan age: TimeInterval) {
+    private func removeExpiredAnswers() {
         guard let paths else { return }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.appSupport.path)) ?? []
         for id in names.compactMap(Paths.sessionCommandReplyID) {
             let url = paths.sessionCommandReply(id)
             guard let written = try? Store.regularFileDate(url) else { continue }
             let elapsed = now().timeIntervalSince(written)
-            if age == 0 || elapsed >= age || elapsed < -SessionCommandLine.clockTolerance {
+            if elapsed > SessionCommandLine.replyTimeout || elapsed < -SessionCommandLine.clockTolerance {
                 try? Store(paths: paths).remove(at: url)
             }
         }

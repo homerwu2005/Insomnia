@@ -86,10 +86,11 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   `Info.plist`, so it never starts an older build. The binary holds the
   recovery lock while it can still send a signal and ends itself after the
   same limit, so a backstop run that is killed mid-call leaves no helper
-  that could act later without the lock. `uninstall.sh` uses the backstop
-  installed with an app that does not declare that version. With no such
-  copy, the checkout's backstop keeps those entries and uninstall stops
-  before removing anything. Entries written by builds before
+  that could act later without the lock. For a different protocol version,
+  `uninstall.sh` prefers the installed bundle's verified, sealed backstop.
+  Without that copy, use a trusted checkout. Its backstop keeps entries
+  requiring an incompatible binary and blocks removal. A writable script
+  in Application Support is never executed. Entries written by builds before
   microseconds were recorded keep the one-second `ps` comparison in the
   shell. A lookup and a signal are still separate operations, one pid at a
   time.

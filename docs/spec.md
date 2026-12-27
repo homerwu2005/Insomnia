@@ -181,9 +181,9 @@ recovery; newly written journals use `frozenProcesses`.
   is taken back, because the app is not running, and a request older than
   5 s when the app reads it is dropped. Requests and replies more than
   1 s ahead of the local clock are rejected after a clock rollback. A
-  reply older than 60 s cannot confirm a command. The watcher removes
-  abandoned replies on startup and clears expired or future replies when
-  handling the next request batch. In protocol version 2, `status` asks the running app for
+  reply older than 60 s cannot confirm a command. At startup and on each
+  request batch the watcher removes only replies outside that time window.
+  A CLI caller can still collect a recent reply after an app restart. In protocol version 2, `status` asks the running app for
   the active session, Workday waiting, startup in progress, a failed start
   awaiting retry, or idle. The menu and CLI share one status calculation.
   During a pending automatic start they show “Workday starting” and
@@ -204,13 +204,16 @@ recovery; newly written journals use `frozenProcesses`.
 
 ### 2. Sleep guard and root access
 
-- `install.sh` writes `/etc/sudoers.d/insomnia` allowing the user to run,
+- `install.sh` writes `/etc/sudoers.d/insomnia-<uid>` allowing the user to run,
   without a password, exactly:
   - `/usr/bin/pmset -a disablesleep 1`
   - `/usr/bin/pmset -a disablesleep 0`
   - `/usr/bin/pmset -b lowpowermode 1`
   - `/usr/bin/pmset -b lowpowermode 0`
-- Nothing else runs as root.
+- Both scripts run as the desktop user. Only rule management needs
+  administrator authorization. The installer migrates an identical legacy
+  grant after verifying its replacement. Removal checks the UID and exact
+  contents and requires confirmation before continuing with a purge.
 - `disablesleep` stops system sleep only. The display still sleeps after
   `displaysleep` minutes, and with Lock Screen set to require a password
   immediately the screen locks then, which stops agents that drive the
@@ -1056,8 +1059,9 @@ Backstop, independent of the app:
   reload. A loaded job is never left pinning a bundle that was moved away,
   and no step after a failed bootstrap counts on a loaded job. Before
   recovery the run only puts a set-aside bundle back when nothing is at the
-  app's path, and removes staging directories whose owning install is gone
-  (matched by the exact name install.sh gives them). Right after taking the
+  app's path. It checks ownership and the bundle identifier before
+  moving the backup. Stopped installers' staging directories are removed
+  only when empty after cleaning recognized bundles. Right after taking the
   lock it checks the sudoers rule again with `sudo -n -l` for each of the
   four commands and stops if it no longer holds: an uninstall.sh that took
   the lock first removes the rule and leaves no journal, so the recovery
@@ -1077,10 +1081,11 @@ Backstop, independent of the app:
   bundle's sealed backstop.sh only after `codesign --verify --strict`
   passes on the bundle (a bounded call, like its other calls under the
   lock). Once recovery is confirmed and print confirms the agent unloaded,
-  it removes the bundle and install.sh's leftovers beside it, by their exact
-  names: `.Insomnia.app.previous`, and `.Insomnia.app.staging.<pid>.<six
-  letters and digits>` directories whose run `kill -0` reports gone (a live
-  run's stays). Symlinks and other names are left. With the agent plist go
+  it removes the app and `.Insomnia.app.previous` only after checking
+  the current user's ownership and bundle ID `com.kgarg.insomnia`.
+  Inside a stopped installer's `.Insomnia.app.staging.<pid>.<six letters
+  and digits>` directory it removes only recognized bundles and leaves
+  unrelated files in place. With the agent plist go
   the candidate plists install.sh and the app stage it from
   (`com.insomnia.backstop.candidate-*` in `.com.insomnia.backstop.staging`
   and, from older builds, in the LaunchAgents directory). Cleanup accepts
@@ -1214,14 +1219,12 @@ Backstop, independent of the app:
   fill the log. The backstop logs them once, when it removes a session or
   undoes something else. Uninstall must preserve recovery tools
   and state when restoration is incomplete, including saved audio. It runs
-  the checkout's backstop only when the installed app declares the
-  `InsomniaResumeFrozenVersion` that backstop speaks; otherwise it runs the
-  backstop installed with that app, when there is one: the copy sealed in
-  its bundle, once `codesign --verify --strict` passes, else the writable
-  copy older installs left in Application Support. With no installed copy
-  it runs the checkout's backstop anyway, which keeps the entries that
-  need the binary without running it, so uninstall stops before removing
-  anything.
+  the trusted checkout's backstop when the installed app declares a
+  compatible `InsomniaResumeFrozenVersion`. Otherwise it prefers the sealed
+  copy after `codesign --verify --strict`. If no sealed copy exists, the
+  checkout can still recover legacy entries and keeps those requiring an
+  unavailable binary. An unresolved entry or lack of a trusted script
+  stops removal. The writable Application Support copy is never executed.
 - The shell does not restore display or keyboard brightness either; both stay
   in the journal for the app. One flagged `displayRestoreRefused` or
   `keyboardRestoreRefused` is kept but does not make the journal dirty, so

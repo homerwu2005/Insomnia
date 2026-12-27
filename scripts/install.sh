@@ -2,7 +2,7 @@
 # Install Insomnia: put Insomnia.app (with backstop.sh sealed inside it) in
 # ~/Applications, install the LaunchAgent that verifies the bundle and runs
 # that script, and write the sudoers rule. Idempotent; asks for sudo once (for
-# /etc/sudoers.d/insomnia), before anything of a previous install is touched.
+# /etc/sudoers.d/insomnia-<uid>), before anything of a previous install is touched.
 # The bundle and the LaunchAgent are replaced together, in one locked step
 # (the agent pins one build, so the two must match at every moment), and a
 # run that stops after that step began puts the previous bundle back. Not
@@ -86,7 +86,7 @@ LOG_DIR="$HOME/Library/Logs/Insomnia"
 LAUNCH_AGENTS="$HOME/Library/LaunchAgents"
 LABEL="com.insomnia.backstop"
 PLIST="$LAUNCH_AGENTS/$LABEL.plist"
-SUDOERS=/etc/sudoers.d/insomnia
+LEGACY_SUDOERS=/etc/sudoers.d/insomnia
 # The real uid, not the inherited USER or LOGNAME: either variable is
 # caller-controlled and can hold arbitrary sudoers syntax or newlines.
 UID_NUM="$("$ID" -ru)"
@@ -94,6 +94,7 @@ if [[ ! "$UID_NUM" =~ ^[0-9]+$ ]]; then
   echo "could not read a numeric uid from '$ID -ru' ('${UID_NUM:-<none>}'); refusing to write a sudoers rule. Nothing was changed." >&2
   exit 1
 fi
+SUDOERS="$LEGACY_SUDOERS-$UID_NUM"
 # The per-user layout and the LaunchAgent GUI domain come from this user's
 # HOME and uid. Running the installer itself as root (for example with
 # `sudo ./scripts/install.sh`) installs for root instead of the desktop user
@@ -395,13 +396,45 @@ cleanup() {
     "$RMDIR" "$WORK" 2>/dev/null || true
   fi
 }
+# Scripts also ship independently. Identify a bundle on disk separately
+# from any running process. Never traverse a linked bundle or metadata path.
+owned_bundle() {
+  local bundle="$1" info="$1/Contents/Info.plist" id
+  [[ ! -L "$bundle" && -d "$bundle" && -O "$bundle" &&
+     ! -L "$bundle/Contents" && -d "$bundle/Contents" && -O "$bundle/Contents" &&
+     ! -L "$info" && -f "$info" && -O "$info" &&
+     "$(/usr/bin/stat -f %l "$info")" == 1 ]] || return 1
+  id="$("$PLUTIL" -extract CFBundleIdentifier raw -o - "$info" 2>/dev/null && printf .)" || return 1
+  [[ "$id" == "$BUNDLE_ID"$'\n'. ]]
+}
+
+check_bundle_paths() {
+  local path
+  for path in "$APP" "$PREVIOUS_APP"; do
+    if [[ -L "$path" || -e "$path" ]] && ! owned_bundle "$path"; then
+      echo "Refusing to replace or remove an unrecognized or unsafe bundle at $path. Expected $BUNDLE_ID." >&2
+      exit 1
+    fi
+  done
+}
+
+# A stopped installer may have left an unrelated file in its staging
+# directory. Remove only recognized bundles and then an empty directory.
+clean_stage() {
+  local dir="$1" bundle
+  [[ ! -L "$dir" && -d "$dir" && -O "$dir" ]] || return 0
+  for bundle in "$dir/Insomnia.app" "$dir/Interrupted.app"; do
+    if owned_bundle "$bundle"; then "$RM" -rf "$bundle"; fi
+  done
+  "$RMDIR" "$dir" 2>/dev/null || true
+}
+
+check_bundle_paths
+
 trap cleanup EXIT
 # Scratch space for bounded(): this run's own directory, emptied on exit.
 WORK="$("$MKTEMP" -d "${TMPDIR:-/tmp}/insomnia-install.XXXXXX")"
 
-# 1. The bundle to install ---------------------------------------------------
-#    Built or verified before the password prompt: nothing on the machine has
-#    changed when this step fails.
 # 1. The bundle to install ---------------------------------------------------
 #    Built before the password prompt: nothing on the machine has changed when
 #    this step fails.
@@ -437,9 +470,35 @@ SUDOERS_ROOT_PROGRAM='
     "$2" -f "$tmp"
     exit 1
   fi
+  # Never overwrite a foreign or edited per-user rule.
+  if [ -L "$5" ] || { [ -e "$5" ] && {
+    [ ! -f "$5" ] || [ ! -O "$5" ] || [ "$(/usr/bin/stat -f %l "$5")" != 1 ] ||
+    ! /usr/bin/cmp -s "$tmp" "$5"
+  }; }; then
+    echo "Refusing to overwrite an unexpected sudoers file at $5" >&2
+    "$2" -f "$tmp"
+    exit 1
+  fi
   if ! "$4" -m 0440 -o root -g wheel "$tmp" "$5"; then
     "$2" -f "$tmp"
     exit 1
+  fi
+  # Migrate only an identical grant after verifying the new file.
+  if ! /usr/bin/cmp -s "$tmp" "$5"; then
+    "$2" -f "$tmp"
+    exit 1
+  fi
+  matches_legacy() {
+    /usr/bin/cmp -s "$tmp" "$6" && return 0
+    # Early releases wrote the account short name. Derive it from the
+    # real UID and compare the entire file without trusting USER.
+    name="$(/usr/bin/id -un "$7")" || return 1
+    case "$name" in ""|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+    /usr/bin/sed "2,5s/^#$7 /$name /" "$tmp" | /usr/bin/cmp -s - "$6"
+  }
+  if [ ! -L "$6" ] && [ -f "$6" ] && [ -O "$6" ] &&
+     [ "$(/usr/bin/stat -f %l "$6")" = 1 ] && matches_legacy "$@"; then
+    "$2" -f "$6" || { "$2" -f "$tmp"; exit 1; }
   fi
   "$2" -f "$tmp"
 '
@@ -449,10 +508,10 @@ if {
   printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0\n' "$UID_NUM"
   printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 1\n' "$UID_NUM"
   printf '#%s ALL=(root) NOPASSWD: /usr/bin/pmset -b lowpowermode 0\n' "$UID_NUM"
-} | "$SUDO" /bin/sh -c "$SUDOERS_ROOT_PROGRAM" sh "$MKTEMP" "$RM" "$VISUDO" "$INSTALL" "$SUDOERS"; then
+} | "$SUDO" /bin/sh -c "$SUDOERS_ROOT_PROGRAM" sh "$MKTEMP" "$RM" "$VISUDO" "$INSTALL" "$SUDOERS" "$LEGACY_SUDOERS" "$UID_NUM"; then
   :
 else
-  echo "sudoers file failed validation (or sudo did not authenticate); not installed. Nothing was changed." >&2
+  echo "sudoers file failed validation, authentication or migration. Check the rule before retrying." >&2
   exit 1
 fi
 # The backstop cannot undo anything without the rule, so stop here. Checked
@@ -708,6 +767,7 @@ fi
 # bundle back when nothing is at $APP, and removing the staging directories
 # of runs that are gone. A job only ever pins $APP, never a path inside a
 # staging directory.
+check_bundle_paths
 # Only a real directory is a previous bundle: a symlink there (even one
 # pointing at a directory) belongs to someone else and must not be moved,
 # codesigned or deleted.
@@ -747,7 +807,7 @@ for dir in "$APP_DIR"/.Insomnia.app.staging.*; do
   if staging_owner_alive "${BASH_REMATCH[1]}"; then
     continue
   fi
-  "$RM" -rf "$dir"
+  clean_stage "$dir"
 done
 
 # Whether the plist on disk, the one launchd loads at the next login, pins
@@ -949,6 +1009,7 @@ FAIL
   else
     # $APP is what the plist pins (the interrupted run got as far as
     # publishing it), or nothing pins either: the set-aside copy is spare.
+    check_bundle_paths
     "$RM" -rf "$PREVIOUS_APP"
     echo "removed the bundle an interrupted run had set aside; $APP stays"
   fi
@@ -1084,6 +1145,7 @@ fi
 # no agent is ever loaded against the other build's bundle, and any job
 # loaded after the swap is this run's. On failure that job is unloaded
 # (print confirms it) before the swap is undone and anything is reloaded.
+check_bundle_paths
 bounded "$LAUNCHCTL" bootout "gui/$UID_NUM/$LABEL" || true
 # Confirm absence unconditionally: even when `before` said no, a job that
 # appeared since then or an `unknown` print after the bootout must stop the
@@ -1156,7 +1218,7 @@ fi
 if (( published )); then
   echo "LaunchAgent $LABEL loaded (launchctl print confirms); $PLIST published"
   if (( set_aside )); then
-    if "$RM" -rf "$PREVIOUS_APP"; then
+    if owned_bundle "$PREVIOUS_APP" && "$RM" -rf "$PREVIOUS_APP"; then
       echo "replaced the previous $APP"
     else
       echo "replaced the previous $APP, but its copy at $PREVIOUS_APP could not be removed; the next run of this script removes it" >&2

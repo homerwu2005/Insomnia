@@ -48,7 +48,7 @@ the Command Line Tools or Xcode removes them too.
 | `~/Library/Application Support/Insomnia/` | Configuration and the session/recovery journals |
 | `~/Library/LaunchAgents/com.insomnia.backstop.plist` | Per-user recovery agent: verifies the app's code signature, then runs the sealed `backstop.sh` |
 | `~/Library/Logs/Insomnia/` | `insomnia.log` and `handoffs.log`, rotation after 1 MiB with one older copy as `.1`. Symlinked logs are skipped |
-| `/etc/sudoers.d/insomnia` | Permission for the four commands below |
+| `/etc/sudoers.d/insomnia-<uid>` | Permission for the four commands below |
 
 ```text
 /usr/bin/pmset -a disablesleep 1
@@ -56,6 +56,16 @@ the Command Line Tools or Xcode removes them too.
 /usr/bin/pmset -b lowpowermode 1
 /usr/bin/pmset -b lowpowermode 0
 ```
+
+The installer substitutes your numeric user ID for `<uid>`. Each account
+has its own rule. After installing and comparing the new file, the installer
+removes the old shared `/etc/sudoers.d/insomnia` only if it matches your
+four-command grant byte for byte, using either your numeric UID or the
+short account name macOS reports for it. It preserves another user's legacy
+grant. An unexpected
+file at your new rule path stops installation. The underlying sleep and
+Low Power Mode settings still apply to the whole Mac. Avoid overlapping
+sessions across user accounts.
 
 The grant is available to other processes running as your user. Insomnia is not
 sandboxed. The installer uses sudo for administrator authorization. Insomnia
@@ -110,6 +120,13 @@ four `pmset` commands itself.
 
 ## Upgrades
 
+Before replacing or deleting an existing app or its backup, both scripts
+check that the bundle, `Contents` and `Info.plist` belong to the current
+user and are not symbolic links. The identifier must be
+`com.kgarg.insomnia`. If another application occupies the path, move it
+to a separate location before rerunning the script. Check the identity of
+any backup before moving it.
+
 An upgrade is a new checkout of the source with `./scripts/install.sh` run
 again. It asks the running app to quit and stops if it refuses. The new
 bundle is built in a staging directory next to the app and moved into place in
@@ -148,7 +165,9 @@ installer prints its pid.
 
 ## Uninstall
 
-From your checkout:
+Run the script from a trusted checkout as your desktop user. Both
+scripts reject a real or effective root user ID. Let the script request
+administrator authorization when it needs to manage the rule.
 
 ```bash
 ./scripts/uninstall.sh
@@ -158,12 +177,20 @@ From your checkout:
 
 The uninstaller requests cleanup before removing the app, agent, and sudoers
 rule. If recovery is incomplete or the app refuses to quit, it stops; resolve
-the reported problem and retry. With the app it removes what an interrupted
-install left beside it: `~/Applications/.Insomnia.app.previous`, and
-`.Insomnia.app.staging.*` directories of installs that are no longer running.
-Nothing else in `~/Applications` is touched. Purge removes owned files, not arbitrary
-directory contents. A small shared lock file is retained to keep concurrent
-recovery operations coordinated.
+the reported problem and retry. It removes a recognized backup at
+`~/Applications/.Insomnia.app.previous`. In a stopped installer's staging
+directory it removes only recognized app bundles and leaves unrelated
+files in place. It removes the directory only when empty. The recovery
+lock file stays in place to coordinate concurrent operations.
+
+The app and agent are removed before the permission cleanup. If the script can
+confirm that the directory or both rule files are absent, no password is
+needed. Otherwise the script asks sudo to check the exact grants and verify
+removal of yours. Another account's recognized legacy rule stays in place.
+An edited rule, failed authorization, timeout or unconfirmed removal stops
+the uninstall before purging settings or logs. Check the paths in the
+diagnostic and rerun from the checkout even if the app is already gone.
+Never delete another user's rule.
 
 Kong's Insomnia API client also runs a process named `Insomnia`. The
 installer and the uninstaller tell it apart by checking the code signature
