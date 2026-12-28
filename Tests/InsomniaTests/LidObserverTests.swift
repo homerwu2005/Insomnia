@@ -653,3 +653,24 @@ private final class CountedLid {
         self.reading = reading
     }
 }
+
+extension LidObserverTests {
+    func testDeferredReplayRequiresFreshReadingAndYieldsToNewerEvent() async {
+        let observer = makeObserver()
+        defer { observer.stop() }
+        observer.seed(closed: false)
+        reading = nil
+        observer.whenSettled(requireReading: true, waiter())
+        XCTAssertTrue(events.isEmpty)
+        reading = .closedDisplaysUnknown
+        observer.handleInterest()
+        XCTAssertTrue(events.isEmpty)
+        reading = .closed
+        await waitUntil("new close replaces deferred open") { events == ["change true", "settled true"] }
+        reading = nil
+        observer.whenSettled(requireReading: true, waiter())
+        reading = .closed
+        await waitUntil("same state authorizes deferred close") { events.last == "settled false" }
+        XCTAssertEqual(events.count, 3)
+    }
+}

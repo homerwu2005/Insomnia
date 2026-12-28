@@ -1,9 +1,10 @@
 import Foundation
 
-/// An active keep-awake session. `endsAt` is the only thing that keeps sleep
-/// disabled; everything else is bookkeeping.
+/// Published only after the backstop is armed and sleep has been disabled.
+/// Earlier builds published before starting and cannot attest to ownership.
 struct Session: Codable, Equatable, Sendable {
     let id: UUID?
+    var sleepClaim = false
     var startedAt: Date
     var endsAt: Date
 
@@ -15,11 +16,17 @@ struct Session: Codable, Equatable, Sendable {
 
     // Installed recovery agents require this array and reject malformed entries.
     // Validate old records without retaining history, and keep new files readable.
-    private enum CodingKeys: CodingKey { case id, startedAt, endsAt, extensions }
+    private enum CodingKeys: CodingKey { case id, sleepClaim, startedAt, endsAt, extensions }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = values.contains(.id) ? try values.decode(UUID.self, forKey: .id) : nil
+        if values.contains(.sleepClaim) {
+            sleepClaim = try values.decode(Bool.self, forKey: .sleepClaim)
+            guard sleepClaim, id != nil else {
+                throw DecodingError.dataCorruptedError(forKey: .sleepClaim, in: values, debugDescription: "Invalid sleep claim")
+            }
+        }
         startedAt = try values.decode(Date.self, forKey: .startedAt)
         endsAt = try values.decode(Date.self, forKey: .endsAt)
         var history = try values.nestedUnkeyedContainer(forKey: .extensions)
@@ -34,6 +41,7 @@ struct Session: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encodeIfPresent(id, forKey: .id)
+        if sleepClaim { try values.encode(true, forKey: .sleepClaim) }
         try values.encode(startedAt, forKey: .startedAt)
         try values.encode(endsAt, forKey: .endsAt)
         try values.encode([TimeInterval](), forKey: .extensions)

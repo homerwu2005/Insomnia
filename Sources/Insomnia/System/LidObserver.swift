@@ -73,6 +73,7 @@ final class LidObserver {
     private var pending: Bool?
     private var debounceTimer: Timer?
     private var settledWaiter: ((Bool) -> Void)?
+    private var needsFreshReading = false
     /// The lid reads closed and its display list cannot be read: logged
     /// once when that starts and once when it ends.
     private var displaysUnknown = false
@@ -93,9 +94,15 @@ final class LidObserver {
     /// `read` and `debounce` are injectable for tests; the app uses the
     /// registry and the 2 s debounce.
     init(read: @escaping () -> LidReading? = LidObserver.readLid, debounce: TimeInterval = LidObserver.debounce,
-         register: (() -> Bool)? = nil) {
+         register: (() -> Bool)? = nil, physicalOnly: Bool = false) {
         self.register = register
-        self.read = read
+        // Workday eligibility follows the hinge even at a desk, including
+        // when macOS cannot enumerate external displays.
+        if physicalOnly {
+            self.read = { read().map { $0 == .open ? .open : .closed } }
+        } else {
+            self.read = read
+        }
         self.debounce = debounce
     }
 
@@ -237,6 +244,7 @@ final class LidObserver {
         debounceTimer = nil
         pending = nil
         settledWaiter = nil
+        needsFreshReading = false
         retryTimer?.invalidate()
         retryTimer = nil
         displaysUnknown = false
@@ -271,12 +279,17 @@ final class LidObserver {
     /// acts on the lid state waits here so it never acts on the state a
     /// pending change is about to replace. One waiter at a time: a newer
     /// one replaces it. `stop` drops it.
-    func whenSettled(_ body: @escaping (_ delivered: Bool) -> Void) {
-        guard pending != nil else {
-            body(false)
-            return
-        }
+    func whenSettled(requireReading: Bool = false, _ body: @escaping (_ delivered: Bool) -> Void) {
         settledWaiter = body
+        needsFreshReading = requireReading
+        if requireReading {
+            // A deferred action may outlive its original hinge event.
+            // Keep the waiter across unknown samples until a fresh reading
+            // confirms the target or the observer delivers its replacement.
+            handleInterest()
+        } else if pending == nil {
+            settled(delivered: false)
+        }
     }
 
     /// Any message from IOPMrootDomain, or a change of screens: re-read and
@@ -412,7 +425,7 @@ final class LidObserver {
 
     /// Drops a change waiting out the debounce and tells the waiter.
     private func dropPending() {
-        guard pending != nil else { return }
+        guard pending != nil || needsFreshReading else { return }
         pending = nil
         debounceTimer?.invalidate()
         debounceTimer = nil
@@ -424,6 +437,8 @@ final class LidObserver {
     }
 
     private func settled(delivered: Bool) {
+        guard !needsFreshReading || !displaysUnknown else { return }
+        needsFreshReading = false
         let waiter = settledWaiter
         settledWaiter = nil
         waiter?(delivered)

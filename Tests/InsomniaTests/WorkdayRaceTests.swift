@@ -578,3 +578,35 @@ extension WorkdayRaceTests {
         await m.end(reason: .user)
     }
 }
+
+extension WorkdayRaceTests {
+    func testPhysicalOpenAtDeskStartsTodaysWorkday() async throws {
+        let h = Harness(now: Self.monday(7).addingTimeInterval(-300))
+        defer { h.home.destroy() }
+        let observer = LidObserver(read: {
+            h.clamshell.closed.map { $0 ? .closedAtDesk : .open }
+        }, debounce: 0.01, register: { true }, physicalOnly: true)
+        defer { observer.stop() }
+        let manager = h.makeManager(workdayTimeZone: { Self.workdayZone }, workdayWatcher: observer)
+        manager.updateConfig { $0.defaultEndsWorkday = true }
+        manager.startWorkdayMode()
+        h.clamshell.closed = true
+        h.clamshell.atDesk = true
+        observer.handleInterest()
+        let settled = expectation(description: "physical close at desk")
+        observer.whenSettled { delivered in
+            XCTAssertTrue(delivered)
+            settled.fulfill()
+        }
+        await fulfillment(of: [settled], timeout: 2)
+        h.clock.now = Self.monday(7).addingTimeInterval(300)
+        manager.evaluateWorkdayMode()
+        XCTAssertNil(manager.session)
+        h.clamshell.closed = false
+        observer.handleInterest()
+        let active = await waitUntil { manager.isActive }
+        XCTAssertTrue(active)
+        XCTAssertEqual(manager.session?.endsAt, Self.monday(19))
+        await manager.end(reason: .user)
+    }
+}

@@ -658,8 +658,8 @@ final class LidActionsTests: XCTestCase {
         await actions.onOpen()
 
         let held = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
-        defer { held.release() }
         await actions.onClose()
+        held.release() // The second write now validates ownership under this lock.
 
         for _ in 0..<300 where h.display.sets.count < 3 || h.keyboard.sets.count < 3 {
             try await Task.sleep(for: .milliseconds(10))
@@ -1754,10 +1754,14 @@ final class LidActionsTests: XCTestCase {
         await first.stopWaitingForOutput(stale)
 
         XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs, [later])
-        XCTAssertTrue(logText().contains("stop waiting for saved output not done: the menu item was for an earlier save"), logText())
-        XCTAssertEqual(first.outputsWaitingForRestore, [later], "the menu now shows the later save")
-
         await first.stopWaitingForOutput(later)
+        XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs, [later], "even a fresh item gives the old manager no authority")
+        await secondActions.onOpen()
+        await second.stopWaitingForOutput(stale)
+        XCTAssertTrue(logText().contains("stop waiting for saved output not done: the menu item was for an earlier save"), logText())
+        XCTAssertEqual(second.outputsWaitingForRestore, [later])
+
+        await second.stopWaitingForOutput(later)
 
         XCTAssertEqual(try h.store.loadState()?.savedAudioOutputs, [])
     }
@@ -2608,5 +2612,64 @@ extension LidActionsTests {
         XCTAssertEqual(h.procs.suspendedExpectedParents.first?[101], 100)
         XCTAssertEqual(h.procs.suspendedExpectedParents.first?[102], 100)
         await m.end(reason: .user)
+    }
+}
+
+extension LidActionsTests {
+    func testLidChangesRetryAfterTransientRecordErrorsWithoutRelocking() async throws {
+        let (m, actions) = await make()
+        m.config.lockScreenOnLidClose = true
+        await m.start(duration: 3600)
+        var replay: Task<Void, Never>?
+        var closed = true
+        m.resyncAfterCommand = { retry in
+            guard retry else { return }
+            replay = Task {
+                if closed { await actions.onClose(event: actions.lidEventArrived()) }
+                else { await actions.onOpen() }
+            }
+        }
+        let file = h.home.paths.sessionFile
+        let session = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        await actions.onClose()
+        XCTAssertTrue(m.lidEventDeferred)
+        XCTAssertTrue(h.display.sets.isEmpty)
+        try session.write(to: file)
+        await m.checkSleepHeld()
+        await replay?.value
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertEqual(h.display.sets, [0])
+        XCTAssertFalse(m.lidEventDeferred)
+
+        closed = false
+        let journal = try Data(contentsOf: h.home.paths.stateFile)
+        try Data("{".utf8).write(to: h.home.paths.stateFile)
+        await actions.onOpen()
+        XCTAssertTrue(m.lidEventDeferred)
+        XCTAssertTrue(h.procs.resumed.isEmpty)
+        try journal.write(to: h.home.paths.stateFile)
+        await m.checkSleepHeld()
+        await replay?.value
+        XCTAssertFalse(m.lidEventDeferred)
+        XCTAssertEqual(h.procs.resumed, [[100, 101, 102]])
+        XCTAssertNil(m.lastError, "the temporary journal warning should clear on recovery")
+        XCTAssertEqual(locker.calls, 1)
+        await m.end(reason: .user)
+    }
+}
+
+extension LidActionsTests {
+    func testDelayedBrightnessDoesNotCrossSessionBoundary() async throws {
+        let (manager, actions) = await make(reassertDelay: .milliseconds(80))
+        await manager.start(duration: 3600)
+        await actions.onClose()
+        await actions.onOpen()
+        let previous = try XCTUnwrap(h.store.loadSession())
+        try h.store.saveSession(Session(startedAt: previous.startedAt, endsAt: previous.endsAt, id: UUID()))
+        try await Task.sleep(for: .milliseconds(250))
+        await manager.waitForQueuedWork()
+        XCTAssertEqual(h.display.sets, [0, 0.7])
+        XCTAssertEqual(h.keyboard.sets, [0, 0.5])
     }
 }

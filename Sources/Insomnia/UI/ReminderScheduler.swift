@@ -14,9 +14,13 @@ final class ReminderScheduler {
     private(set) var scheduledFor: Date?
     private var authorizationRequested = false
     private let currentDeadline: () -> Date?
+    private let candidate: () -> Session?
+    private var scheduledSession: Session?
+    private var delivered: Session?
     private(set) var generation: UInt64 = 0
 
-    init(currentDeadline: @escaping () -> Date?) {
+    init(candidate: @escaping () -> Session? = { nil }, currentDeadline: @escaping () -> Date?) {
+        self.candidate = candidate
         self.currentDeadline = currentDeadline
     }
 
@@ -40,14 +44,23 @@ final class ReminderScheduler {
             return
         }
         let fireAt = endsAt.addingTimeInterval(-Self.lead)
-        if scheduledFor == fireAt { return }
+        let target = candidate()
+        if scheduledFor == fireAt && scheduledSession == target { return }
         cancel()
+        if let target, delivered == target { return }
         guard fireAt > Date() else {
             // Less than five minutes to go: nothing to remind about.
             return
         }
+        scheduledSession = target
+        scheduledFor = fireAt
+        schedule(at: fireAt, endsAt: endsAt)
+        requestAuthorizationIfNeeded()
+    }
+
+    private func schedule(at date: Date, endsAt: Date) {
         let token = generation
-        let t = Timer(fire: fireAt, interval: 0, repeats: false) { [weak self] _ in
+        let t = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.consume(token, endsAt: endsAt, now: Date()) else { return }
                 self.fire(endsAt: endsAt)
@@ -56,8 +69,6 @@ final class ReminderScheduler {
         t.tolerance = 5
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        scheduledFor = fireAt
-        requestAuthorizationIfNeeded()
     }
 
     func cancel() {
@@ -65,19 +76,33 @@ final class ReminderScheduler {
         timer?.invalidate()
         timer = nil
         scheduledFor = nil
+        scheduledSession = nil
     }
 
     /// An invalidated timer may already have queued a main-actor task.
     /// After waking, only announce "5 minutes" during that minute.
     func consume(_ token: UInt64, endsAt: Date, now: Date) -> Bool {
         guard token == generation, let fireAt = scheduledFor else { return false }
+        let target = scheduledSession
         cancel()
-        guard currentDeadline() == endsAt else { return false }
+        guard now < endsAt, now.timeIntervalSince(fireAt) < 60,
+              candidate() == target else { return false }
+        let confirmed = currentDeadline()
         if now < fireAt {
             sync(endsAt: endsAt)
             return false
         }
-        return now < endsAt && now.timeIntervalSince(fireAt) < 60
+        // Only an already armed reminder for this exact session can retry.
+        // Keep its original due time so retries never extend the window.
+        if confirmed == nil, let target {
+            scheduledSession = target
+            scheduledFor = fireAt
+            schedule(at: now.addingTimeInterval(3), endsAt: endsAt)
+            return false
+        }
+        guard confirmed == endsAt else { return false }
+        delivered = target
+        return true
     }
 
     private func fire(endsAt: Date) {

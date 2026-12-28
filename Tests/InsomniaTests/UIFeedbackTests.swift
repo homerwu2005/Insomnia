@@ -276,3 +276,61 @@ final class UIFeedbackTests: XCTestCase {
         }
     }
 }
+
+extension UIFeedbackTests {
+    func testDoubleClickDuringLaunchRecoveryResumesSavedSession() async throws {
+        let h = Harness(now: Date())
+        defer { h.home.destroy() }
+        let first = h.makeManager()
+        await first.start(duration: 3600)
+        let lock = try XCTUnwrap(RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        let manager = h.makeManager(lockTimeout: 0.03)
+        manager.config.doubleClickToggles = true
+        manager.config.sessionSounds = true
+        let recorder = CueRecorder()
+        let controller = recorder.controller(manager)
+        await manager.reconcile()
+        XCTAssertEqual(manager.commandStatus, "recovery pending")
+        lock.release()
+        XCTAssertTrue(controller.iconDoubleTapped())
+        await controller.sessionRequest?.value
+        let saved = try XCTUnwrap(h.store.loadSession())
+        XCTAssertTrue(try XCTUnwrap(manager.session).matches(saved))
+        XCTAssertEqual(manager.sessionPhase, .running)
+        XCTAssertTrue(recorder.cues.isEmpty, "resuming the existing session must not play a start or end cue")
+        XCTAssertFalse(h.guardFake.calls.contains("disablesleep 0"))
+        await manager.end(reason: .user)
+    }
+
+    func testDueReminderRetriesOnlyForOriginalSessionWithinItsMinute() async throws {
+        let h = Harness(now: Date())
+        defer { h.home.destroy() }
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let end = try XCTUnwrap(m.reminderDeadline)
+        let due = end.addingTimeInterval(-ReminderScheduler.lead)
+        let reminder = ReminderScheduler(candidate: { m.reminderCandidate }) { m.reminderDeadline }
+        reminder.sync(endsAt: end)
+        let original = reminder.generation
+        let file = h.home.paths.sessionFile
+        let data = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        XCTAssertFalse(reminder.consume(original, endsAt: end, now: due))
+        XCTAssertEqual(reminder.scheduledFor, due)
+        let retry = reminder.generation
+        try data.write(to: file)
+        XCTAssertTrue(reminder.consume(retry, endsAt: end, now: due.addingTimeInterval(4)))
+        XCTAssertFalse(reminder.consume(retry, endsAt: end, now: due.addingTimeInterval(6)))
+        reminder.sync(endsAt: end)
+        XCTAssertNil(reminder.scheduledFor)
+
+        let replaced = ReminderScheduler(candidate: { m.reminderCandidate }) { m.reminderDeadline }
+        replaced.sync(endsAt: end)
+        let saved = try XCTUnwrap(h.store.loadSession())
+        try h.store.saveSession(Session(startedAt: saved.startedAt, endsAt: saved.endsAt, id: UUID()))
+        XCTAssertFalse(replaced.consume(replaced.generation, endsAt: end, now: due))
+        XCTAssertNil(replaced.scheduledFor)
+        try data.write(to: file)
+        await m.end(reason: .user)
+    }
+}

@@ -8,6 +8,35 @@ attempts to undo them. An independent `launchd` agent checks every minute and
 can attempt recovery after the app exits unexpectedly, once the saved deadline
 has passed. It leaves a valid, unexpired session alone.
 
+### Starting and recovering a session
+
+The live name `session.json` commits a start. While holding the recovery
+lock the app arms the agent, records the sleep change in `state.json`,
+disables sleep and checks the result. It publishes the live name last,
+after checking the deadline and any cancellation. Both the CLI and older
+recovery agents understand this ordering.
+
+| Records under the lock | Recovery decision |
+|---|---|
+| No session, no pending entries | Idle |
+| Journal entries without a live session | Undo pending changes, including an interrupted start |
+| Committed, live session | Resume in the app, leave running in the agent |
+| Expired, invalid or retired session | Retire the live name and finish recovery |
+| Temporarily blocked startup check | Show **Recovery pending** in the menu and `recovery pending` in the CLI. Retry the check |
+
+If the journal disappears during a session, the app checks the session
+identity under the lock before restoring the last saved snapshot. It
+checks for loss at the periodic sleep check and at the start of a recovery
+transaction, including End. A failed write blocks completion. A damaged
+or inaccessible journal stays in place.
+
+After a crash, the only remaining evidence may be a valid session UUID
+and its `sleepClaim` flag. When recovery is due, the app or agent first
+writes a sleep entry and then retires the session. The flag alone cannot
+recover lost device settings, process identities or app preferences.
+Review those manually if the journal was lost. Legacy sessions have no
+such flag. The agent never infers ownership from their deadlines alone.
+
 The app and agent reject a saved session if its end is at or before its
 start, its duration exceeds 365 days, or its start is more than five
 minutes ahead of the local clock. Both compare whole seconds against the
@@ -24,7 +53,10 @@ session services and restores only outstanding journal entries. A failed
 file lookup alone does not establish that the file is gone. During a read
 failure, new session mutations and reminders are blocked. The existing
 display assertion retains its timeout. The next successful recheck of the
-same live session refreshes the assertion and reminder schedule.
+same live session refreshes the assertion and reminder schedule. An
+already scheduled five-minute reminder retries an unavailable session
+read every three seconds for the remainder of its original minute. An
+end request or replacement session cancels it.
 
 Only one GUI can use a support directory. The recovery agent and command
 line still run independently. A new session gets a UUID. If an old end
@@ -61,8 +93,10 @@ The app can learn about an agent cleanup after a lid or battery event
 has already arrived. Before a new lid action, a session power change or a
 sleep reassertion, it checks the saved start and deadline under the lock
 against the running session at whole-second precision. A missing, replaced,
-retired or unreadable session cannot authorize these changes. Undo still
-uses the journal. A warning about lost sleep protection can be shown even
+retired or unreadable session cannot authorize these changes. The same
+check protects queued lid undo, audio reconnects, delayed brightness
+writes and changes to Low Power Mode. The end and launch recovery paths
+can still undo outstanding entries after retiring the session. A warning about lost sleep protection can be shown even
 when a busy lock prevents the corrective write.
 
 A configured screen lock runs when the lid observer accepts a close.

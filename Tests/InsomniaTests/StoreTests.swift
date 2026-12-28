@@ -763,9 +763,9 @@ final class StoreTests: XCTestCase {
                 }
             }
             switch file {
-            case home.paths.configFile: try expectRefusal { _ = try store.loadConfig() }
-            case home.paths.sessionFile: try expectRefusal { _ = try store.loadSession() }
-            default: try expectRefusal { _ = try store.loadState() }
+            case home.paths.configFile: expectRefusal { _ = try store.loadConfig() }
+            case home.paths.sessionFile: expectRefusal { _ = try store.loadSession() }
+            default: expectRefusal { _ = try store.loadState() }
             }
 
             XCTAssertEqual(fileType(file), S_IFLNK, "the link was replaced")

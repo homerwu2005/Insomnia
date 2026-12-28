@@ -73,7 +73,13 @@ app will keep working while the lid is closed.
 
 Configuration lives in `~/Library/Application Support/Insomnia/config.json`.
 Use Settings for the app's controls; [Config.swift](../Sources/Insomnia/Model/Config.swift)
-defines the full configuration and defaults. If the file cannot be decoded,
+defines the full configuration and defaults. If the file is temporarily
+inaccessible, Insomnia preserves it, blocks edits and retries automatically.
+While the lock preference is unknown, lock the Mac manually. A malformed
+preference or a reset to defaults leaves a review warning until you
+[confirm your choice](lid-close.md#lock-the-screen).
+
+If the file cannot be decoded,
 Insomnia moves it to `config.json.unreadable-<local time>`, tells you where it
 went, and uses defaults; if that move fails, the original is left untouched.
 The app retries a failed move before saving any later change. If a write

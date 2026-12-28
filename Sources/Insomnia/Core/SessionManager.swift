@@ -87,27 +87,13 @@ enum TransactionRefusal: Error, Sendable {
     /// `.lockBusy`, another holder going away will not fix this, so callers
     /// do not schedule an in-process retry.
     case lockUnavailable(String)
-    case journalUnreadable(String)
+    case recordsUnreadable(String)
+    case sessionChanged
     /// A `sudo pmset` from an earlier transaction is still running and holds
     /// the recovery lock (see `EndOutcome`).
     case commandRunning(pid: Int32)
 }
 
-/// Owns the session lifecycle: start / end / reconcile.
-///
-/// Journal-first: every mutation is written to session.json / state.json
-/// *before* the matching side effect, and undo always reads state.json from
-/// disk, never memory (spec section 8 invariants).
-///
-/// One transaction at a time: every operation that reads the journal,
-/// decides, changes the machine and writes the journal runs on a single
-/// queue while holding the cross-process recovery lock shared with
-/// backstop.sh, and starts from the journal as it is on disk at that
-/// moment, never from a copy cached earlier: backstop.sh may have written
-/// it in between. An end requested while a start or Low Power change
-/// is still queued or in flight wins: the older operation abandons itself
-/// before anything irreversible, or leaves its effect journaled for the
-/// end that runs right behind it.
 @MainActor
 protocol WorkdayScheduling: AnyObject {
     func schedule(at date: Date, _ body: @escaping @MainActor () -> Void)
@@ -140,12 +126,52 @@ final class RunLoopWorkdayScheduler: WorkdayScheduling {
     }
 }
 
+/// Serializes lifecycle operations under the recovery lock shared with
+/// backstop.sh. The journal records changes before each effect. Publishing
+/// session.json commits a successful start. Retiring it leaves only undo.
+/// A queued end invalidates starts and power changes still in flight.
 @MainActor
 @Observable
 final class SessionManager {
     private(set) var session: Session?
     private(set) var state: RuntimeState
     private(set) var configSaveError: String?
+    private var settingsUnavailable = false
+    @ObservationIgnored private var configRetry: Task<Void, Never>?
+
+    var lockSettingWarning: String? {
+        if settingsUnavailable {
+            return L10n.tr("Settings unavailable. Retrying automatically. Lock the screen manually.")
+        }
+        guard config.lockSettingNeedsReview == true else { return nil }
+        return L10n.tr("Check Lock the screen in Settings. Automatic locking on lid close could not be confirmed.")
+    }
+
+    @discardableResult
+    func refreshUnavailableSettings() -> Bool {
+        guard settingsUnavailable else { return true }
+        guard let saved = try? store.loadConfig() else { return false }
+        settingsUnavailable = false
+        configRetry?.cancel()
+        configRetry = nil
+        applySavedSettings(saved)
+        syncScreenAwake()
+        if workdayModeEnabled {
+            if config.defaultEndsWorkday { evaluateWorkdayMode() }
+            else { stopWorkdayMode() }
+        }
+        return true
+    }
+
+    private func scheduleConfigRetry() {
+        let delay = max(1, recoveryRetryDelay)
+        configRetry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            if !self.refreshUnavailableSettings() { self.scheduleConfigRetry() }
+        }
+    }
+
     @ObservationIgnored private var configBackupPending = false
     @ObservationIgnored private var legacyBackupPending = false
 
@@ -153,6 +179,7 @@ final class SessionManager {
     /// but the new file is already visible to subsequent readers.
     @discardableResult
     func persistConfig(_ candidate: Config) -> Bool {
+        guard !settingsUnavailable else { return false }
         do {
             if configBackupPending {
                 try store.preservePendingConfig(now: clock())
@@ -185,8 +212,8 @@ final class SessionManager {
     /// than at the next battery, thermal or lid event.
     var config: Config {
         didSet {
-        if config.floorInputs != oldValue.floorInputs { floorInputsChanged?() }
-    }
+            if config.floorInputs != oldValue.floorInputs { floorInputsChanged?() }
+        }
     }
     /// Minute-granularity remaining time for the popover ("2h 14m").
     private(set) var remainingText: String = ""
@@ -283,6 +310,8 @@ final class SessionManager {
     var isEnding: Bool { endsRunning > 0 || pendingEnd != nil }
     var endIsWaiting: Bool { endsRunning == 0 && pendingEnd != nil }
     private var manualStarts = 0
+    private(set) var launchRecoveryPending = false
+    @ObservationIgnored private var checkingLaunch = false
 
     enum SessionPhase: Equatable {
         case idle, starting, running, ending, recoveryPending
@@ -300,6 +329,7 @@ final class SessionManager {
             return scheduledDeadline == nil ? .starting : .running
         }
         if manualStarts > 0 { return .starting }
+        if launchRecoveryPending { return .recoveryPending }
         return .idle
     }
 
@@ -584,6 +614,7 @@ final class SessionManager {
     /// time: the next restore cancels it, and a lid close that darkened
     /// again in the meantime makes it skip (see undoLidActionsInJournal).
     private var reassertTask: Task<Void, Never>?
+    private var reassertGeneration = 0
     /// What the pending re-assert will write, per device, so a new
     /// schedule for one device does not drop the other's second write.
     private var pendingReassert: (display: Float?, keyboard: Float?) = (nil, nil)
@@ -726,9 +757,9 @@ final class SessionManager {
     /// reads open then, and one whose display list cannot be read closed.
     /// Every end clears it.
     @ObservationIgnored private var countdownPaused = false
-    /// Whether the session takes the lid as closed: set when it becomes
-    /// active and by each lid event since. The lid observer starts from it.
-    var lidTakenAsClosed: Bool { countdownPaused }
+    /// The last handled lid state. An unknown reading can keep a close
+    /// awaiting undo while the countdown still runs (e.g. on a desktop).
+    private(set) var lidTakenAsClosed = false
 
     /// Counts end requests. Start and Low Power changes capture it
     /// when requested and compare after each await, so an end that arrived
@@ -755,6 +786,7 @@ final class SessionManager {
     /// Detail of the last unreadable-journal notification, so a journal
     /// that stays broken is announced once, not on every transaction.
     @ObservationIgnored private var announcedCorruption: String?
+    @ObservationIgnored private var journalReadWarning: String?
     /// The end reason whose retry notification was last posted in this run
     /// of retries, so consecutive retries for the same reason announce once
     /// instead of every 30 s. Reset by a successful restore, a fresh end
@@ -787,10 +819,8 @@ final class SessionManager {
     /// That line while it is up, or nil. It says why a clear is owed, not
     /// why a start was refused, so the popover doesn't copy it as one.
     var unclearedEntryLine: String? { uncleared?.message }
-    /// A lid close or open refused while `unfinishedCommand` ran or while
-    /// another holder kept the recovery lock busy. Replayed for the lid's
-    /// latest state once the holder is gone; cleared then, or by a session
-    /// end, which undoes every lid action in the journal.
+    /// A lid transaction waiting for its lock or readable records. The
+    /// next admitted lid event supersedes it. End owns all remaining undo.
     @ObservationIgnored private(set) var lidEventDeferred = false
     /// The settle pass waiting to run again after a busy lock.
     @ObservationIgnored private var settleRetry: Task<Void, Never>?
@@ -914,56 +944,37 @@ final class SessionManager {
         self.state = loadedState ?? .clean
         self.lowPowerWasOurs = loadedState.map { $0.lowPowerSetByUs && !$0.lowPowerClaimFromEarlierBoot(boot: bootSession) } ?? false
         self.lastError = loadError
-        var loadedConfig: Config?
-        var configLoadError: String?
-        var configMovedAside = false
+        self.journalReadWarning = loadError
+        self.config = Config()
         do {
-            loadedConfig = try store.loadConfig()
-        } catch {
-            configLoadError = error.localizedDescription
-            Log.error("config.json: \(configLoadError!)")
+            if let saved = try store.loadConfig() {
+                applySavedSettings(saved)
+            } else {
+                L10n.language = config.language
+                persistConfig(config)
+            }
+        } catch StoreError.corruptConfig {
+            config.lockSettingNeedsReview = true
+            L10n.language = config.language
             do {
                 let aside = try store.moveAsideUnreadableConfig(now: clock())
-                configMovedAside = true
                 let message = L10n.tr("config.json could not be read; %@ keeps the original. Starting with defaults.", aside.lastPathComponent)
                 Log.error("config.json: \(message)")
-                notifier.post(title: Self.configFileTitle, body: message)
+                notifier.post(title: Self.configFileTitle, body: message + " " + (lockSettingWarning ?? ""))
+                persistConfig(config)
             } catch {
                 configBackupPending = true
-                Log.error("config.json: could not move the unreadable file aside (\(error.localizedDescription)); using defaults in memory and leaving the file untouched")
+                Log.error("config.json: could not preserve corrupt settings, leaving the file untouched")
             }
+        } catch {
+            // Permission and I/O failures do not establish corruption.
+            // Never rename the file or allow defaults to overwrite it.
+            L10n.language = config.language
+            settingsUnavailable = true
+            scheduleConfigRetry()
         }
-        if var c = loadedConfig {
-            // Settings keeps the end floor below the Low Power Mode floor; a
-            // hand-edited config.json may not. Fix it here and write it back.
-            var corrections = c.normalizeFloors().map { [$0] } ?? []
-            // Once for a config.json an earlier build saved: written back
-            // with the mark, so a setting the user turns back stays back.
-            let earlierBuild = !c.lidCloseDefaultsApplied
-            let lidClose = c.applyLidCloseDefaults()
-            if earlierBuild {
-                corrections.append("lid-close update: " + (lidClose.map(\.changes) ?? "nothing to change"))
-            }
-            self.config = c
-            L10n.language = config.language
-            self.pendingLidCloseNotice = lidClose
-            legacyBackupPending = c.hasOversizedList
-            if !corrections.isEmpty {
-                let change = corrections.joined(separator: "; ")
-                if persistConfig(c) {
-                    Log.info("config.json: \(change); saved")
-                } else {
-                    Log.error("config.json: \(change); could not save the correction: settings file unchanged")
-                }
-            }
-        } else {
-            // A fresh install gets defaults on disk. A corrupt file whose
-            // original could not be moved aside is never overwritten.
-            self.config = Config()
-            L10n.language = config.language
-            if configLoadError == nil || configMovedAside {
-                persistConfig(self.config)
-            }
+        if let warning = lockSettingWarning, settingsUnavailable || configBackupPending {
+            notifier.post(title: "Insomnia", body: warning)
         }
         do {
             try audio.onDevicesChanged { [weak self] in
@@ -971,6 +982,35 @@ final class SessionManager {
             }
         } catch {
             Log.error("\(error.localizedDescription); an output device still muted from a lid close gets its volume back at the next lid open, session end or launch instead of when it reconnects")
+        }
+    }
+
+    private func applySavedSettings(_ saved: Config) {
+        var c = saved
+        // Settings keeps the end floor below the Low Power Mode floor; a
+        // hand-edited config.json may not. Fix it here and write it back.
+        var corrections = c.normalizeFloors().map { [$0] } ?? []
+        // Once for a config.json an earlier build saved: written back
+        // with the mark, so a setting the user turns back stays back.
+        let earlierBuild = !c.lidCloseDefaultsApplied
+        let lidClose = c.applyLidCloseDefaults()
+        if earlierBuild {
+            corrections.append("lid-close update: " + (lidClose.map(\.changes) ?? "nothing to change"))
+        }
+        self.config = c
+        L10n.language = config.language
+        self.pendingLidCloseNotice = lidClose
+        legacyBackupPending = c.hasOversizedList
+        if !corrections.isEmpty {
+            let change = corrections.joined(separator: "; ")
+            if persistConfig(c) {
+                Log.info("config.json: \(change); saved")
+            } else {
+                Log.error("config.json: \(change); could not save the correction: settings file unchanged")
+            }
+        }
+        if let warning = lockSettingWarning {
+            notifier.post(title: "Insomnia", body: warning)
         }
     }
 
@@ -994,7 +1034,7 @@ final class SessionManager {
             notifier: notifier,
             closedLidSleep: IOKitClosedLidSleep(),
             closedLidWatcher: LidObserver(),
-            workdayLidWatcher: LidObserver(),
+            workdayLidWatcher: LidObserver(physicalOnly: true),
             workdayScheduler: RunLoopWorkdayScheduler()
         )
         let services = AppServices(
@@ -1006,6 +1046,7 @@ final class SessionManager {
             keyboard: keyboard,
             network: NetworkMonitor(paths: paths, notifier: notifier)
         )
+        m.launchRecoveryPending = true
         m.services = services
         services.logStartupSnapshot()
         return m
@@ -1124,9 +1165,19 @@ final class SessionManager {
         await lifecycleTail?.value
     }
 
-    private func exclusive<T: Sendable>(_ what: String, owes deferred: Deferred? = nil, beforeJournal: (@MainActor @Sendable () -> T?)? = nil, _ op: @escaping @MainActor @Sendable () async -> T) async -> Result<T, TransactionRefusal> {
+    // Only lifecycle transitions may adopt or retire the on-disk session.
+    // Other work belongs to the session that queued it, including undo,
+    // journal edits, audio reconnects and low power checks.
+    private enum TransactionScope { case current, lifecycle }
+
+    private func exclusive<T: Sendable>(
+        _ what: String, scope: TransactionScope = .current, owes deferred: Deferred? = nil,
+        beforeJournal: (@MainActor @Sendable () -> T?)? = nil,
+        _ op: @escaping @MainActor @Sendable () async -> T
+    ) async -> Result<T, TransactionRefusal> {
         lifecycleOperations += 1
         defer { lifecycleOperations -= 1 }
+        let expected = session
         let previous = lifecycleTail
         let task = Task<Result<T, TransactionRefusal>, Never> { @MainActor in
             await previous?.value
@@ -1158,10 +1209,7 @@ final class SessionManager {
                     // can replay a lid event for the lid's latest state;
                     // without this flag the event would be dropped instead.
                     // An end is already retried by end() when it sees .locked.
-                    if case .lidEvent? = deferred {
-                        self.lidEventDeferred = true
-                        self.scheduleSettleRetry()
-                    }
+                    self.deferLidIfNeeded(deferred)
                     return .failure(.lockBusy(line))
                 case .open, .lock:
                     // The lock file itself is unusable; no retry can help.
@@ -1177,6 +1225,20 @@ final class SessionManager {
             var lockHandedOver = false
             defer { if !lockHandedOver { handle.release() } }
             if let result = beforeJournal?() { return .success(result) }
+            let disk = self.diskSession()
+            if scope == .current {
+                guard self.session == expected else { return .failure(.sessionChanged) }
+                switch disk {
+                case .matching where expected != nil, .missing where expected == nil:
+                    break
+                case .unavailable:
+                    self.needsDiskRefresh = true
+                    self.deferLidIfNeeded(deferred)
+                    return .failure(.recordsUnreadable("session.json temporarily unavailable"))
+                default:
+                    return .failure(.sessionChanged)
+                }
+            }
             // Nothing else holds the lock, so a command recorded as holding
             // it has exited: the record is from a run that crashed or was
             // force-quit while it ran.
@@ -1189,10 +1251,17 @@ final class SessionManager {
             do {
                 try self.loadJournal()
             } catch {
-                return .failure(.journalUnreadable(self.refuseForUnreadableJournal(what, error)))
+                self.deferLidIfNeeded(deferred)
+                return .failure(.recordsUnreadable(self.refuseForUnreadableJournal(what, error)))
             }
-            self.writeOwedEdits()
-            self.settleDisplayAfterUnreadOff()
+            if case .lidEvent? = deferred { self.lidEventDeferred = false }
+            switch disk {
+            case .matching, .expired, .missing:
+                self.writeOwedEdits()
+                self.settleDisplayAfterUnreadOff()
+            case .replaced, .unavailable:
+                break // A lifecycle decision must precede local edits.
+            }
             let before = self.unfinishedCommand
             // Every `sudo pmset` `op` runs is handed this lock
             // (`PmsetSleepGuard`) and holds it until it exits.
@@ -1215,10 +1284,34 @@ final class SessionManager {
         return await task.value
     }
 
-    /// Disk is the source of truth. Missing means clean; anything that does
-    /// not decode throws and is left exactly as it is.
+    /// A committed session is independent evidence of the sleep claim.
+    /// Rebuild before retiring the name, so a crash still leaves an undo.
+    /// Invalid or inaccessible journals are never replaced.
     private func loadJournal() throws {
-        state = try store.loadState() ?? .clean
+        if let saved = try store.loadState() {
+            state = saved
+        } else if let live = session {
+            guard !store.sessionRetired, let saved = try store.loadSession(), live.matches(saved) else {
+                throw StoreError.unreadable(file: paths.stateFile.path, detail: "missing journal, session ownership unknown")
+            }
+            // Only this instance's last durable snapshot for the same
+            // running session can recover the device and process records.
+            var snapshot = state
+            snapshot.sleepDisabledByUs = true
+            try persistState(snapshot)
+            Log.error("rebuilt missing journal for the running session")
+        } else if !store.sessionRetired, let saved = try? store.loadSession(),
+                  saved.sleepClaim, saved.hasValidTimeRange(at: saved.startedAt) {
+            var claim = RuntimeState.clean
+            claim.sleepDisabledByUs = true
+            try persistState(claim)
+            Log.error("rebuilt sleep claim from committed session, other recovery entries unavailable")
+        } else {
+            state = .clean
+        }
+        if let warning = journalReadWarning, lastError == warning { lastError = nil }
+        journalReadWarning = nil
+        announcedCorruption = nil
         if claimsLowPowerInThisBoot(state) { lowPowerWasOurs = true }
         dropUnclearedLine(ifSettledIn: state, writtenHere: false)
     }
@@ -1236,7 +1329,7 @@ final class SessionManager {
     func recheckUnclearedEntry() {
         let awaitingSleep = session == nil && (state.sleepRestorePendingVerification || sleepRestoreWarning != nil)
         guard uncleared != nil || awaitingSleep else { return }
-        guard let s = try? store.loadState() ?? .clean else { return }
+        guard let s = try? store.loadState() else { return }
         dropUnclearedLine(ifSettledIn: s, writtenHere: false)
         guard uncleared == nil || awaitingSleep else { return }
         state = s
@@ -1254,6 +1347,7 @@ final class SessionManager {
         let message = Self.unreadableJournalMessage(error)
         let line = L10n.tr("%@ refused, nothing changed: %@", what, message)
         fail(line)
+        journalReadWarning = line
         let detail = error.localizedDescription
         if announcedCorruption != detail {
             announcedCorruption = detail
@@ -1508,9 +1602,10 @@ final class SessionManager {
         switch await exclusive("low power check", { await self.performLowPowerCheck() }) {
         case let .success(settled):
             checked = settled
-        case .failure(.lockBusy), .failure(.journalUnreadable):
+        case .failure(.lockBusy), .failure(.recordsUnreadable):
             scheduleSettleRetry()
             return
+        case .failure(.sessionChanged): return
         case .failure(.lockUnavailable):
             // The lock file itself cannot be used; retrying cannot fix it.
             return
@@ -1529,6 +1624,12 @@ final class SessionManager {
         if !checked { scheduleSettleRetry() }
     }
 
+    private func deferLidIfNeeded(_ deferred: Deferred?) {
+        guard case .lidEvent? = deferred, canApplySessionActions else { return }
+        lidEventDeferred = true
+        scheduleSettleRetry()
+    }
+
     private func scheduleSettleRetry() {
         settleRetry?.cancel()
         let delay = recoveryRetryDelay
@@ -1536,7 +1637,7 @@ final class SessionManager {
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
             self.settleRetry = nil
-            Log.info("retrying the low power check after the power command")
+            Log.info("retrying deferred power and lid actions")
             await self.settleAfterCommand()
         }
     }
@@ -1831,9 +1932,8 @@ final class SessionManager {
     /// Start a session of `duration` seconds (clamped to `config.maxDuration`).
     /// Ignored if a session is already active.
     ///
-    /// Ordering: session.json, then state.json, then the recovery agent,
-    /// then `pmset disablesleep 1`. A failure before pmset is rolled back:
-    /// nothing has touched the machine. A pmset failure is ambiguous (the
+    /// Arm the agent, journal the sleep change, then run pmset. Publish
+    /// the live session last. A pmset failure is ambiguous (the
     /// setting may have been applied before the error or timeout), so it is
     /// undone from the journal like an end, and the journal keeps the entry
     /// until that undo is confirmed.
@@ -1865,7 +1965,7 @@ final class SessionManager {
         defer {
             if workdayGeneration == nil, endTicket == ticket { manualStarts -= 1 }
         }
-        let started = await exclusive("start") {
+        let started = await exclusive("start", scope: .lifecycle) {
             // The transaction queue and lock wait can outlive a CLI caller.
             if let commandDeadline, ContinuousClock.now >= commandDeadline {
                 self.fail(SessionCommand.expired)
@@ -1908,11 +2008,10 @@ final class SessionManager {
         } else {
             requested = duration
         }
-        let new = SessionMath.newSession(now: now, duration: requested, maxDuration: config.maxDuration)
-        // What was on disk before this attempt, read under the lock. A
-        // rollback puts exactly this back: an entry an earlier failed restore
-        // left behind is evidence, not something this start may clear.
-        let journalBefore = state
+        var new = SessionMath.newSession(now: now, duration: requested, maxDuration: config.maxDuration)
+        // A live name is the commit point shared by the app, CLI and agent.
+        // Until then a crash must leave only recovery work, never a deadline
+        // that a later process (including an older build) could adopt.
         let sessionBefore: Session?
         do {
             sessionBefore = try store.loadSession(validatingAt: clock())
@@ -1936,22 +2035,11 @@ final class SessionManager {
             }
             return false
         }
-        do {
-            try store.saveSession(new)
-            keptSessionFile = nil
-            try journal { $0.sleepDisabledByUs = true }
-        } catch {
-            fail(L10n.tr("could not write session: %@", error.localizedDescription))
-            rollBackStart(journal: journalBefore, session: sessionBefore)
-            return false
-        }
-
         // The agent is confirmed loaded before sleep is disabled, so a crash
         // at any later point already has launchd polling the deadline.
         do {
             try await backstop.arm()
         } catch {
-            rollBackStart(journal: journalBefore, session: sessionBefore)
             fail(L10n.tr("could not arm backstop: %@", error.localizedDescription),
                  logMessage: Log.commandFailure("could not arm backstop", error))
             return false
@@ -1962,24 +2050,32 @@ final class SessionManager {
             return new.isLive(at: now)
         }
         if !startStillValid() {
-            rollBackStart(journal: journalBefore, session: sessionBefore)
             Log.info("start abandoned before disabling sleep: session no longer valid")
             return false
         }
         guard endTicket == ticket else {
-            rollBackStart(journal: journalBefore, session: sessionBefore)
             Log.info("start abandoned before disabling sleep: end requested meanwhile")
             return false
         }
 
+        do {
+            // Retire an expired predecessor before claiming sleep. It must
+            // not become a live deadline again if the clock moves backwards.
+            if sessionBefore != nil { try store.deleteSession() }
+            keptSessionFile = nil
+            try journal { $0.sleepDisabledByUs = true }
+        } catch {
+            fail(L10n.tr("could not write session: %@", error.localizedDescription))
+            return false
+        }
+        cancelBrightnessReassert()
         ownedSession = new
         do {
             try await sleepGuard.disableSleep()
         } catch let still as CommandStillRunningError {
             // Whether the setting was applied is unknown and no second pmset
-            // may run beside this one. session.json and the journal stay as
-            // written (the backstop honours that deadline if Insomnia dies);
-            // the start is undone like an end once the command has exited.
+            // may run beside this one. The journal alone authorizes undo
+            // when the command releases the lock, even after a crash.
             stopTransaction(for: still, thenEnd: .startFailed)
             return false
         } catch {
@@ -1996,18 +2092,33 @@ final class SessionManager {
             return false
         }
         if !startStillValid() {
-            // No end was requested for this cancellation, so nothing else
-            // would restore the sleep just disabled or remove session.json.
+            // No end was requested for this cancellation. Restore the
+            // sleep change now, before releasing the recovery lock.
             Log.info("start abandoned after disabling sleep: session no longer valid; undoing the start")
             _ = await performEnd(reason: .startFailed)
             return false
         }
 
+        new.sleepClaim = true
+        do {
+            try store.saveSession(new)
+        } catch StoreError.syncDirectory {
+            // rename already published this session. If the name is lost
+            // on power failure, the earlier durable journal still wins.
+            Log.error("session published but directory sync failed")
+        } catch {
+            fail(L10n.tr("could not write session: %@", error.localizedDescription))
+            _ = await performEnd(reason: .startFailed)
+            return false
+        }
+        ownedSession = new
         session = new
+        launchRecoveryPending = false
         lastError = nil
         // A lid closed at a desk counts as open: the countdown is on the
         // external display, and nothing has been done for a close.
-        countdownPaused = clamshell() == true && !lidAtDesk()
+        lidTakenAsClosed = clamshell() == true && !lidAtDesk()
+        countdownPaused = lidTakenAsClosed
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
@@ -2049,6 +2160,7 @@ final class SessionManager {
         // same end keeps the one already posted for this reason.
         if !isRetry { announcedEndRetryReason = nil }
         endTicket += 1
+        launchRecoveryPending = false
         manualStarts = 0
         // Before the lock or the journal can refuse the end: a refused end
         // leaves the session active, and the display must not stay held
@@ -2065,17 +2177,18 @@ final class SessionManager {
         retryTimer?.invalidate()
         retryTimer = nil
         let outcome: EndOutcome
-        switch await exclusive("end", owes: .end(reason), beforeJournal: {
+        switch await exclusive("end", scope: .lifecycle, owes: .end(reason), beforeJournal: {
             self.detachIfReplaced()
         }, { await self.performEnd(reason: reason) }) {
         case let .success(o): outcome = o
+        case .failure(.sessionChanged): outcome = .superseded
         case .failure(.lockBusy): outcome = .locked
         case let .failure(.lockUnavailable(line)):
             outcome = .lockUnavailable
             // The lock file itself is broken: report it clearly, but do not
             // schedule a retry that can only repeat the same failure.
             postEndRetryNotice(reason, title: Self.notEndedTitle, body: line)
-        case .failure(.journalUnreadable): outcome = .journalUnreadable
+        case .failure(.recordsUnreadable): outcome = .journalUnreadable
         case let .failure(.commandRunning(pid)): outcome = .privilegedCommandRunning(pid: pid)
         }
         switch outcome {
@@ -2296,6 +2409,7 @@ final class SessionManager {
         needsDiskRefresh = false
         stopTimers()
         countdownPaused = false
+        lidTakenAsClosed = false
         session = nil
         sleepNotHeld = false
         // The display hold goes with the session, before the restore below
@@ -2496,6 +2610,10 @@ final class SessionManager {
 
     /// A broken lock has no timer, but its original end reason still applies.
     func retryRecovery() async -> EndOutcome? {
+        if launchRecoveryPending, session == nil, !isEnding {
+            await reconcile()
+            return nil
+        }
         guard sessionPhase == .recoveryPending,
               let reason = pendingEnd ?? requestedEndReason else { return nil }
         Log.info("retrying pending end (\(reason.rawValue))")
@@ -2993,7 +3111,8 @@ final class SessionManager {
         }
         guard case let .failure(refusal) = result else { return }
         switch refusal {
-        case let .lockBusy(line), let .journalUnreadable(line), let .lockUnavailable(line):
+        case .sessionChanged: return
+        case let .lockBusy(line), let .recordsUnreadable(line), let .lockUnavailable(line):
             audioWarning = line
         case .commandRunning:
             // Its line is `commandWarning`, which goes when the command exits.
@@ -3355,7 +3474,7 @@ final class SessionManager {
                 // Another holder of the lock, or a power command left
                 // running, skips one read, not the ones after it.
                 if !Task.isCancelled { self.scheduleKeptRecheck(after: self.keptRecheckSlowDelay) }
-            case .success, .failure(.journalUnreadable), .failure(.lockUnavailable):
+            case .success, .failure(.sessionChanged), .failure(.recordsUnreadable), .failure(.lockUnavailable):
                 break
             }
         }
@@ -3495,6 +3614,7 @@ final class SessionManager {
             Log.info("pending brightness re-assert canceled: lid closed again")
         }
         reassertTask?.cancel()
+        reassertGeneration &+= 1
         pendingReassert = (nil, nil)
     }
 
@@ -3513,43 +3633,51 @@ final class SessionManager {
         let restoredDisplay = display ?? pendingReassert.display
         let restoredKeyboard = keyboard ?? pendingReassert.keyboard
         reassertTask?.cancel()
+        reassertGeneration &+= 1
         pendingReassert = (restoredDisplay, restoredKeyboard)
-        do {
-            let delay = reassertDelay
-            reassertTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: delay)
-                guard let self, !Task.isCancelled else { return }
-                // Read when it fires, not when it was scheduled: a drop in
-                // the meantime (the user moved the panel) takes the
-                // display's write out and leaves the keyboard's.
-                let (restoredDisplay, restoredKeyboard) = self.pendingReassert
-                self.pendingReassert = (nil, nil)
-                // With the owed edits applied: a restore whose clear the
-                // journal has not taken yet is done all the same.
-                let journaled = self.effectiveState
-                if let value = restoredDisplay {
-                    if journaled.savedDisplayBrightness != nil {
-                        Log.info("display restore re-assert skipped: darkened again")
-                    } else {
-                        do {
-                            try self.display.setBrightness(value)
-                            Log.info("display restore re-asserted (brightness \(value))")
-                        } catch {
-                            Log.info("display restore re-assert failed: \(error.localizedDescription)")
-                        }
-                    }
+        let delay = reassertDelay
+        let owner = ownedSession
+        let generation = reassertGeneration
+        reassertTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            _ = await self.exclusive("brightness re-assert") {
+                guard self.reassertGeneration == generation, self.ownedSession == owner else { return }
+                self.reassertBrightness()
+            }
+        }
+    }
+
+    private func reassertBrightness() {
+        // Read when it fires, not when it was scheduled: a drop in
+        // the meantime (the user moved the panel) takes the
+        // display's write out and leaves the keyboard's.
+        let (restoredDisplay, restoredKeyboard) = pendingReassert
+        pendingReassert = (nil, nil)
+        // With the owed edits applied: a restore whose clear the
+        // journal has not taken yet is done all the same.
+        let journaled = effectiveState
+        if let value = restoredDisplay {
+            if journaled.savedDisplayBrightness != nil {
+                Log.info("display restore re-assert skipped: darkened again")
+            } else {
+                do {
+                    try display.setBrightness(value)
+                    Log.info("display restore re-asserted (brightness \(value))")
+                } catch {
+                    Log.info("display restore re-assert failed: \(error.localizedDescription)")
                 }
-                if let value = restoredKeyboard {
-                    if journaled.savedKeyboardBrightness != nil {
-                        Log.info("keyboard restore re-assert skipped: darkened again")
-                    } else {
-                        do {
-                            try self.keyboard.setBrightness(value)
-                            Log.info("keyboard restore re-asserted (brightness \(value))")
-                        } catch {
-                            Log.info("keyboard restore re-assert failed: \(error.localizedDescription)")
-                        }
-                    }
+            }
+        }
+        if let value = restoredKeyboard {
+            if journaled.savedKeyboardBrightness != nil {
+                Log.info("keyboard restore re-assert skipped: darkened again")
+            } else {
+                do {
+                    try keyboard.setBrightness(value)
+                    Log.info("keyboard restore re-asserted (brightness \(value))")
+                } catch {
+                    Log.info("keyboard restore re-assert failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -3572,18 +3700,27 @@ final class SessionManager {
     /// The check stays owed across refusals, and goes to a session a start
     /// makes active first (`earlierCommandCheckOwed`).
     func reconcile() async {
+        guard !checkingLaunch else { return }
+        refreshUnavailableSettings()
+        launchRecoveryPending = true
         announceLidCloseUpdate()
         reconcileRetry?.cancel()
         reconcileRetry = nil
-        await reconcile(ticket: endTicket, isRetry: false)
+        await reconcile(ticket: endTicket)
     }
 
-    private func reconcile(ticket: Int, isRetry: Bool) async {
+    private func reconcile(ticket: Int) async {
+        guard !checkingLaunch else { return }
+        checkingLaunch = true
+        defer { checkingLaunch = false }
         // This process removes the record of its own command when that
         // command exits, so a record on disk now was left by an earlier run.
         if store.loadUnfinishedCommand() != nil { earlierCommandCheckOwed = true }
-        let result = await exclusive("reconcile") { () -> Bool in
-            if isRetry, !self.reconcileIsOwed(since: ticket) { return false }
+        let result = await exclusive("reconcile", scope: .lifecycle) { () -> Bool in
+            guard self.reconcileIsOwed(since: ticket) else {
+                self.launchRecoveryPending = false
+                return false
+            }
             await self.performReconcile()
             return true
         }
@@ -3621,7 +3758,7 @@ final class SessionManager {
             self.reconcileRetry = nil
             guard self.reconcileIsOwed(since: ticket) else { return }
             Log.info("retrying the launch reconcile")
-            await self.reconcile(ticket: ticket, isRetry: true)
+            await self.reconcile(ticket: ticket)
         }
     }
 
@@ -3658,6 +3795,7 @@ final class SessionManager {
     }
 
     private func performReconcile() async {
+        defer { launchRecoveryPending = false }
         let now = clock()
         keptSessionFile = nil
         var onDisk: Session?
@@ -3752,7 +3890,8 @@ final class SessionManager {
             }
             // A lid closed at a desk counts as open, unless the lid-close
             // actions kept above show the lid closed for this session.
-            countdownPaused = lidClosed == true && (!lidAtDesk() || state.hasLidActions)
+            lidTakenAsClosed = lidClosed.map { $0 && (!lidAtDesk() || state.hasLidActions) } ?? state.hasLidActions
+            countdownPaused = lidClosed == true && lidTakenAsClosed
             await armDeadline(s.endsAt)
             applyAppNapInJournal()
             syncScreenAwake()
@@ -3773,7 +3912,7 @@ final class SessionManager {
             Log.info("reconcile: session expired, restoring")
             // The timer ran out while the app was not running. Its end owes
             // the sleep as in `end`, asked once the lock is free
-            // (`reconcile(ticket:isRetry:)`, or the end its command's exit
+            // (`reconcile(ticket:)`, or the end its command's exit
             // runs again).
             oweClosedLidSleep()
             if case .privilegedCommandRunning = await performEnd(reason: .timer) { return }
@@ -3945,7 +4084,8 @@ final class SessionManager {
     /// another tool can still set it back to 0 later, and a closed lid then
     /// sleeps the Mac. Run every 30 s during a session (`AppServices`) and
     /// on popover open. The read takes no lock, so it never waits behind a
-    /// start or an end; only a 0 takes the transaction, which reads again
+    /// start or an end. Missing recovery data is repaired separately.
+    /// A 0 takes the transaction, which reads again
     /// under the lock and sets the bit again. A set that holds is logged
     /// and says nothing else; one that fails puts up `sleepNotHeld` and
     /// posts once per session, and the next check tries again.
@@ -3996,6 +4136,10 @@ final class SessionManager {
         if let reason = invalidSessionEndReason() {
             _ = await end(reason: reason)
             return
+        }
+        if lidEventDeferred, canApplySessionActions { await settleAfterCommand() }
+        if session != nil, (try? Store.regularFileDate(paths.stateFile)) == nil {
+            _ = await exclusive("repair sleep journal") {}
         }
         await performCheckSleepHeld()
     }
@@ -4060,7 +4204,8 @@ final class SessionManager {
         guard case let .failure(refusal) = checked, endTicket == ticket,
               mayHoldSleepAgain, matchesPersistedSession() else { return }
         switch refusal {
-        case let .lockBusy(line), let .journalUnreadable(line), let .lockUnavailable(line):
+        case .sessionChanged: return
+        case let .lockBusy(line), let .recordsUnreadable(line), let .lockUnavailable(line):
             reportSleepNotHeld("SleepDisabled reads 0: \(line)")
         case let .commandRunning(pid):
             reportSleepNotHeld("SleepDisabled reads 0: sudo pmset (pid \(pid)) still holds the recovery lock")
@@ -4114,6 +4259,20 @@ final class SessionManager {
         return false
     }
 
+    /// An unreadable file can keep a timer armed, but cannot authorize
+    /// delivery. A retired, expired or replaced session cancels it.
+    var reminderCandidate: Session? {
+        _ = reminderRevision
+        guard canApplySessionActions else { return nil }
+        switch diskSession() {
+        case .matching: return session
+        case .unavailable:
+            needsDiskRefresh = true
+            return session
+        default: return nil
+        }
+    }
+
     /// Check again at notification delivery, even if observation of an end
     /// or agent cleanup has yet to reach the status item.
     var reminderDeadline: Date? {
@@ -4165,6 +4324,7 @@ final class SessionManager {
     /// Stop the countdown redraw. The lid observer calls this on lid close,
     /// which is what keeps a 1 Hz timer from costing battery in the bag.
     func pauseCountdown() {
+        lidTakenAsClosed = true
         countdownPaused = true
         countdownTimer?.invalidate()
         countdownTimer = nil
@@ -4178,6 +4338,7 @@ final class SessionManager {
     /// is armed for the lid open, and restarts on the wake notification if
     /// the displays were still asleep.
     func resumeCountdown() {
+        lidTakenAsClosed = false
         countdownPaused = false
         refreshCountdown()
         armCountdownTimer(ignoringDisplaysAsleep: true)
@@ -4269,26 +4430,6 @@ final class SessionManager {
     }
 
     // MARK: Private
-
-    /// Undo the writes made at the top of `start` by restoring the journal
-    /// and session file exactly as they were read under this transaction's
-    /// lock. Nothing has touched the machine at this point.
-    private func rollBackStart(journal before: RuntimeState, session previous: Session?) {
-        do {
-            try persistState(before)
-        } catch {
-            fail(L10n.tr("could not restore the journal after a failed start: %@", error.localizedDescription))
-        }
-        do {
-            if let previous {
-                try store.saveSession(previous)
-            } else {
-                try store.deleteSession()
-            }
-        } catch {
-            fail(L10n.tr("could not restore session.json after a failed start: %@", error.localizedDescription))
-        }
-    }
 
     /// In-process timers only; the launchd agent is armed by callers before
     /// this runs.

@@ -84,6 +84,9 @@ struct Config: Codable, Equatable, Sendable {
     /// password. Off by default, and for a config.json without the key. The
     /// lock is not undone on lid open.
     var lockScreenOnLidClose: Bool = false
+    /// Keep a privacy warning through unrelated edits and relaunches.
+    /// Older files with no lock preference retain their original defaults.
+    var lockSettingNeedsReview: Bool?
     /// Switch Low Power Mode on while the lid is closed (heat and battery:
     /// with sleep disabled the machine otherwise runs at full speed).
     var lowPowerOnLidClose: Bool = true
@@ -307,7 +310,12 @@ struct Config: Codable, Equatable, Sendable {
             fallback: (lidCloseDefaultsApplied && d.muteOnLidClose)
         )
         darkenDisplayOnLidClose = decode(.darkenDisplayOnLidClose, fallback: d.darkenDisplayOnLidClose)
-        lockScreenOnLidClose = decode(.lockScreenOnLidClose, fallback: d.lockScreenOnLidClose)
+        if c.contains(.lockScreenOnLidClose), (try? c.decode(Bool.self, forKey: .lockScreenOnLidClose)) == nil {
+            lockSettingNeedsReview = true
+        } else {
+            lockScreenOnLidClose = decode(.lockScreenOnLidClose, fallback: d.lockScreenOnLidClose)
+            lockSettingNeedsReview = decodeIfPresent(.lockSettingNeedsReview)
+        }
         lowPowerOnLidClose = decode(.lowPowerOnLidClose, fallback: d.lowPowerOnLidClose)
         agentList = Config.boundedIdentifiers(
             decode(.agentList, fallback: d.agentList),

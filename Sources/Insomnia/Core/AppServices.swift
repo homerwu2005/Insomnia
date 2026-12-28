@@ -95,6 +95,7 @@ final class AppServices {
     /// the menu's `refreshInstant` writes the raw registry there, which
     /// can hold a change the observer then drops as a flap.
     private var lastLidEvent: Bool?
+    private var simulatedLidEvent = false
     private(set) var running = false
 
     init(
@@ -191,6 +192,7 @@ final class AppServices {
         lid.stop()
         lid.onChange = nil
         lastLidEvent = nil
+        simulatedLidEvent = false
         stopLidSimulation()
         power.stop()
         power.onChange = nil
@@ -351,7 +353,7 @@ final class AppServices {
     /// it with an injected watcher.
     func startLidSimulation() {
         guard lidSimulationEnabled, let lidSimulation else { return }
-        lidSimulation.onEvent = { [weak self] closed in self?.lidChanged(closed) }
+        lidSimulation.onEvent = { [weak self] closed in self?.lidChanged(closed, simulated: true) }
         lidSimulation.start(directory: paths.appSupport, file: paths.simulateLidFile)
     }
 
@@ -414,13 +416,14 @@ final class AppServices {
             powerChanged()
             return
         }
-        lid.whenSettled { [weak self] delivered in
+        lid.whenSettled(requireReading: !simulatedLidEvent) { [weak self] delivered in
             guard let self, self.running, !delivered else { return }
             self.lidChanged(self.lastLidEvent ?? self.status.lidClosed, replay: true)
         }
     }
 
-    private func lidChanged(_ closed: Bool, replay: Bool = false) {
+    private func lidChanged(_ closed: Bool, replay: Bool = false, simulated: Bool = false) {
+        if !replay { simulatedLidEvent = simulated }
         lastLidEvent = closed
         status.lidClosed = closed
         guard let actions = lidActions else { return }

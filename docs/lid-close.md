@@ -22,6 +22,17 @@ cannot list the displays when the lid closes, Insomnia does not act on the
 lid yet: it checks the list again every 2 seconds and decides once it can tell
 whether a display is connected.
 
+Workday mode checks the physical hinge independently. A physical open
+during the workday can start a waiting session even if the external
+display has stayed connected throughout.
+
+If the lid state is unknown when a session resumes, the app preserves
+pending lid actions. The first confirmed open triggers their undo even
+if the countdown was running. A busy recovery lock or a temporary error
+reading the session or journal defers reversible work. Insomnia samples
+the lid again before retrying. A newer event supersedes the old one,
+and a retry never locks the screen again.
+
 ## Display and keyboard backlight
 
 The display step exists because the sleep guard stops macOS from doing it:
@@ -68,6 +79,14 @@ working. Off, the Mac stays signed in with the lid closed. A lid closed on an
 external display counts as open (see above), so it does not lock; unplugging
 the display runs the lid actions, the lock with them, and plugging it in again
 does not unlock.
+
+If Settings cannot be read, Insomnia keeps the file intact, blocks edits
+and retries automatically. Lock manually while the warning is visible.
+A malformed lock preference or a corrupt configuration triggers a
+persistent review warning. In **Settings → When the lid closes**, turn
+on **Lock the screen** or choose **Confirm current lock setting** to
+accept the displayed value. Changing another preference leaves the
+warning in place.
 
 The lock calls `SACLockScreenImmediate` in Apple's private login framework,
 the call behind Ctrl+Cmd+Q. A private API can change or disappear with a macOS

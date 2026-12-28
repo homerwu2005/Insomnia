@@ -89,6 +89,7 @@ extension SessionManager {
             // Decided in the queue, not here: an end queued earlier may be
             // about to stop the session this start would be refused for.
             if await tryStart(duration: TimeInterval(seconds), commandDeadline: deadline) { return nil }
+            if launchRecoveryPending { return "recovery pending; check --session status before starting" }
             if sessionPhase == .recoveryPending { return "recovery pending; retry --session end before starting" }
             if session != nil { return SessionCommand.alreadyRunning }
             return reason ?? "the session did not start; see the log"

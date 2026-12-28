@@ -54,6 +54,11 @@ and malformed numeric diagnostics omit the offending values. Original bytes
 in local backups may still contain sensitive information.
 The recovery scripts reject links at the journal
 and lock. A linked session cannot postpone an otherwise valid recovery.
+New sessions record a UUID and a sleep claim after the power change succeeds.
+If the journal disappears, this claim permits recovery of sleep. It gives
+no authority to signal a process. See the [recovery rules](docs/recovery.md#starting-and-recovering-a-session).
+When the app cannot confirm the lock preference, it warns in Settings and
+the status menu. Lock manually until the setting is confirmed.
 Session requests and lid simulation triggers use the same file checks and
 a 4 KiB limit. Command replies use the 1 MiB JSON limit. Each browser, power or
 LaunchAgent command run by the app has a 1 MiB combined budget for

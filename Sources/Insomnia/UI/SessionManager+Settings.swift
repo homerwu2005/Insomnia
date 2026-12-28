@@ -13,8 +13,12 @@ extension SessionManager {
 
     @discardableResult
     func updateConfig(_ change: (inout Config) -> Void) -> Bool {
+        guard refreshUnavailableSettings() else { return false }
         var edited = config
         change(&edited)
+        if edited.lockScreenOnLidClose != config.lockScreenOnLidClose {
+            edited.lockSettingNeedsReview = nil
+        }
         guard edited != config else { return true }
         guard persistConfig(edited) else { return false }
         let scheduleChanged = edited.defaultEndsWorkday != config.defaultEndsWorkday

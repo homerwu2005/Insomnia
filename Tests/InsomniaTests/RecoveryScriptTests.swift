@@ -750,6 +750,43 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
+    func testCommittedSleepClaimSurvivesJournalLossAtExpiryAndForcedEnd() throws {
+        for offset in [-60.0, 3600.0] {
+            let now = Date()
+            var session = Session(startedAt: now.addingTimeInterval(-600), endsAt: now.addingTimeInterval(offset), id: UUID())
+            session.sleepClaim = true
+            try Store.makeEncoder().encode(session).write(to: fx.session)
+            let r = try fx.run(fx.backstop, offset > 0 ? ["--force"] : [])
+            XCTAssertEqual(r.status, 0, r.stderr)
+            XCTAssertEqual(try fx.stateJSON()["sleepDisabledByUs"] as? Bool, false)
+            XCTAssertFalse(fx.exists(fx.session))
+            try FileManager.default.removeItem(at: fx.state)
+        }
+        XCTAssertEqual(fx.calls(), Array(repeating: "sudo -n \(fx.fakePmset) -a disablesleep 0", count: 2))
+    }
+
+    func testInvalidSleepClaimCannotCreateMissingJournalOrTriggerPowerChange() throws {
+        for fields: [String: Any] in [
+            ["sleepClaim": true],
+            ["id": UUID().uuidString, "sleepClaim": "true"],
+            ["id": "invalid", "sleepClaim": true],
+            ["id": UUID().uuidString, "sleepClaim": false]
+        ] {
+            try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
+            let original = try JSONSerialization.jsonObject(with: Data(contentsOf: fx.session))
+            var object = try XCTUnwrap(original as? [String: Any])
+            object.merge(fields) { _, new in new }
+            let data = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertThrowsError(try Store.makeDecoder().decode(Session.self, from: data))
+            try data.write(to: fx.session)
+            let result = try fx.run(fx.backstop)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            XCTAssertFalse(fx.exists(fx.session))
+            XCTAssertFalse(fx.exists(fx.state))
+            XCTAssertTrue(fx.calls().isEmpty)
+        }
+    }
+
     func testExpiredSessionWithMissingJournalRunsNothingPrivileged() throws {
         try fx.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
 

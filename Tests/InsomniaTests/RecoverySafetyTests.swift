@@ -190,8 +190,7 @@ final class RecoverySafetyTests: XCTestCase {
 
         h.clock.advance(60)
         let start = await runUntilSuspended { await m.start(duration: 600) }
-        // performStart writes session.json and the journal before its first
-        // await, so a start that ran here instead of queuing shows on disk.
+        // No new start can commit or change power during the restore.
         XCTAssertNil(try h.store.loadSession(), "the start ran inside the end")
         XCTAssertNil(m.session, "the start ran inside the end")
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"], "the start ran inside the end")
@@ -291,8 +290,7 @@ final class RecoverySafetyTests: XCTestCase {
     // MARK: Fresh journal under the lock
 
     /// A previous restore failed and left sleep journaled as Insomnia's. A
-    /// new start that cannot arm the agent must roll back only what it
-    /// added: the old ownership is evidence, not this attempt's doing.
+    /// new start that cannot arm the agent must preserve this evidence.
     func testFailedStartMustNotEraseOwnershipLeftByAnEarlierFailedRestore() async throws {
         var old = RuntimeState()
         old.sleepDisabledByUs = true
@@ -687,5 +685,134 @@ final class RecoverySafetyTests: XCTestCase {
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"])
         XCTAssertFalse(h.guardFake.sleepDisabled)
         XCTAssertNil(m.pendingEnd)
+    }
+}
+
+extension RecoverySafetyTests {
+    func testLostJournalIsRebuiltBeforeEndWithOrWithoutSleepCheck() async throws {
+        for periodicCheck in [false, true] {
+            let m = h.makeManager()
+            await m.start(duration: 3600)
+            let session = try XCTUnwrap(h.store.loadSession())
+            XCTAssertTrue(session.sleepClaim)
+            try m.journal { $0.savedDisplayBrightness = 0.62 }
+            try FileManager.default.removeItem(at: h.home.paths.stateFile)
+            if periodicCheck {
+                await m.checkSleepHeld()
+                XCTAssertEqual(try h.store.loadState()?.savedDisplayBrightness, 0.62)
+                XCTAssertTrue(h.guardFake.sleepDisabled)
+            }
+            let outcome = await m.end(reason: .user)
+            XCTAssertEqual(outcome, .restored)
+            XCTAssertFalse(h.guardFake.sleepDisabled)
+            XCTAssertEqual(h.display.sets.last, 0.62)
+            XCTAssertNil(try h.store.loadSession())
+            XCTAssertEqual(try h.store.loadState(), .clean)
+        }
+    }
+
+    func testLostJournalAndFailedRestoreLeaveRetryableClaimAfterRestart() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 300)
+        try FileManager.default.removeItem(at: h.home.paths.stateFile)
+        h.clock.advance(600)
+        h.guardFake.throwOn = ["disablesleep 0"]
+        await h.makeManager().reconcile()
+        XCTAssertTrue(h.guardFake.sleepDisabled)
+        XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, true)
+        XCTAssertNil(try h.store.loadSession())
+        h.clock.advance(-600)
+        h.guardFake.throwOn = []
+        let next = h.makeManager()
+        await next.reconcile()
+        XCTAssertFalse(next.isActive)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+    }
+
+    func testNoResumableSessionDuringArmOrUnconfirmedSleepChange() async throws {
+        let m = h.makeManager()
+        let arm = AsyncGate()
+        h.backstop.armGate = arm
+        h.backstop.failArm = true
+        let first = Task { await m.start(duration: 3600) }
+        await arm.waitUntilStarted()
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertNil(try h.store.loadState())
+        await arm.open()
+        await first.value
+        h.backstop.failArm = false
+        h.backstop.armGate = nil
+        await m.reconcile()
+        XCTAssertFalse(m.isActive)
+        let power = AsyncGate()
+        h.guardFake.sleepGate = power
+        let second = Task { await m.start(duration: 3600) }
+        await power.waitUntilStarted()
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, true)
+        await power.open()
+        await second.value
+        XCTAssertTrue(try XCTUnwrap(h.store.loadSession()).sleepClaim)
+        await m.end(reason: .user)
+    }
+
+    func testFailedPublicationRestoresSleepAndCannotResumeAfterRelaunch() async throws {
+        let m = h.makeManager()
+        let gate = AsyncGate()
+        h.guardFake.sleepGate = gate
+        let attempt = Task { await m.tryStart(duration: 3600) }
+        await gate.waitUntilStarted()
+        let directory = h.home.paths.appSupport.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory) }
+        await gate.open()
+        let started = await attempt.value
+        XCTAssertFalse(started)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"])
+        XCTAssertNil(try h.store.loadSession())
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+        h.guardFake.sleepGate = nil
+        let next = h.makeManager()
+        await next.reconcile()
+        XCTAssertNil(next.session)
+        XCTAssertEqual(try h.store.loadState(), .clean)
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 1" }.count, 1)
+    }
+
+    func testDelayedUndoCannotTouchAnotherSessionEvenAtTheSameDeadline() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let first = try XCTUnwrap(h.store.loadSession())
+        let next = Session(startedAt: first.startedAt, endsAt: first.endsAt, id: UUID())
+        try h.store.saveSession(next)
+        var journal = try XCTUnwrap(h.store.loadState())
+        journal.lowPowerSetByUs = true
+        journal.frozenProcesses = [FrozenProcess(pid: 111, startedAt: 5)]
+        try h.store.saveState(journal)
+        h.procs.stoppedNow = [111]
+        let calls = h.guardFake.calls
+        await m.undoLidActions()
+        let changed = await m.setLowPower(false)
+        XCTAssertFalse(changed)
+        XCTAssertTrue(h.procs.resumed.isEmpty)
+        XCTAssertEqual(h.guardFake.calls, calls)
+        XCTAssertEqual(try h.store.loadState(), journal)
+        XCTAssertEqual(try h.store.loadSession(), next)
+    }
+
+    func testBlockedLaunchStatusAndRetryResumeInsteadOfEndingSession() async throws {
+        let first = h.makeManager()
+        await first.start(duration: 3600)
+        let held = try XCTUnwrap(RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        let next = h.makeManager(lockTimeout: 0.03)
+        await next.reconcile()
+        XCTAssertEqual(next.sessionPhase, .recoveryPending)
+        XCTAssertEqual(next.commandStatus, "recovery pending")
+        held.release()
+        _ = await next.retryRecovery()
+        XCTAssertEqual(next.sessionPhase, .running)
+        XCTAssertEqual(next.session, first.session)
+        await next.end(reason: .user)
     }
 }

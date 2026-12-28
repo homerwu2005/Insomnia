@@ -95,8 +95,9 @@ file and explains how upgrades replace them.
    In **Workday** mode, starting turns on Workday mode: it runs Monday to
    Friday from 07:00 to the configured end hour (19:00 by default) in the
    OS time zone. It stays on until you stop it or quit;
-   automatic starts require an open lid. If you open the lid during the
-   window, the session can start for the remaining time. Insomnia rechecks
+   automatic starts require a physically open lid. Opening it during the
+   window can start a session for the remaining time, even with an
+   external display connected. Insomnia rechecks
    the lid and schedule while starting. If macOS cannot report the lid
    state, Insomnia waits 30 seconds before checking again. It only starts
    once the lid is confirmed open. A manual start waiting for the recovery
@@ -159,8 +160,11 @@ file and explains how upgrades replace them.
    runs or after its time has passed.
    The running app reports `session starting` or `session ending` during
    transitions. If it reports `recovery pending`, check the menu warning
-   and use **Retry recovery** after resolving the issue. The five-minute
-   reminder stops when an end is requested. Retrying an
+   and use **Retry recovery** after resolving the issue. At launch this
+   retries the check for a saved session, as does a double-click on the eye
+   while that check is pending. During cleanup it retries the end.
+   The five-minute reminder can retry within its original minute if the
+   file is temporarily inaccessible. An end request cancels the reminder. Retrying an
    automatic end keeps Workday enabled. An explicit `--session end`
    also turns Workday off.
    When idle with Workday off it reports `no session is running`. When no compatible app is running, the command
@@ -228,6 +232,8 @@ to undo them. The timer keeps counting down while the lid is closed.
   closed on an external display locks only once the display is unplugged. It
   requests the lock before waiting for recovery work, even if the recovery
   journal cannot be read. It uses a private macOS call that can fail.
+  If Insomnia cannot read your lock preference, it warns you in the menu
+  and Settings. Lock manually until you have checked the setting.
   If the lock fails, Insomnia requests a notification and keeps a menu
   warning until a lock succeeds. A missing lid reading is retried even
   without another system event. If monitoring cannot start, Insomnia
@@ -251,9 +257,10 @@ one-time settings change on upgrade, and how to test lid actions without closing
 </p>
 
 Insomnia writes each change to a **recovery journal**, a file on disk, before
-it makes the change. Ending the session tries to undo what the journal lists.
-If the app crashes or quits, the recovery agent tries the same once the
-session's end time has passed. Both paths check `pmset -g` for
+it makes the change. It saves a resumable session only after the sleep
+setting succeeds. If startup is interrupted, the agent can start undoing
+journaled changes on its next check. For a running session it waits until
+the deadline. Ending the session asks the app to restore settings immediately. Both paths check `pmset -g` for
 `SleepDisabled 0` before clearing the sleep entry. If the write succeeds
 but the check fails, see [recovery guidance](docs/recovery.md).
 

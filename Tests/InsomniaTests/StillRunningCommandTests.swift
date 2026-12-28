@@ -435,9 +435,8 @@ final class StillRunningCommandTests: XCTestCase {
     }
 
     /// A start whose `disablesleep 1` is left running is not surfaced, and
-    /// nothing is rolled back: session.json and the journal entry stay so
-    /// the backstop can honour the deadline if Insomnia dies first. The undo
-    /// runs once the command has exited.
+    /// only the journal stays. The backstop can undo the change once the
+    /// command exits even if Insomnia dies first.
     func testStartStopsAtTheLiveCommandAndUndoesItselfWhenItExits() async throws {
         h.guardFake.stillRunning = ["disablesleep 1"]
         let m = h.makeManager()
@@ -447,7 +446,7 @@ final class StillRunningCommandTests: XCTestCase {
         XCTAssertNil(m.session, "a session was surfaced over a pmset of unknown effect")
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1"])
         XCTAssertEqual(m.pendingEnd, .startFailed)
-        XCTAssertNotNil(try h.store.loadSession(), "session.json rolled back beside the live pmset")
+        XCTAssertNil(try h.store.loadSession(), "an unconfirmed start cannot be resumed")
         XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, true, "journal entry dropped beside the live pmset")
         XCTAssertEqual(h.backstop.arms, 1)
         XCTAssertTrue(try lockIsHeld())

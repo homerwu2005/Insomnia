@@ -654,6 +654,10 @@ session_shape_problems() { # file
     raw="${raw%.}"
     if [[ "$t" != string || ! "${raw%$'\n'}" =~ $uuid ]]; then echo "invalid session id"; fi
   fi
+  if [[ -n "$(type_of "$f" sleepClaim)" ]] &&
+     [[ -z "$t" || "$(type_of "$f" sleepClaim)" != bool || "$(extract "$f" sleepClaim || true)" != true ]]; then
+    echo "invalid sleep claim"
+  fi
   for key in startedAt endsAt; do
     t="$(type_of "$f" "$key")"
     if [[ -z "$t" ]]; then

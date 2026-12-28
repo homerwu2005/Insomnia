@@ -354,7 +354,7 @@ final class ReconcileTests: XCTestCase {
 
         XCTAssertNil(m.session)
         XCTAssertNil(try h.store.loadSession())
-        XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
+        XCTAssertNil(try h.store.loadState(), "failure before the first system change creates no claim")
         XCTAssertEqual(h.guardFake.calls, [], "sleep must never be disabled without a backstop")
         let err = try XCTUnwrap(m.lastError)
         XCTAssertTrue(err.contains("backstop"), err)
@@ -478,19 +478,23 @@ final class ReconcileTests: XCTestCase {
 
         let m = h.makeManager()
 
-        XCTAssertEqual(m.config, Config())
-        XCTAssertEqual(try h.store.loadConfig(), Config(), "defaults are on disk")
+        var fallback = Config()
+        fallback.lockSettingNeedsReview = true
+        XCTAssertEqual(m.config, fallback)
+        XCTAssertNotNil(m.lockSettingWarning)
+        XCTAssertEqual(try h.store.loadConfig(), fallback, "the review warning persists with defaults")
         XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-\(asideStamp)"])
         let moved = h.home.paths.appSupport.appendingPathComponent("config.json.unreadable-\(asideStamp)")
         XCTAssertEqual(try Data(contentsOf: moved), bytes, "the original is kept byte for byte")
-        let posts = h.notifier.posts.filter { $0.title == SessionManager.configFileTitle }
+        let title = withLanguage(m.config.language) { SessionManager.configFileTitle }
+        let posts = h.notifier.posts.filter { $0.title == title }
         XCTAssertEqual(posts.count, 1, "\(h.notifier.posts)")
         XCTAssertTrue(posts.first?.body.contains(moved.lastPathComponent) == true, posts.first?.body ?? "")
 
         // A second launch sees defaults, not another bad file.
         _ = h.makeManager()
         XCTAssertEqual(try movedAsideConfigs, ["config.json.unreadable-\(asideStamp)"])
-        XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.configFileTitle }.count, 1)
+        XCTAssertEqual(h.notifier.posts.filter { $0.title == title }.count, 1)
     }
 
     /// When the original cannot be moved aside, in-memory defaults are used
@@ -505,7 +509,10 @@ final class ReconcileTests: XCTestCase {
 
         let m = h.makeManager()
 
-        XCTAssertEqual(m.config, Config())
+        var fallback = Config()
+        fallback.lockSettingNeedsReview = true
+        XCTAssertEqual(m.config, fallback)
+        XCTAssertNotNil(m.lockSettingWarning)
         XCTAssertEqual(try Data(contentsOf: file), bytes, "the original file was overwritten")
         XCTAssertEqual(try movedAsideConfigs, [])
         XCTAssertFalse(h.notifier.posts.contains { $0.title == SessionManager.configFileTitle })
@@ -541,7 +548,10 @@ final class ReconcileTests: XCTestCase {
         let bytes = try Store.makeEncoder().encode(original)
         try bytes.write(to: h.home.paths.configFile)
         let m = h.makeManager()
-        XCTAssertEqual(m.config, Config())
+        var fallback = Config()
+        fallback.lockSettingNeedsReview = true
+        XCTAssertEqual(m.config, fallback)
+        XCTAssertNotNil(m.lockSettingWarning)
         let name = try XCTUnwrap(movedAsideConfigs.first)
         XCTAssertEqual(try Data(contentsOf: h.home.paths.appSupport.appendingPathComponent(name)), bytes)
     }
@@ -1099,5 +1109,39 @@ final class ReconcileTests: XCTestCase {
         XCTAssertEqual(h.guardFake.calls, [])
         XCTAssertFalse(h.notifier.posts.contains { $0.title == SessionManager.sessionFileTitle }, "\(h.notifier.posts)")
         XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.journalTitle }.count, 1)
+    }
+}
+
+extension ReconcileTests {
+    func testTransientSettingsFailureKeepsOriginalAndRecoversLockPreference() async throws {
+        var config = Config()
+        config.lockScreenOnLidClose = true
+        try h.store.saveConfig(config)
+        let file = h.home.paths.configFile
+        let original = try Data(contentsOf: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        let manager = h.makeManager()
+        XCTAssertNotNil(manager.lockSettingWarning)
+        XCTAssertFalse(manager.updateConfig { $0.sessionSounds.toggle() })
+        XCTAssertTrue(try movedAsideConfigs.isEmpty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        await manager.reconcile()
+        XCTAssertTrue(manager.config.lockScreenOnLidClose)
+        XCTAssertNil(manager.lockSettingWarning)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testInvalidLockPreferenceStaysVisibleThroughUnrelatedEditsAndRelaunch() throws {
+        try Data(#"{"lockScreenOnLidClose":"true","sessionSounds":true}"#.utf8).write(to: h.home.paths.configFile)
+        let m = h.makeManager()
+        XCTAssertTrue(m.config.sessionSounds)
+        XCTAssertNotNil(m.lockSettingWarning)
+        XCTAssertTrue(m.updateConfig { $0.sessionSounds = false })
+        let relaunched = h.makeManager()
+        XCTAssertNotNil(relaunched.lockSettingWarning)
+        XCTAssertTrue(relaunched.updateConfig { $0.lockScreenOnLidClose = true })
+        XCTAssertNil(relaunched.lockSettingWarning)
+        XCTAssertNil(h.makeManager().lockSettingWarning)
     }
 }

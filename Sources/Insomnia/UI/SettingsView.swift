@@ -51,6 +51,7 @@ struct SettingsView: View {
     /// A signature of everything that can add or remove a row in the form.
     private var contentSignature: String {
         "\(manager.config)|\(manager.darkenRefusals)|\(manager.configSaveError ?? "")|"
+            + "\(manager.lockSettingWarning ?? "")|"
             + "\(loginItem.error ?? "")|\(loginItem.needsApproval)|\(loginItem.isRegistered)"
     }
 
@@ -106,6 +107,14 @@ struct SettingsView: View {
                         .font(.callout)
                     Spacer()
                     Button(L10n.tr("Dismiss")) { manager.dismissLidCloseNotice() }
+                }
+            }
+            if let warning = manager.lockSettingWarning {
+                Text(warning).foregroundStyle(.orange)
+                if manager.config.lockSettingNeedsReview == true {
+                    Button(L10n.tr("Confirm current lock setting")) {
+                        manager.updateConfig { $0.lockSettingNeedsReview = nil }
+                    }
                 }
             }
             Toggle(isOn: manager.binding(\.lockScreenOnLidClose)) {

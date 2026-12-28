@@ -162,3 +162,24 @@ final class ReconcileLidGatingTests: XCTestCase {
         XCTAssertTrue(m.countdownTimerArmed)
     }
 }
+
+extension ReconcileLidGatingTests {
+    func testFirstConfirmedOpenAfterUnknownLaunchRestoresKeptActions() async throws {
+        _ = try seedValidSessionWithLidActions()
+        h.clamshell.closed = nil
+        let m = h.makeManager()
+        await m.reconcile()
+        XCTAssertTrue(m.countdownTimerArmed)
+        let observer = LidObserver(read: { self.h.clamshell.closed.map { $0 ? .closed : .open } }, debounce: 0.01)
+        defer { observer.stop() }
+        observer.onChange = { closed in
+            if !closed { Task { await m.undoLidActions() } }
+        }
+        observer.seed(closed: m.lidTakenAsClosed)
+        h.clamshell.closed = false
+        for _ in 0..<150 where h.procs.resumed.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(h.procs.resumed, [[111, 222]])
+        XCTAssertEqual(try h.store.loadState()?.frozenPids, [])
+        await m.end(reason: .user)
+    }
+}

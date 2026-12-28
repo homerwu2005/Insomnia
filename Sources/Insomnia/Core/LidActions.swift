@@ -59,6 +59,7 @@ final class LidActions {
     /// reversible work goes through the queue and its recovery lock.
     func recordClose() -> Int {
         let event = lidEventArrived()
+        manager?.refreshUnavailableSettings()
         if let manager, manager.isActive, manager.config.lockScreenOnLidClose {
             do {
                 try screenLock.lockNow()
@@ -94,7 +95,9 @@ final class LidActions {
                 manager.canApplySessionActions && manager.endTicket == ticket && lidEvents == event && !Task.isCancelled
             }
 
-            guard manager.canBeginSessionMutation(since: ticket) else { return }
+            // The transaction has already checked the on-disk identity.
+            // No second fallible read between admission and the first edit.
+            guard stillCurrent() else { return }
             // Only a close that actually runs cancels the pending restore
             // re-assert; a refused transaction leaves the panel's second
             // write alone, since nothing was darkened.

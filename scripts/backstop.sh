@@ -1,5 +1,5 @@
 #!/bin/bash
-# Insomnia backstop: restore the machine from the JSON journal alone.
+# Insomnia backstop: restore the machine from the recovery records.
 # Runs from launchd (RunAtLoad + StartInterval 60, installed by install.sh)
 # and from install.sh / uninstall.sh. Needs no Insomnia process and no Swift.
 #
@@ -27,9 +27,11 @@
 # instead of deadlocking against it; fd 9 is accepted only if its inode is
 # the lock file's inode.
 #
-# Decision, driven only by what the journal says was changed:
+# Decision under the recovery lock:
 #   - session.json valid (endsAt in the future) and no --force: exit 0.
-#   - state.json missing or clean: nothing is undone and nothing privileged
+#   - Missing state.json and a committed sleep claim: rebuild that entry
+#     before retiring the session. Legacy deadlines alone carry no claim.
+#   - Otherwise, state.json missing or clean: nothing is undone and nothing privileged
 #     runs; an expired session.json is removed. Exit 0. Entries in
 #     savedAudioOutputs alone count as clean (see below).
 #   - state.json dirty: undo each journaled entry from the journal alone:
@@ -1042,6 +1044,10 @@ session_shape_problems() { # file
     raw="${raw%.}"
     if [[ "$t" != string || ! "${raw%$'\n'}" =~ $uuid ]]; then echo "invalid session id"; fi
   fi
+  if [[ -n "$(type_of "$f" sleepClaim)" ]] &&
+     [[ -z "$t" || "$(type_of "$f" sleepClaim)" != bool || "$(extract "$f" sleepClaim || true)" != true ]]; then
+    echo "invalid sleep claim"
+  fi
   for key in startedAt endsAt; do
     t="$(type_of "$f" "$key")"
     if [[ -z "$t" ]]; then
@@ -1074,6 +1080,7 @@ session_shape_problems() { # file
 # --- Read the session --------------------------------------------------------
 # session_state: none | valid | expired | malformed | unreadable
 session_state=none
+committed_sleep=0
 unreadable_why=""
 session_problems=""
 retire_before_undo=0
@@ -1106,6 +1113,11 @@ elif [[ -e "$SESSION" ]]; then
       # Keep in sync with Store.loadSession(validatingAt:).
       start_epoch="$(epoch_at "$SESSION" startedAt)" || start_epoch=""
       end_epoch="$(epoch_at "$SESSION" endsAt)" || end_epoch=""
+      if [[ -n "$start_epoch" && -n "$end_epoch" ]] &&
+         (( end_epoch > start_epoch && end_epoch - start_epoch <= 365 * 86400 )) &&
+         is_true "$SESSION" sleepClaim; then
+        committed_sleep=1
+      fi
       now_epoch="$("$DATE" -u +%s)"
       if [[ -z "$start_epoch" || -z "$end_epoch" ]] ||
          (( end_epoch <= start_epoch || end_epoch - start_epoch > 365 * 86400 || start_epoch > now_epoch + 300 )); then
@@ -1123,6 +1135,32 @@ fi
 
 if [[ "$session_state" == valid ]] && (( force == 0 )); then
   exit 0
+fi
+
+# A private file for this run: mktemp picks an unpredictable name and opens
+# it O_EXCL 0600. Refuse a symlink before anything writes through it.
+private_tmp() { # template
+  local path
+  path="$("$MKTEMP" "$1")" || return 1
+  if [[ ! -f "$path" || -L "$path" ]]; then
+    "$RM" -f "$path" 2>/dev/null || true
+    return 1
+  fi
+  printf '%s\n' "$path"
+}
+
+# The live file is the last step of a successful start. Preserve this
+# independent claim before removing the only remaining evidence. A crash
+# after this point follows the normal journal-only recovery path.
+if (( committed_sleep )) && [[ ! -e "$STATE" && ! -L "$STATE" ]]; then
+  claim_tmp="$(private_tmp "$APP_SUPPORT/.state.json.backstop-claim.XXXXXX")" || exit 1
+  if ! printf '%s\n' '{"sleepDisabledByUs":true}' > "$claim_tmp" ||
+     ! "$MV" -n "$claim_tmp" "$STATE" || [[ -e "$claim_tmp" ]]; then
+    "$RM" -f "$claim_tmp"
+    log error "could not rebuild missing sleep journal, keeping the session for retry"
+    exit 1
+  fi
+  log warn "rebuilt missing sleep journal from committed session, other entries unavailable"
 fi
 
 # --- Read the journal --------------------------------------------------------
@@ -1333,18 +1371,6 @@ log info "$session_note; restoring from journal"
 changed=0     # whether the journal needs republishing
 if [[ -n "$over_limit" ]]; then failures+=("$over_limit; only sleep recovery attempted, open Insomnia"); fi
 if [[ "$session_state" == linked ]]; then failures+=("$session_note"); fi
-
-# A private file for this run: mktemp picks an unpredictable name and opens
-# it O_EXCL 0600. Refuse a symlink before anything writes through it.
-private_tmp() { # template
-  local path
-  path="$("$MKTEMP" "$1")" || return 1
-  if [[ ! -f "$path" || -L "$path" ]]; then
-    "$RM" -f "$path" 2>/dev/null || true
-    return 1
-  fi
-  printf '%s\n' "$path"
-}
 
 # A successful write alone does not prove that sleep is restored.
 verify_sleep_restored() {

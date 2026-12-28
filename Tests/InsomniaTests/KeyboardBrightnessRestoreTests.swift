@@ -99,6 +99,8 @@ final class KeyboardBrightnessRestoreTests: XCTestCase {
         let calls = Locked<Int>(0)
         let unavailable = h.makeManager(keyboard: UnavailableKeyboard(calls: calls))
         defer { unavailable.cancelBrightnessReassert() }
+        await unavailable.reconcile()
+        XCTAssertEqual(unavailable.session, m.session)
         try unavailable.journal {
             $0.savedKeyboardBrightness = 0
             $0.keyboardRestoreRefused = true

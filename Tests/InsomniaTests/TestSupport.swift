@@ -26,7 +26,7 @@ actor AsyncGate {
             gateWaiters[id] = continuation
             Task {
                 try? await Task.sleep(for: .seconds(Self.timeout))
-                await self.expireGateWaiter(id)
+                self.expireGateWaiter(id)
             }
         }
         if !openedInTime { XCTFail("AsyncGate.wait timed out after \(Int(Self.timeout)) s") }
@@ -39,7 +39,7 @@ actor AsyncGate {
             startWaiters[id] = continuation
             Task {
                 try? await Task.sleep(for: .seconds(Self.timeout))
-                await self.expireStartWaiter(id)
+                self.expireStartWaiter(id)
             }
         }
         if !startedInTime { XCTFail("AsyncGate.waitUntilStarted timed out after \(Int(Self.timeout)) s") }

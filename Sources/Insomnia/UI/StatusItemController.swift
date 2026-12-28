@@ -87,7 +87,9 @@ final class StatusItemController: NSObject {
         presentation: Presentation = Presentation()
     ) {
         self.manager = manager
-        self.reminder = ReminderScheduler { [weak manager] in manager?.reminderDeadline }
+        self.reminder = ReminderScheduler(candidate: { [weak manager] in manager?.reminderCandidate }) {
+            [weak manager] in manager?.reminderDeadline
+        }
         self.heldModifiers = heldModifiers
         self.status = status
         self.showSettings = showSettings
@@ -103,7 +105,7 @@ final class StatusItemController: NSObject {
         super.init()
         timeChange = TimeChangeObserver { [weak self] _ in
             guard let self else { return }
-            self.reminder.sync(endsAt: self.manager.reminderDeadline)
+            self.reminder.sync(endsAt: self.manager.reminderCandidate?.endsAt)
         }
         installHostingView()
         observeManager()
@@ -175,7 +177,7 @@ final class StatusItemController: NSObject {
     /// the manager; the eye observes the same session phase as the menu.
     private func observeManager() {
         withObservationTracking {
-            reminder.sync(endsAt: manager.reminderDeadline)
+            reminder.sync(endsAt: manager.reminderCandidate?.endsAt)
             if !manager.config.doubleClickToggles { lastPlainIconTap = nil }
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -222,7 +224,9 @@ final class StatusItemController: NSObject {
         guard manager.config.doubleClickToggles else { return false }
         lastPlainIconTap = nil
         guard !modifiers.contains(.option), !modifiers.contains(.control) else { return false }
-        if manager.sessionPhase != .idle || manager.workdayModeEnabled {
+        if manager.launchRecoveryPending, manager.sessionPhase == .recoveryPending {
+            performMenuAction(.retryRecovery)
+        } else if manager.sessionPhase != .idle || manager.workdayModeEnabled {
             endSession()
         } else {
             startDefaultLength()
@@ -382,7 +386,7 @@ final class StatusItemController: NSObject {
             throttledBrowsers: status.throttledBrowsers,
             relaunchProblems: status.relaunchProblems,
             error: manager.lastError,
-            lidWarnings: [manager.screenLockWarning, manager.monitoringWarning].compactMap { $0 },
+            lidWarnings: [manager.lockSettingWarning, manager.screenLockWarning, manager.monitoringWarning].compactMap { $0 },
             commandRunning: manager.commandWarning,
             foreignSleep: manager.foreignSleepWarning,
             outputsWaiting: manager.outputsWaitingForRestore,

@@ -29,6 +29,9 @@ enum L10n {
         "Screen lock failed. Lock the screen manually.": "锁屏失败，请手动锁屏。",
         "Lid monitoring unavailable. Retrying automatically. Lock the screen manually.": "合盖监听不可用，正在自动重试。请手动锁屏。",
         "Another session is on disk. Relaunch Insomnia to resume it.": "磁盘上有另一个会话，请重新启动 Insomnia 以恢复。",
+        "Settings unavailable. Retrying automatically. Lock the screen manually.": "暂时无法读取设置，正在自动重试。请手动锁屏。",
+        "Check Lock the screen in Settings. Automatic locking on lid close could not be confirmed.": "无法确认合盖自动锁屏设置。请在设置中检查“锁定屏幕”。",
+        "Confirm current lock setting": "确认当前锁屏设置",
         // General settings
         "General": "通用",
         "Menu bar": "菜单栏",

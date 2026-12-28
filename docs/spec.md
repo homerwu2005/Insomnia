@@ -66,8 +66,10 @@ the real-Mac check, and no Developer ID identity is implied.
 
 ```
 Session {
+  id:          UUID?         // absent on legacy sessions
+  sleepClaim:  Bool?         // true on committed starts with an id
   startedAt:   Date
-  endsAt:      Date          // the only thing that keeps sleep disabled
+  endsAt:      Date
   extensions:  []            // empty on disk for recovery agent compatibility
 }
 
@@ -126,7 +128,8 @@ recovery; newly written journals use `frozenProcesses`.
   An unreadable lid state during the window schedules another check.
   Failed starts and unknown lid readings share up to 20 short retries
   spaced 30 seconds apart. After exhaustion the next timed check is the
-  next workday at 07:00. A confirmed closed lid waits for an open event
+  next workday at 07:00. Workday watches physical hinge changes even
+  with an external display. A confirmed closed lid waits for an open event
   or the next scheduled check. Only changes to Workday mode, its end
   hour or the duration cap re-evaluate the schedule from Settings. Lid,
   wake and clock events can still trigger a check.
@@ -139,16 +142,16 @@ recovery; newly written journals use `frozenProcesses`.
   With "Start or end a session with a double click" on, a double click
   starts the configured mode when idle and ends a running session; a plain
   single click and Option-click do nothing (sections 10 and 11).
-- Session start: write session + state to disk, arm the launchd backstop, and
-  only then run `sudo pmset -a disablesleep 1`. A session never starts unless
-  the backstop is armed. If pmset fails, or `pmset -g` no longer reads
-  SleepDisabled 1 five seconds after pmset exits 0 (another process, such as
-  a keep-awake daemon, can set it back to 0), delete the session file and
-  surface the error. The
-  journal and backstop always exist before sleep is disabled.
+- The start transaction arms the launchd backstop, removes any expired
+  session, writes the recovery journal, and runs `sudo pmset -a disablesleep 1`.
+  It publishes `session.json` only after verifying sleep and rechecking
+  eligibility. Until publication, a crash leaves the journal ready for undo.
+  A failed power change or failed publication follows normal recovery.
+  The app and backstop use the same [commit rules](recovery.md#starting-and-recovering-a-session).
 - Sleep check during a session (`SessionManager.checkSleepHeld`):
   `pmset -g` is read every 30 s, on the same timer as the brightness sample.
-  The first read takes no lock. A missing or invalid SleepDisabled value
+  A missing journal triggers a separate repair under the recovery lock.
+  The first power read takes no lock. A missing or invalid SleepDisabled value
   is a read failure. It cannot justify a power change or clear a warning.
   When SleepDisabled reads 0 while the session holds sleep and nothing is
   ending it, the app takes the session lock, reads the journal from disk
@@ -225,8 +228,10 @@ recovery; newly written journals use `frozenProcesses`.
   reached or an end in flight reports `session ending`. If the end cannot
   complete in process, `recovery pending` replaces the running or idle
   status and the menu offers **Retry recovery**, even after the in-memory
-  session was cleared. The five-minute reminder requires a running phase
-  and matching live session file at scheduling and delivery. A blocked
+  session was cleared. An incomplete startup check also reports recovery
+  pending. Its Retry action repeats the check and can resume the session.
+  An armed reminder can retry an inaccessible session within the original
+  minute. Delivery requires the same live session and deadline. A blocked
   end cancels it even while the session object remains in memory.
   During a pending automatic start they show “Workday starting” and
   `workday starting`, respectively. An unavailable lid reading has a
@@ -264,7 +269,10 @@ recovery; newly written journals use `frozenProcesses`.
 - New sessions carry a UUID. Older records match by whole-second start and
   end times. Under the recovery lock, an end or retry that finds a different
   session stops local services and leaves the replacement and its journal
-  alone. A start cannot overwrite another live session.
+  alone. A start cannot overwrite another live session. Queued session
+  work checks the identity before flushing pending edits. This includes
+  opening the lid, switching Low Power Mode off, restoring audio and the
+  delayed second write of a brightness restore.
 - Before replacing the recovery job the app reads its plist as a regular
   file with a 1 MiB limit. A read error leaves the loaded job alone.
 - `disablesleep` stops system sleep only. The display still sleeps after
@@ -308,6 +316,10 @@ recovery; newly written journals use `frozenProcesses`.
   hinge, back off to one read per minute. Stop cancels all retries.
 - A failed screen lock posts a notification and keeps its own menu warning
   until the next successful lock, even if journal recovery also fails.
+- The observer starts from the handled lid state independently of the
+  countdown. An unknown sample at launch preserves pending undo until a
+  confirmed open. A refused lock or temporarily unreadable record defers
+  reversible work for the next confirmed state. Replay skips screen lock.
 - Lid close and open each run a fixed, reversible action list (below).
 - A closed lid with an external display connected (closed-display mode:
   an online display that is neither built in nor of vendor
@@ -1330,6 +1342,10 @@ Battery, General), with Edit Apps in a sheet. Like `session.json`, `state.json` 
 lock it is created mode 0600 in a 0700 directory, and a looser file from an
 older build is tightened when the app reads it:
 
+- An access error blocks edits and schedules a retry while preserving the
+  original. A corrupt file or invalid lock field sets `lockSettingNeedsReview`.
+  The warning persists until the lock toggle changes or the user explicitly
+  confirms the current setting. Missing legacy fields retain their defaults.
 - presets (the choices for **Time**, the default session length), default
   preset, **Run Mode** (Hours or Workday). Hours writes
   `defaultEndsWorkday = false`; Workday writes `defaultEndsWorkday = true`
