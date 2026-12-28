@@ -147,6 +147,22 @@ final class PackagingTests: XCTestCase {
         return bundle
     }
 
+    func testSessionCommandsRejectRelocationBeforeOpeningEitherStore() throws {
+        let bundle = try makeSignedBundle()
+        let binary = bundle.appendingPathComponent("Contents/MacOS/Insomnia")
+        let redirected = scratch.appendingPathComponent("other-store")
+        for env in [
+            ["INSOMNIA_HOME": redirected.path, "INSOMNIA_RELOCATED_HOME": "1"],
+            ["INSOMNIA_RELOCATED_HOME": "1"],
+            ["INSOMNIA_HOME": redirected.path]
+        ] {
+            let result = try run(binary.path, ["--session", "status"], environment: env)
+            XCTAssertEqual(result.status, 64)
+            XCTAssertTrue(result.output.contains("Unset INSOMNIA_HOME"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: redirected.path))
+        }
+    }
+
     /// The two command lines the LaunchAgent can run. `native` is the app's
     /// `--backstop` mode. `shell` is the external verifier the plist falls
     /// back to for an older bundle, a requirement without cdhashes, or SIP

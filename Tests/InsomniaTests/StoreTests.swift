@@ -21,6 +21,19 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(try store.loadConfig())
     }
 
+    func testRecoveryKeysAreUniqueAtTheRootIncludingEscapedKeys() throws {
+        let session = #"{"startedAt":"2027-01-15T08:00:00Z","endsAt":"2027-01-15T09:00:00Z","end\u0073At":"2027-01-15T10:00:00Z","extensions":[]}"#
+        try Data(session.utf8).write(to: home.paths.sessionFile)
+        XCTAssertThrowsError(try store.loadSession())
+        let journal = #"{"sleepDisabledByUs":false,"sleepDisabledByUs":true}"#
+        try Data(journal.utf8).write(to: home.paths.stateFile)
+        XCTAssertThrowsError(try store.loadState())
+
+        let nested = #"{"sleepDisabledByUs":false,"extra":[{"sleepDisabledByUs":true}],"note":"\\\"sleepDisabledByUs\":true"}"#
+        try Data(nested.utf8).write(to: home.paths.stateFile)
+        XCTAssertEqual(try store.loadState(), .clean)
+    }
+
     func testLegacySessionHistoryIsDiscardedOnWrite() throws {
         let legacy = #"{"startedAt":"2027-01-15T08:00:00Z","endsAt":"2027-01-15T09:00:00Z","extensions":[600,1200]}"#
         let session = try Store.makeDecoder().decode(Session.self, from: Data(legacy.utf8))

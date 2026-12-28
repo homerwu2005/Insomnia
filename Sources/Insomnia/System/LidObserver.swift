@@ -81,6 +81,21 @@ final class LidObserver {
     private var retryTicket = 0
     private var debounceTicket = 0
     private var missingReads = 0
+    private var monitoringFailed = false
+    var expectsHinge: () -> Bool = { false }
+    private var unknownHardware: Bool {
+        lastReading == nil && !displaysUnknown && !lastDelivered && pending == nil && !expectsHinge()
+    }
+
+    private func updateMonitoringWarning() {
+        // Neither successful registration nor one good sample proves
+        // both the event stream and the sensor are working.
+        let failed = registrationTimer != nil || (missingReads >= 2 && !unknownHardware)
+        guard failed != monitoringFailed else { return }
+        monitoringFailed = failed
+        onMonitoringFailure?(failed)
+    }
+
     private var registrationTimer: Timer?
     private var generation = 0
     var onMonitoringFailure: ((Bool) -> Void)?
@@ -202,8 +217,8 @@ final class LidObserver {
             registrationTimer = timer
             RunLoop.main.add(timer, forMode: .common)
         }
-        onMonitoringFailure?(!installed)
         if let baseline { seed(closed: baseline) } else { handleInterest() }
+        updateMonitoringWarning()
     }
 
     private func registerInterest() -> Bool {
@@ -253,7 +268,7 @@ final class LidObserver {
         atDeskSinceOpen = false
         closedByDisplayLoss = false
         unregister()
-        onMonitoringFailure?(false)
+        updateMonitoringWarning()
     }
 
     private func unregister() {
@@ -395,8 +410,8 @@ final class LidObserver {
         guard retryTimer == nil else { return }
         // Desktops may never report a hinge. Back off only while no
         // physical lid has been seen and there is no change to confirm.
-        let unknownHardware = lastReading == nil && !displaysUnknown && !lastDelivered && pending == nil
-        if unknownHardware { missingReads = min(missingReads + 1, 6) }
+        missingReads = min(missingReads + 1, 6)
+        updateMonitoringWarning()
         let delay = unknownHardware ? min(60, debounce * Double(1 << max(0, missingReads - 1))) : debounce
         retryTicket += 1
         let ticket = retryTicket
@@ -416,6 +431,7 @@ final class LidObserver {
     /// A conclusive reading cancels both kinds of sample retry.
     private func endDisplaysUnknown(_ reading: LidReading) {
         missingReads = 0
+        updateMonitoringWarning()
         retryTimer?.invalidate()
         retryTimer = nil
         guard displaysUnknown else { return }

@@ -1004,9 +1004,30 @@ final class ReconcileTests: XCTestCase {
         XCTAssertTrue(h.notifier.posts.contains { $0.title == SessionManager.sessionFileTitle && $0.body.contains("which is not a valid session file, was moved to \(taken.path)") }, "\(h.notifier.posts)")
     }
 
-    /// With a clean journal reconcile runs no end, and the app goes on with
-    /// the file in place. A quit is refused until the rename works, as for
-    /// a file that could not be read.
+    func testCleanJournalStillRetriesBlockedSessionCleanupAutomatically() async throws {
+        let file = h.home.paths.sessionFile
+        let bytes = Data("not json".utf8)
+        try bytes.write(to: file)
+        let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
+        try FileManager.default.createSymbolicLink(at: taken, withDestinationURL: h.home.paths.appSupport.appendingPathComponent("missing"))
+        try h.store.saveState(.clean)
+        let m = h.makeManager(retryDelay: 0.05)
+        await m.reconcile()
+        XCTAssertEqual(m.commandStatus, "recovery pending")
+        try FileManager.default.removeItem(at: taken)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while m.pendingEnd != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(m.pendingEnd)
+        XCTAssertEqual(m.commandStatus, "no session is running")
+        XCTAssertFalse(exists(file))
+        XCTAssertEqual(try Data(contentsOf: taken), bytes)
+        XCTAssertEqual(h.guardFake.calls, ["pmset -g"])
+    }
+
+    /// A retained file needs a cleanup retry even with a clean journal.
+    /// Quit still waits for the rename. No power change is owed.
     func testQuitIsRefusedWhileASessionThatIsNotASessionStaysInPlace() async throws {
         try Data("not json".utf8).write(to: h.home.paths.sessionFile)
         let taken = h.home.paths.appSupport.appendingPathComponent("session.json.unreadable-\(asideStamp)")
@@ -1015,7 +1036,9 @@ final class ReconcileTests: XCTestCase {
 
         let m = h.makeManager()
         await m.reconcile()
-        XCTAssertNil(m.pendingEnd)
+        XCTAssertEqual(m.pendingEnd, .backstop)
+        XCTAssertEqual(m.commandStatus, "recovery pending")
+        XCTAssertEqual(h.guardFake.calls, ["pmset -g"])
 
         let quit = await m.end(reason: .quit)
 

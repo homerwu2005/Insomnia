@@ -711,6 +711,39 @@ extension RecoverySafetyTests {
         }
     }
 
+    func testLiveOwnerCanOnlyUndoWhenBothFilesDisappear() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        try m.journal { $0.savedDisplayBrightness = 0.64 }
+        try h.store.deleteSession()
+        try FileManager.default.removeItem(at: h.home.paths.stateFile)
+        let changed = await m.setLowPower(true)
+        XCTAssertFalse(changed)
+        XCTAssertNil(try h.store.loadState())
+        await m.checkSleepHeld()
+        XCTAssertFalse(m.isActive)
+        XCTAssertNil(m.pendingEnd)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertEqual(h.display.sets.last, 0.64)
+        XCTAssertEqual(try h.store.loadState(), .clean)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"])
+    }
+
+    func testMissingJournalNeverRebuiltForAReplacement() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let first = try XCTUnwrap(m.session)
+        let replacement = Session(startedAt: first.startedAt, endsAt: first.endsAt, id: UUID())
+        try h.store.saveSession(replacement)
+        try FileManager.default.removeItem(at: h.home.paths.stateFile)
+        await m.checkSleepHeld()
+        XCTAssertFalse(m.isActive)
+        XCTAssertNil(try h.store.loadState())
+        XCTAssertEqual(try h.store.loadSession(), replacement)
+        XCTAssertEqual(h.guardFake.calls, ["disablesleep 1"])
+    }
+
     func testLostJournalAndFailedRestoreLeaveRetryableClaimAfterRestart() async throws {
         let m = h.makeManager()
         await m.start(duration: 300)

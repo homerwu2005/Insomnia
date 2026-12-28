@@ -354,7 +354,8 @@ struct RuntimeState: Codable, Equatable, Sendable {
         return rest.isDirty
     }
 
-    private enum CodingKeys: String, CodingKey {
+    static let recoveryFields = Set(CodingKeys.allCases.map(\.stringValue))
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case sleepDisabledByUs, sleepRestorePendingVerification, lowPowerSetByUs, frozenProcesses, frozenPids
         case savedAudioOutputs, savedOutputVolume, savedMuted
         case savedDisplayBrightness, savedKeyboardBrightness, displayRestoredUnderLowPower
@@ -418,5 +419,54 @@ struct RuntimeState: Codable, Equatable, Sendable {
         try c.encodeIfPresent(keptDisplayUnderLowPowerBoot, forKey: .keptDisplayUnderLowPowerBoot)
         try c.encodeIfPresent(keptDisplayReadLit, forKey: .keptDisplayReadLit)
         try c.encode(appNapOverrides, forKey: .appNapOverrides)
+    }
+}
+
+/// Shared by Store and the isolated test gate that loads this model alone.
+enum RecoveryJSON {
+    /// JSONDecoder keeps the first occurrence, plutil keeps the last. Walk
+    /// the already decoded object once, looking only at top-level keys.
+    /// Escaped names are compared as decoded strings. Neither diagnostics
+    /// nor the seen set ever contain unknown fields or user data.
+    static func checkKeys(_ data: Data, fields: Set<String>) throws {
+        func invalid() -> DecodingError {
+            .dataCorrupted(.init(codingPath: [], debugDescription: "ambiguous recovery object"))
+        }
+        let bytes = Array(data)
+        func whitespace(_ byte: UInt8) -> Bool {
+            byte == 0x20 || byte == 0x09 || byte == 0x0a || byte == 0x0d
+        }
+        // Like the shell readers, require an ordinary UTF-8 JSON object.
+        guard bytes.first(where: { !whitespace($0) }) == UInt8(ascii: "{"),
+              !bytes.contains(0) else { throw invalid() }
+        var seen = Set<String>()
+        var depth = 0
+        var i = 0
+        while i < bytes.count {
+            let start = i
+            let byte = bytes[i]
+            i += 1
+            switch byte {
+            case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+            case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+            case UInt8(ascii: "\""):
+                var escaped = false
+                while i < bytes.count && bytes[i] != UInt8(ascii: "\"") {
+                    if bytes[i] == UInt8(ascii: "\\") { escaped = true; i += 1 }
+                    i += 1
+                }
+                guard i < bytes.count else { throw invalid() }
+                i += 1
+                guard depth == 1 else { continue }
+                let end = i
+                while i < bytes.count && whitespace(bytes[i]) { i += 1 }
+                guard i < bytes.count, bytes[i] == UInt8(ascii: ":") else { continue }
+                let key = escaped
+                    ? try JSONDecoder().decode(String.self, from: Data(bytes[start..<end]))
+                    : String(decoding: bytes[(start + 1)..<(end - 1)], as: UTF8.self)
+                if fields.contains(key), !seen.insert(key).inserted { throw invalid() }
+            default: break
+            }
+        }
     }
 }

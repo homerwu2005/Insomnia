@@ -30,6 +30,13 @@ checks for loss at the periodic sleep check and at the start of a recovery
 transaction, including End. A failed write blocks completion. A damaged
 or inaccessible journal stays in place.
 
+If both live files disappear together, the process that committed the
+current session can still end it. Under the lock it checks that both
+entries are absent, no retirement marker exists and its UUID, confirmed
+sleep claim and journal snapshot still belong to that session. It writes
+the snapshot back before undo. It cannot restart the session from memory
+or use this fallback after a relaunch.
+
 After a crash, the only remaining evidence may be a valid session UUID
 and its `sleepClaim` flag. When recovery is due, the app or agent first
 writes a sleep entry and then retires the session. The flag alone cannot
@@ -83,6 +90,11 @@ that need the app.
   and agent reject that session even if its dates become valid again.
   A retry can clear the marker once the live file has gone. A new start
   cannot overwrite a marked session.
+- If a damaged journal blocks recovery after an end decision, the app
+  and agent keep both files and record retirement separately. Preserve
+  the journal for repair. It may contain the only remaining evidence of
+  pending work. Once repaired, the next recovery can finish the undo.
+  The app retries a failed move even when no settings remain to restore.
 - If the directory also refuses writes, no process can persist this
   decision there. Recovery still attempts to restore sleep. Resolve the
   file permissions and retry recovery before relying on the saved session.
@@ -124,6 +136,12 @@ The backstop can restore sleep even if it cannot write its diagnostic log.
 It skips unsafe destinations such as symlinks, hard-linked files, directories
 and named pipes. The recovery journal still records outstanding changes.
 A missing log line alone cannot confirm whether recovery succeeded.
+
+Use UTF-8 JSON objects without a byte order mark for session and journal
+files. Repeating a top-level recovery field can give Swift and the system
+property list tool different answers. Both paths reject these duplicates,
+including escaped spellings. A rejected session supplies no sleep claim.
+An invalid journal blocks automatic undo.
 
 Insomnia checks the file size before loading configuration, session and
 journal files. Each has a 1 MiB limit. An oversized journal stays in place

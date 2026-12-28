@@ -1,10 +1,8 @@
 import Foundation
 
-/// Every on-disk location Insomnia uses. The whole tree can be relocated with
-/// `INSOMNIA_HOME`, but only when `INSOMNIA_RELOCATED_HOME=1` marks an
-/// explicit test harness: a production app ignores that variable, so a
-/// caller-controlled environment cannot point it at another tree. `backstop.sh`
-/// honours the same two variables with the same layout.
+/// In-process test fixtures can opt in to a relocated tree. The executable
+/// rejects the test environment before session commands or app startup,
+/// matching the production install, uninstall and recovery scripts.
 ///
 /// Default layout:
 ///   ~/Applications/Insomnia.app/Contents/Resources/backstop.sh
@@ -57,6 +55,10 @@ struct Paths: Sendable, Equatable {
             launchAgents: library.appendingPathComponent("LaunchAgents", isDirectory: true),
             appBundle: home.appendingPathComponent("Applications/Insomnia.app", isDirectory: true)
         )
+    }
+
+    static func requestsRelocation(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        env[relocatedEnvironmentKey] == "1" || env[environmentKey]?.isEmpty == false
     }
 
     /// `INSOMNIA_HOME` when the test harness has explicitly opted in, else

@@ -2616,6 +2616,31 @@ extension LidActionsTests {
 }
 
 extension LidActionsTests {
+    func testOpenRetriesWhenRecoveryLockBecomesUsableAgain() async throws {
+        let (manager, actions) = await make()
+        await manager.start(duration: 3600)
+        await actions.onClose()
+        XCTAssertFalse(manager.state.frozenProcesses.isEmpty)
+        let lock = h.home.paths.recoveryLock
+        try FileManager.default.removeItem(at: lock)
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        await actions.onOpen()
+        XCTAssertTrue(manager.lidEventDeferred)
+        XCTAssertTrue(h.procs.resumed.isEmpty)
+
+        var replay: Task<Void, Never>?
+        manager.resyncAfterCommand = { requested in
+            if requested { replay = Task { await actions.onOpen() } }
+        }
+        try FileManager.default.removeItem(at: lock)
+        await manager.checkSleepHeld()
+        await replay?.value
+        XCTAssertEqual(h.procs.resumed, [[100, 101, 102]])
+        XCTAssertFalse(manager.lidEventDeferred)
+        XCTAssertNil(manager.lastError)
+        await manager.end(reason: .user)
+    }
+
     func testLidChangesRetryAfterTransientRecordErrorsWithoutRelocking() async throws {
         let (m, actions) = await make()
         m.config.lockScreenOnLidClose = true

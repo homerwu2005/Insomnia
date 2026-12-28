@@ -39,9 +39,8 @@ enum BatteryTimeRemaining: Equatable, Sendable {
 /// Spec section 6 event sources: `IOPSNotificationCreateRunLoopSource` for
 /// battery changes and `ProcessInfo.thermalStateDidChangeNotification`.
 /// Watts are read from `AppleSmartBattery` only when `instantWatts()` is
-/// called (the popover opening), never polled. While the battery is
-/// unreadable the list is re-read every `recheckDelay`, since IOKit sends
-/// no event for a read that keeps failing.
+/// called (the popover opening), never polled. A single timed recheck
+/// covers an unavailable subscription and an unreadable battery.
 @MainActor
 final class PowerMonitor {
     typealias Reader = @Sendable () -> (battery: BatteryStatus, charging: Bool)
@@ -58,7 +57,9 @@ final class PowerMonitor {
 
     private let reader: Reader
     private let recheckDelay: Duration
+    private let makeSource: (UnsafeMutableRawPointer) -> CFRunLoopSource?
     private var source: CFRunLoopSource?
+    private(set) var hasSeenBattery = false
     private var thermalObserver: NSObjectProtocol?
     private var running = false
     private var recheck: Task<Void, Never>?
@@ -66,9 +67,11 @@ final class PowerMonitor {
     /// `reader` and `recheckDelay` are injection points for tests; the
     /// defaults read IOKit and wait 30 s between re-reads of an unreadable
     /// battery.
-    init(reader: @escaping Reader = { PowerMonitor.readBattery() }, recheckDelay: Duration = .seconds(30)) {
+    init(reader: @escaping Reader = { PowerMonitor.readBattery() }, recheckDelay: Duration = .seconds(30),
+         makeSource: ((UnsafeMutableRawPointer) -> CFRunLoopSource?)? = nil) {
         self.reader = reader
         self.recheckDelay = recheckDelay
+        self.makeSource = makeSource ?? { IOPSNotificationCreateRunLoopSource(Self.callback, $0)?.takeRetainedValue() }
     }
 
     func start() {
@@ -76,16 +79,10 @@ final class PowerMonitor {
         running = true
         // Misses from before a stop are not consecutive with this run.
         battery = .none
+        registerForChanges()
         refreshBattery()
         thermalState = ProcessInfo.processInfo.thermalState
-
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-        if let s = IOPSNotificationCreateRunLoopSource(Self.callback, refcon)?.takeRetainedValue() {
-            source = s
-            CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
-        } else {
-            Log.error("power monitor: IOPSNotificationCreateRunLoopSource failed")
-        }
+        if source == nil { Log.error("power monitor: registration failed, rechecking battery until registered") }
 
         thermalObserver = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
@@ -95,6 +92,21 @@ final class PowerMonitor {
             Task { @MainActor in self?.handleThermal() }
         }
         Log.info("power monitor started (battery \(Self.describe(battery)), \(isCharging ? "charging" : "on battery"), thermal \(Self.name(thermalState)))")
+    }
+
+    private func registerForChanges() {
+        guard source == nil, let s = makeSource(Unmanaged.passUnretained(self).toOpaque()) else { return }
+        source = s
+        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
+    }
+
+    // Once detected, the internal battery cannot disappear like a USB
+    // accessory. Losing both IOKit views must still count as a missed read.
+    private func sample() -> (battery: BatteryStatus, charging: Bool) {
+        let snap = reader()
+        if snap.battery != .none { hasSeenBattery = true }
+        if hasSeenBattery && snap.battery == .none { return (.unreadable(misses: 1), snap.charging) }
+        return snap
     }
 
     func stop() {
@@ -119,14 +131,14 @@ final class PowerMonitor {
     /// that stays unreadable keeps its count; one that has just become
     /// unreadable gets a recheck if none is pending.
     func refreshBattery() {
-        let snap = reader()
+        let snap = sample()
         if case .unreadable = snap.battery, case .unreadable = battery {
             // Keep the count.
         } else {
             battery = snap.battery
         }
         isCharging = snap.charging
-        if recheck == nil { scheduleRecheckIfUnreadable() }
+        if recheck == nil { scheduleRecheckIfNeeded() }
     }
 
     /// The synchronous menu read that also feeds the change path. The menu
@@ -152,14 +164,14 @@ final class PowerMonitor {
     /// counts up, so the floor rules can tell one transient failure from a
     /// battery that stays unreadable.
     private func readCountingMisses() {
-        let snap = reader()
+        let snap = sample()
         if case .unreadable = snap.battery, case let .unreadable(misses) = battery {
             battery = .unreadable(misses: min(misses + 1, 2))
         } else {
             battery = snap.battery
         }
         isCharging = snap.charging
-        scheduleRecheckIfUnreadable()
+        scheduleRecheckIfNeeded()
     }
 
     /// Signed watts: negative while discharging, positive while charging.
@@ -209,7 +221,7 @@ final class PowerMonitor {
             let charging = desc[kIOPSIsChargingKey] as? Bool ?? false
             let current = desc[kIOPSCurrentCapacityKey] as? Int
             let max = desc[kIOPSMaxCapacityKey] as? Int
-            guard let current, let max, max > 0 else {
+            guard let current, let max, max > 0, (0...max).contains(current) else {
                 return (.unreadable(misses: 1), onAC || charging)
             }
             return (.percent(Int((Double(current) / Double(max) * 100).rounded())), onAC || charging)
@@ -301,14 +313,18 @@ final class PowerMonitor {
     /// IOKit reports changes, not a read that keeps failing: while the
     /// battery is unreadable, re-read it after `recheckDelay` so the second
     /// miss (or the recovery) is seen. Only while started; `stop()` cancels.
-    private func scheduleRecheckIfUnreadable() {
+    private func scheduleRecheckIfNeeded() {
         recheck?.cancel()
         recheck = nil
-        guard running, case .unreadable = battery else { return }
+        guard running else { return }
+        if source != nil {
+            guard case .unreadable = battery else { return }
+        }
         recheck = Task { @MainActor [weak self, recheckDelay] in
             try? await Task.sleep(for: recheckDelay)
-            guard !Task.isCancelled else { return }
-            self?.handleBattery()
+            guard let self, self.running, !Task.isCancelled else { return }
+            self.registerForChanges()
+            self.handleBattery()
         }
     }
 

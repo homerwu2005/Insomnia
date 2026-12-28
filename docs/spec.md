@@ -119,7 +119,8 @@ recovery; newly written journals use `frozenProcesses`.
   Before undoing a timed session, the recovery agent moves its live
   file aside under the recovery lock. A clock correction cannot revive
   the session during partial recovery. An empty `session.json.retired`
-  directory records a failed move while the original file remains.
+  directory records a failed move or an end blocked by a damaged
+  journal. A subsequent repair cannot make that session live again.
   See [recovery](recovery.md#when-the-clock-changes-during-recovery).
   A manual start is visible and cancellable while queued for the lock.
   An end invalidates queued starts and callbacks from the old session.
@@ -313,7 +314,11 @@ recovery; newly written journals use `frozenProcesses`.
   or at confirmation preserves the last delivered state and any pending
   candidate. Retry without waiting for another event. Once a hinge is
   known, retry every two seconds. On hardware that has never reported a
-  hinge, back off to one read per minute. Stop cancels all retries.
+  hinge or battery, back off to one read per minute. On a known laptop
+  two consecutive missing samples trigger a warning. Clear it once
+  registration and sampling both work. Stop cancels all retries.
+  Power rules use the accepted lid state independently of any
+  instantaneous reading displayed by the menu.
 - A failed screen lock posts a notification and keeps its own menu warning
   until the next successful lock, even if journal recovery also fails.
 - The observer starts from the handled lid state independently of the
@@ -889,6 +894,12 @@ IOKit sends no event for a read that keeps failing.
 | thermal state `critical` | end session, notify, sleep a closed lid | — |
 | lid closed (if `lowPowerOnLidClose`, charging or not) | `lowpowermode 1`, no notification | lid opened, or session end |
 
+The battery monitor subscribes before its first read. If registration
+fails, it samples every 30 seconds and retries the subscription. Once
+the app has seen an internal battery, a disappearance from both IOKit
+views counts as an unreadable battery. Invalid capacities count as
+unreadable too.
+
 `PowerMonitor` tells a machine with no internal battery (desktop: no floor
 applies) from one whose battery is present but not reported, by checking for
 the `AppleSmartBattery` service when the power source list has no battery
@@ -959,10 +970,10 @@ for the 2 s debounce with no display change in between: a change starts the
 wait over (a display back drops the sleep), the display list is read again
 at its end, and the request goes ahead only if it still shows none, so a
 display that drops out for a moment, even again and again, does not put a
-Mac at a desk to sleep. A display list that cannot be
-read (`CGGetOnlineDisplayList` fails) is not taken as no display: the request
-waits 30 s and reads it again, and each such failure counts as a refusal
-below. It asks
+Mac at a desk to sleep. An unreadable display list or a missing hinge
+sample on a known laptop counts as a refusal. The app waits 30 s before
+rechecking both and starts a fresh confirmation interval. Desktops with
+no hinge or battery history do not wait. The app asks for sleep
 after an end, and only with no session, no lifecycle operation queued or
 running, and no `sudo pmset` left running. An end owes the sleep only when it
 finds the session, so the retry of an end that has run (session.json kept in
@@ -970,9 +981,8 @@ place, a restore left to the app) owes nothing new, and the sleep is asked
 once. macOS refuses while sleep is still disabled, as after a failed
 `disablesleep 0` that the recovery agent retries, so a refused or postponed
 request is asked again every 30 s. The owed sleep is dropped once it is asked,
-when the lid is open or closed at a desk at the request, when a start begins,
-or after 10 refusals and unreadable display lists in all: sleep is then not
-coming back, as when the sudoers rule is gone. From the end that owes the sleep until it is
+when the lid is open or closed at a desk, when a new start succeeds,
+or after 10 refusals and unreadable samples in all. From the end that owes the sleep until it is
 dropped, the app also watches the lid as in section 3, apart from the
 session's own observer, which stops with the end. An open that holds for
 the 2 s debounce drops the sleep, between two requests or while the end
@@ -1009,9 +1019,14 @@ ends owe nothing.
 
 Invariants:
 
-- Sleep is never disabled unless a session file with a future `endsAt` exists.
-- Every change Insomnia makes is in RuntimeState before it is made, and is
-  undone from RuntimeState, never from memory.
+- Before disabling sleep the app arms the recovery agent and writes
+  its claim to the journal. It publishes the session only after verification.
+- Every reversible change is recorded in `RuntimeState` before it is made.
+  If both files disappear, only the process that committed that session
+  may republish its last saved snapshot, solely to end the session under
+  the lock. See [conditions for recovery](recovery.md#starting-and-recovering-a-session).
+- Recovery records are UTF-8 JSON objects. Swift and the shell scripts
+  reject repeated top-level fields used by the recovery models.
 
 Reconcile runs at every Insomnia launch:
 
@@ -1049,8 +1064,8 @@ Reconcile runs at every Insomnia launch:
    while it is there. Every end then restores the journal and tries the
    rename again; while it fails the end is not finished, so quit is refused
    and the end is retried. The launch that kept the file runs that end
-   itself when the journal holds any entry, saved output volumes alone
-   included. A retirement marker blocks reuse of a retained regular
+   itself even if its only remaining task is to move the file.
+   A retirement marker blocks reuse of a retained regular
    file. If even that marker could not be created, move the file out of
    the folder. `backstop.sh` tries the rename again on every run.
    An unreadable journal still refuses every transaction and leaves both
@@ -1505,7 +1520,7 @@ short crossfades. Rendering uses the system font and no custom images.
 |---|---|---|
 | lid | IOKit interest notification | none during normal operation, with retries for unavailable samples or registration |
 | battery % | IOPS run loop source | none |
-| battery unreadable | re-read every 30 s | one wake per 30 s, only while a session runs and the battery is unreadable |
+| battery unreadable or subscription unavailable | re-read and restore the subscription as needed | one wake per 30 s while active and affected |
 | thermal | `ProcessInfo` notification | none |
 | network path | `NWPathMonitor` | none |
 | session deadline | one in-app timer plus independent launchd recovery | recovery checks may wake periodically |

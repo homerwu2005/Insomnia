@@ -96,7 +96,10 @@ struct Store: Sendable {
     /// unreadable or an undecodable content.
     func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         guard let data = try readData(from: url) else { return nil }
-        return try Store.makeDecoder().decode(T.self, from: data)
+        let value = try Store.makeDecoder().decode(T.self, from: data)
+        if type == Session.self { try RecoveryJSON.checkKeys(data, fields: Session.recoveryFields) }
+        if type == RuntimeState.self { try RecoveryJSON.checkKeys(data, fields: RuntimeState.recoveryFields) }
+        return value
     }
 
     private func readData(from url: URL) throws -> Data? {

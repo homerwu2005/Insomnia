@@ -59,6 +59,7 @@ final class AppServices {
     private let lidSimulation: (any LidSimulating)?
     private let lidSimulationEnabled: Bool
     private let power: PowerMonitor
+    var hasSeenBattery: Bool { power.hasSeenBattery }
     private let browser: BrowserThrottle
     /// Last trusted display/keyboard brightness for the lid close (spec
     /// section 4): read every 30 s while the lid is open, at start, and 3 s
@@ -94,7 +95,7 @@ final class AppServices {
     /// trigger, run or refused. `status.lidClosed` is no stand-in for it:
     /// the menu's `refreshInstant` writes the raw registry there, which
     /// can hold a change the observer then drops as a flap.
-    private var lastLidEvent: Bool?
+    private var lastLidEvent = false
     private var simulatedLidEvent = false
     private(set) var running = false
 
@@ -155,8 +156,10 @@ final class AppServices {
 
         lid.onChange = { [weak self] closed in self?.lidChanged(closed) }
         lid.brightnessJournaled = { [weak manager] in manager?.effectiveState.brightnessJournaled ?? false }
+        lid.expectsHinge = { [weak self] in self?.hasSeenBattery == true }
         lid.onMonitoringFailure = { [weak manager] in manager?.monitoringFailed($0) }
-        lid.start(closed: manager.lidTakenAsClosed)
+        lastLidEvent = manager.lidTakenAsClosed
+        lid.start(closed: lastLidEvent)
         status.lidClosed = lid.isClosed
         sampleBrightnessIfLidOpen()
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -191,7 +194,7 @@ final class AppServices {
         running = false
         lid.stop()
         lid.onChange = nil
-        lastLidEvent = nil
+        lastLidEvent = false
         simulatedLidEvent = false
         stopLidSimulation()
         power.stop()
@@ -418,7 +421,7 @@ final class AppServices {
         }
         lid.whenSettled(requireReading: !simulatedLidEvent) { [weak self] delivered in
             guard let self, self.running, !delivered else { return }
-            self.lidChanged(self.lastLidEvent ?? self.status.lidClosed, replay: true)
+            self.lidChanged(self.lastLidEvent, replay: true)
         }
     }
 
@@ -469,7 +472,9 @@ final class AppServices {
         let battery = power.battery
         let charging = power.isCharging
         let thermal = power.thermalState
-        let lidClosed = status.lidClosed
+        // A menu refresh can observe a change that subsequently fails
+        // debounce. Only the accepted baseline or an event drives power.
+        let lidClosed = lastLidEvent
         enqueueTask(in: \.floorTasks) {
             await floors.run(battery: battery, isCharging: charging, thermal: thermal, lidClosed: lidClosed)
             guard !Task.isCancelled, self.running else { return }

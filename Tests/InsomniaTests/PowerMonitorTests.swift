@@ -80,6 +80,12 @@ final class PowerMonitorTests: XCTestCase {
         XCTAssertEqual(classify([battery(max: 0)], service: false).battery, .unreadable(misses: 1))
     }
 
+    func testInvalidBatteryCapacityDoesNotProduceAnImpossiblePercentage() {
+        for capacity in [-1, 101, Int.max] {
+            XCTAssertEqual(classify([battery(current: capacity)], service: true).battery, .unreadable(misses: 1))
+        }
+    }
+
     func testOtherPowerSourcesAreIgnored() {
         let ups: [String: Any] = [kIOPSTypeKey: kIOPSUPSType, kIOPSCurrentCapacityKey: 90, kIOPSMaxCapacityKey: 100]
         XCTAssertEqual(classify([ups], service: false).battery, .none)
@@ -207,6 +213,45 @@ final class PowerMonitorTests: XCTestCase {
     }
 
     /// Misses before a stop are not consecutive with the next start.
+    func testUnavailableNotificationSourceRechecksBatteryUntilRegistered() async {
+        let reads = Reads()
+        reads.next = (.percent(75), true)
+        var registrations = 0
+        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(40), makeSource: { _ in
+            registrations += 1
+            guard registrations >= 3 else { return nil }
+            var context = CFRunLoopSourceContext()
+            context.perform = { _ in }
+            return CFRunLoopSourceCreate(nil, 0, &context)
+        })
+        var changes: [BatteryStatus] = []
+        monitor.onChange = { [weak monitor] in changes.append(monitor?.battery ?? .none) }
+        monitor.start()
+        defer { monitor.stop() }
+        reads.next = (.percent(3), false)
+        await waitUntil("notification subscription did not recover") { registrations >= 3 }
+        XCTAssertEqual(changes, [.percent(3)])
+        XCTAssertFalse(monitor.isCharging)
+        let count = reads.count
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(reads.count, count)
+        XCTAssertEqual(registrations, 3)
+    }
+
+    func testPreviouslySeenBatteryCannotTurnIntoADesktopOnIOFailure() async {
+        let reads = Reads()
+        reads.next = (.percent(75), false)
+        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(40))
+        monitor.refreshBattery()
+        reads.next = (.none, false)
+        monitor.start()
+        defer { monitor.stop() }
+        XCTAssertEqual(monitor.battery, .unreadable(misses: 1))
+        await waitUntil("missed the second read") { monitor.battery == .unreadable(misses: 2) }
+        reads.next = (.percent(75), false)
+        await waitUntil("battery did not recover") { monitor.battery == .percent(75) }
+    }
+
     func testStartBeginsAFreshCount() async {
         let reads = Reads()
         let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(50))

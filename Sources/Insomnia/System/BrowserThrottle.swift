@@ -471,8 +471,13 @@ final class BrowserThrottle {
         let ids = ChromiumFlags.chromiumBundleIds(config: config)
         let previous = Dictionary(uniqueKeysWithValues: statuses.map { ($0.pid, $0) })
         var out: [BrowserStatus] = []
-        for app in runningApps() {
-            guard let id = app.bundleId, ids.contains(id) else { continue }
+        let apps = runningApps()
+        // An exiting process can have an invalid PID. Ambiguous entries
+        // cannot identify a relaunch target or key the next scan's cache.
+        let counts = Dictionary(grouping: apps, by: \.pid)
+        for app in apps {
+            guard app.pid > 1, counts[app.pid]?.count == 1,
+                  let id = app.bundleId, ids.contains(id) else { continue }
             let pid = app.pid
             let name = app.name ?? id
             let identity = useKernelIdentity ? WorkspaceBrowserProcesses.identity(of: pid) : app.identity
@@ -481,7 +486,7 @@ final class BrowserThrottle {
                 out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: ChromiumFlags.hasBothFlags(argv: argv), identity: identity))
             } catch {
                 Log.error("browser throttle: could not read arguments")
-                if let last = previous[pid], last.bundleId == id, last.identity == identity {
+                if let identity, let last = previous[pid], last.bundleId == id, last.identity == identity {
                     out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: last.unthrottled, unknown: last.unknown, identity: identity))
                 } else {
                     out.append(BrowserStatus(bundleId: id, name: name, pid: pid, unthrottled: false, unknown: true))

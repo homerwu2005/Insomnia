@@ -101,6 +101,44 @@ final class ClosedLidSleepTests: XCTestCase {
         }
     }
 
+    func testUnreadableHingeAtEndRequiresFreshConfirmationBeforeSleep() async {
+        let m = await sessionWithTheLidClosed(h, retryDelay: 0.05, confirmDelay: 0.05)
+        h.clamshell.closed = nil
+        await m.end(reason: .thermalCritical)
+        XCTAssertTrue(m.closedLidSleepOwed)
+        XCTAssertTrue(h.lidSleep.requests.isEmpty)
+        h.clamshell.closed = true
+        await waitUntil("confirmed closed hinge after a missing read") { !m.closedLidSleepOwed }
+        XCTAssertEqual(h.lidSleep.requests, [Self.asked])
+    }
+
+    func testMissingHingeCannotForceSleepAtDeskOrHoldQuitForever() async {
+        for atDesk in [true, false] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let m = await sessionWithTheLidClosed(h, retryDelay: 0.02)
+            h.clamshell.closed = nil
+            await m.end(reason: .timer)
+            XCTAssertTrue(m.closedLidSleepOwed)
+            if atDesk {
+                h.clamshell.atDesk = true
+                h.clamshell.closed = true
+            }
+            await waitUntil("unconfirmed sleep obligation never cleared") { !m.closedLidSleepOwed }
+            XCTAssertTrue(h.lidSleep.requests.isEmpty)
+            XCTAssertTrue(m.letsQuitGo(after: .restored))
+        }
+    }
+
+    func testNoHingeOrBatteryDoesNotHoldQuit() async {
+        h.clamshell.closed = nil
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        await m.end(reason: .timer)
+        XCTAssertTrue(m.letsQuitGo(after: .restored))
+        XCTAssertTrue(h.lidSleep.requests.isEmpty)
+    }
+
     /// A lid closed at a desk, or a closed Mac plugged into a display
     /// later: no request, so a Mac in use on an external display is never
     /// put to sleep.

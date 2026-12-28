@@ -175,8 +175,10 @@ file and explains how upgrades replace them.
    predating the command interface open the menu bar app instead.
 
 You don't have to close the lid, and opening it doesn't end the session.
-When the timer or a battery or heat rule ends a session with the lid closed,
-Insomnia puts the Mac to sleep.
+When the timer or a battery or heat rule ends a session, Insomnia asks
+macOS to sleep after confirming that the lid is closed and there is no
+external display. Missing laptop readings trigger bounded retries. See
+[closed-lid behavior](docs/lid-close.md).
 
 Insomnia stops system sleep, not display sleep, so the display still turns off
 when idle. If your Mac then asks for a password, agents that drive the screen
@@ -263,6 +265,11 @@ journaled changes on its next check. For a running session it waits until
 the deadline. Ending the session asks the app to restore settings immediately. Both paths check `pmset -g` for
 `SleepDisabled 0` before clearing the sleep entry. If the write succeeds
 but the check fails, see [recovery guidance](docs/recovery.md).
+
+If the recovery journal is damaged, preserve it for repair. Insomnia can
+record that a session ended while leaving both files untouched. Correcting
+the system clock alone cannot resume a session with that marker.
+See [recovery after a clock change](docs/recovery.md#when-the-clock-changes-during-recovery).
 
 Some things need you:
 

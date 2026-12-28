@@ -3206,11 +3206,10 @@ final class RecoveryScriptTests: XCTestCase {
         #""note":"\#(backslash)"keptDisplayReadLit\#(backslash)":1e-400 \#(backslash)\#(backslash)u0041 \#(backslash)\#(backslash)","keptDisplayReadLit" : 0.8"#,
     ]
 
-    /// Journals the app reads, taking the first copy of a key, that both
-    /// scripts refuse: plutil checks the last copy, and a republished
-    /// journal would keep only that one.
+    /// The standalone decoder takes the first copy and plutil the last.
+    /// Store and both scripts must reject the entire journal.
     static let duplicatedKeptDisplayRecords: [(problem: String, json: String)] = [
-        ("keptDisplayReadLit is in the top level of state.json 2 times; the app reads the first and plutil the last", #""keptDisplayReadLit":0.8,"keptDisplayReadLit":0.7"#),
+        ("keptDisplayReadLit is in the top level of state.json 2 times; JSONDecoder reads the first and plutil the last", #""keptDisplayReadLit":0.8,"keptDisplayReadLit":0.7"#),
         ("keptDisplayReadLit is in the top level of state.json 2 times", #""keptDisplayReadLit":0.8,"keptDisplayReadL\#(backslash)u0069t":0.7"#),
         ("keptDisplayUnderLowPower is in the top level of state.json 3 times", #""keptDisplayUnderLowPower":0.8,"keptDisplayUnderLowPower":0.8,"keptDisplayUnderLowPower":0.8"#),
         ("keptDisplayUnderLowPowerBoot is in the top level of state.json 2 times", #""keptDisplayUnderLowPowerBoot":"boot A","keptDisplayUnderLowPowerBoot":"boot B""#),
@@ -3316,13 +3315,13 @@ final class RecoveryScriptTests: XCTestCase {
         }
     }
 
-    /// A key the app reads more than once, as in `duplicatedKeptDisplayRecords`:
-    /// the app decodes the journal, and both scripts refuse it before any
-    /// command, with the bytes kept.
+    /// Verify the store guard as well as the underlying decoder behavior.
+    /// Neither script may run an undo command or overwrite the evidence.
     func testDuplicatedKeptDisplayRecordsAreRefusedByBothScripts() throws {
         for (problem, record) in Self.duplicatedKeptDisplayRecords {
             let json = Self.keptDisplayJournal(record)
-            XCTAssertNoThrow(try Store.makeDecoder().decode(RuntimeState.self, from: Data(json.utf8)), "the app reads \(json)")
+            XCTAssertNoThrow(try Store.makeDecoder().decode(RuntimeState.self, from: Data(json.utf8)), "the decoder accepts \(json)")
+            XCTAssertThrowsError(try RecoveryJSON.checkKeys(Data(json.utf8), fields: RuntimeState.recoveryFields))
             let f = try ScriptFixture()
             defer { f.destroy() }
             try f.writeSession(endsAt: Date(timeIntervalSinceNow: -60))
@@ -3351,11 +3350,12 @@ final class RecoveryScriptTests: XCTestCase {
 
     /// record_text_problems as it is in each script, run on its own over
     /// exact bytes: what it prints, or nothing.
-    private func recordTextProblems(_ inputs: [(label: String, bytes: Data)], script: String = "backstop.sh") throws -> [String: String] {
+    private func recordTextProblems(_ inputs: [(label: String, bytes: Data)], script: String = "backstop.sh",
+                                    session: Bool = false) throws -> [String: String] {
         let f = try ScriptFixture()
         defer { f.destroy() }
         let runner = f.root.appendingPathComponent("record-text-problems.sh")
-        try ("set -euo pipefail\n" + Self.recordTextProblemsSource(script) + "\nrecord_text_problems \"$1\"\n")
+        try ("set -euo pipefail\n" + Self.recordTextProblemsSource(script) + "\nrecord_text_problems \"$1\" \(session ? "session" : "state")\n")
             .write(to: runner, atomically: true, encoding: .utf8)
         var printed: [String: String] = [:]
         for (i, input) in inputs.enumerated() {
@@ -3375,6 +3375,25 @@ final class RecoveryScriptTests: XCTestCase {
         let start = try XCTUnwrap(lines.firstIndex(of: "record_text_problems() { # file"), script)
         let end = try XCTUnwrap(lines[start...].firstIndex(of: "}"), script)
         return lines[start...end].joined(separator: "\n")
+    }
+
+    /// A new Swift field must not silently reintroduce first/last-key
+    /// disagreement. Check the actual shell reader for every model key.
+    func testShellChecksEveryTopLevelRecoveryFieldForDuplicates() throws {
+        for (isSession, fields) in [(true, Session.recoveryFields), (false, RuntimeState.recoveryFields)] {
+            var inputs = fields.sorted().map { key in
+                (label: key, bytes: Data(#"{"\#(key)":null,"\#(key)":null}"#.utf8))
+            }
+            inputs.append(("nested", Data(#"{"endsAt":null,"sleepClaim":true,"sleepDisabledByUs":true,"extra":{"endsAt":null,"sleepClaim":true,"sleepDisabledByUs":true}}"#.utf8)))
+            inputs.append(("nul", Data([123, 0, 125])))
+            let results = try recordTextProblems(inputs, session: isSession)
+            XCTAssertFalse(try XCTUnwrap(results["nul"]).isEmpty)
+            XCTAssertEqual(results["nested"], "")
+            for field in fields {
+                let result = try XCTUnwrap(results[field])
+                XCTAssertTrue(result.contains("duplicate recovery field") || result.contains("2 times"), field)
+            }
+        }
     }
 
     /// The two scripts carry the same reader, comment and all.
@@ -3416,7 +3435,8 @@ final class RecoveryScriptTests: XCTestCase {
              "{\"a\":\"\u{2278}\u{222C}\u{2271}\u{203A}\u{205B}\",\"keptDisplayReadLit\":1e-400,\"b\":\"\u{2C5D}\u{2220}\u{2263}\u{203A}\u{7822}\"}"
                 .data(using: .utf16LittleEndian)!,
              "the top level of state.json cannot be followed here, so its records about a kept display entry cannot be checked\n", false),
-            ("UTF-16 without records", #"{"sleepDisabledByUs":true}"#.data(using: .utf16LittleEndian)!, "", true),
+            ("UTF-16 without records", #"{"sleepDisabledByUs":true}"#.data(using: .utf16LittleEndian)!,
+             "the top level of state.json cannot be followed here, so its records about a kept display entry cannot be checked\n", true),
             ("NUL byte in a string", utf8("{\"keptDisplayReadLit\":0.8,\"a\":\"x\u{0}y\"}"),
              "the top level of state.json cannot be followed here, so its records about a kept display entry cannot be checked\n", true),
             ("comma before the end", utf8(#"{"keptDisplayReadLit":0.8,}"#), "", true),
@@ -3441,9 +3461,9 @@ final class RecoveryScriptTests: XCTestCase {
             ("brackets in nested strings", utf8(#"{"a":{"b":"}]","c":["{[",{"d":"\#(b)"}"}]},"keptDisplayReadLit":1e-400}"#),
              "keptDisplayReadLit is too small a number for the app to read\n", false),
             ("read twice", utf8(#"{"keptDisplayReadLit":0.8,"keptDisplayReadL\#(b)u0069t":0.8}"#),
-             "keptDisplayReadLit is in the top level of state.json 2 times; the app reads the first and plutil the last\n", true),
+             "keptDisplayReadLit is in the top level of state.json 2 times; JSONDecoder reads the first and plutil the last\n", true),
             ("boot read twice", utf8(#"{"keptDisplayUnderLowPowerBoot":"a","keptDisplayUnderLowPowerBoot":null}"#),
-             "keptDisplayUnderLowPowerBoot is in the top level of state.json 2 times; the app reads the first and plutil the last\n", true),
+             "keptDisplayUnderLowPowerBoot is in the top level of state.json 2 times; JSONDecoder reads the first and plutil the last\n", true),
             ("zero forms", utf8(#"{"keptDisplayReadLit":-0,"keptDisplayUnderLowPower":0e-400}"#), "", true),
             ("leading zero", utf8(#"{"keptDisplayReadLit":01}"#),
              "keptDisplayReadLit is not a valid JSON number\n", false),
@@ -4279,15 +4299,20 @@ final class RecoveryScriptTests: XCTestCase {
         try writeMicrosecondEntry(pid: 5311, started: 1_789_388_423, micros: 11)
         fx.setMode("insomnia", "hang")
 
-        let started = Date()
         let path = try fx.slowPollingPath()
-        let r = try fx.run(try backstop(commandTimeout: 4), extraEnvironment: ["PATH": path])
-        let elapsed = Date().timeIntervalSince(started)
-
-        XCTAssertNotEqual(r.status, 0)
+        let script = try backstop(commandTimeout: 4)
+        let started = ContinuousClock.now
+        let shell = try fx.spawn(script, extraEnvironment: ["PATH": path])
+        defer { shell.wait() }
+        // Exclude journal validation and tool startup from the upper bound.
+        // This fixture only polls while waiting for the app binary.
+        XCTAssertTrue(waitUntil(15) { self.fx.slowPolls() > 0 || shell.hasExited })
+        let polling = ContinuousClock.now
+        XCTAssertNotEqual(shell.wait(), 0)
+        let ended = ContinuousClock.now
         XCTAssertGreaterThan(fx.slowPolls(), 0, "the script polled through the slow sleep")
-        XCTAssertGreaterThan(elapsed, 4, "the binary had its whole limit")
-        XCTAssertLessThan(elapsed, 9, "4 s, up to a second and a slow poll late, and the slow poll that sees it end")
+        XCTAssertGreaterThan(ended - started, .seconds(4), "the binary had its whole limit")
+        XCTAssertLessThan(ended - polling, .seconds(9), "the slow polls must not extend the deadline")
         XCTAssertEqual(fx.calls(), ["Insomnia --resume-frozen 5 < 5311 1789388423 11 \(fx.bootUUID)"])
         XCTAssertEqual(try onlyFrozenEntry()?["pid"] as? Int, 5311)
         XCTAssertTrue(try fx.lockIsFree())
@@ -6680,6 +6705,7 @@ final class RecoveryScriptTests: XCTestCase {
             ("{}", true), (#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false}"#, true),
             (#"{"sleepDisabledByUs":true,"#, false), ("[]", false),
             (#"{"lowPowerSetByUs":"false"}"#, false), (#"{"sleepDisabledByUs":true}"#, false),
+            (#"{"sleepDisabledByUs":false,"sleepDisabledByUs":true}"#, false),
             (#"{"frozenPids":[123]}"#, false), (#"{"appNapOverrides":[{}]}"#, false)
         ] {
             try fx.writeState(json)
@@ -7280,7 +7306,7 @@ private final class ScriptFixture {
     // allow more time for the OS to launch fresh fake executables under load.
     // Leave headroom for spawning mock executables under load. Tests of
     // short deadlines opt into their own 1 s budget explicitly.
-    init(commandTimeout: Int = 5) throws {
+    init(commandTimeout: Int = 5, recoveryTimeout: Int = 10) throws {
         root = fm.temporaryDirectory.appendingPathComponent("insomnia-script-tests-\(UUID().uuidString)", isDirectory: true)
         home = root.appendingPathComponent("home", isDirectory: true)
         bin = root.appendingPathComponent("bin", isDirectory: true)
@@ -7296,7 +7322,7 @@ private final class ScriptFixture {
         // folder is scripts/, with Package.swift one level up.
         try "// swift-tools-version: 6.2\n".write(to: root.appendingPathComponent("repo/Package.swift"), atomically: true, encoding: .utf8)
         try writeFakes()
-        try writeScriptCopies(commandTimeout: commandTimeout)
+        try writeScriptCopies(commandTimeout: commandTimeout, recoveryTimeout: recoveryTimeout)
         try bootUUID.write(to: root.appendingPathComponent("boot.uuid"), atomically: true, encoding: .utf8)
     }
 
@@ -7448,7 +7474,7 @@ private final class ScriptFixture {
             .appendingPathComponent("scripts", isDirectory: true)
     }
 
-    private func writeScriptCopies(commandTimeout: Int) throws {
+    private func writeScriptCopies(commandTimeout: Int, recoveryTimeout: Int) throws {
         let src = Self.productionScripts
         let backstopText = try String(contentsOf: src.appendingPathComponent("backstop.sh"), encoding: .utf8)
         try Self.patch(backstopText, [
@@ -7491,7 +7517,7 @@ private final class ScriptFixture {
             "LOCK_TIMEOUT_SECONDS": "1",
             "QUIT_WAIT_SECONDS": "1",
             "CALL_TIMEOUT_SECONDS": "5",
-            "TOTAL_RECOVERY_TIMEOUT_SECONDS": "10",
+            "TOTAL_RECOVERY_TIMEOUT_SECONDS": String(recoveryTimeout),
         ]).write(to: uninstall, atomically: true, encoding: .utf8)
 
         // build-app.sh (run by install.sh from $ROOT/scripts): build and
@@ -9102,6 +9128,62 @@ final class AgentModeExitInANewBootTests: XCTestCase {
 /// the app then restores the device.
 @MainActor
 final class AppEncodedJournalScriptTests: XCTestCase {
+    func testAgentRetiresOnClockRollbackEvenWhenJournalRepairComesLater() async throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        let h = Harness(now: Date().addingTimeInterval(600))
+        defer { h.home.destroy() }
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let saved = try Data(contentsOf: h.home.paths.stateFile)
+        let broken = Data("{".utf8)
+        try broken.write(to: h.home.paths.stateFile)
+        let env = ["INSOMNIA_HOME": h.home.paths.appSupport.path]
+        let result = try f.run(f.backstop, extraEnvironment: env)
+        XCTAssertEqual(result.status, 1)
+        XCTAssertTrue(h.store.sessionRetired)
+        XCTAssertEqual(try Data(contentsOf: h.home.paths.stateFile), broken)
+        XCTAssertTrue(f.calls().isEmpty)
+        try saved.write(to: h.home.paths.stateFile)
+        let restarted = h.makeManager()
+        await restarted.reconcile()
+        XCTAssertNil(restarted.session)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertFalse(h.store.sessionRetired)
+    }
+
+    func testAmbiguousRecoveryFieldsCannotAuthorizePowerChanges() throws {
+        let f = try ScriptFixture()
+        defer { f.destroy() }
+        let h = Harness()
+        defer { h.home.destroy() }
+        let env = ["INSOMNIA_HOME": h.home.paths.appSupport.path]
+        let claim = #"{"sleepDisabledByUs":true}"#
+        for journal in [
+            Data(#"{"sleepDisabledByUs":false,"sleep\u0044isabledByUs":true}"#.utf8),
+            Data([0xef, 0xbb, 0xbf]) + Data(claim.utf8),
+            try XCTUnwrap(claim.data(using: .utf16LittleEndian)),
+            Data(claim.utf8) + Data([0])
+        ] {
+            try journal.write(to: h.home.paths.stateFile)
+            XCTAssertThrowsError(try h.store.loadState())
+            let blocked = try f.run(f.backstop, extraEnvironment: env)
+            XCTAssertEqual(blocked.status, 1, blocked.stderr)
+            XCTAssertEqual(try Data(contentsOf: h.home.paths.stateFile), journal)
+            XCTAssertTrue(f.calls().isEmpty)
+        }
+        try FileManager.default.removeItem(at: h.home.paths.stateFile)
+
+        let session = Data(#"{"id":"D0B44615-B893-47D9-B5B2-7A0452923169","sleepClaim":false,"sleepClaim":true,"startedAt":"2020-01-01T00:00:00Z","endsAt":"2020-01-01T00:15:00Z","extensions":[]}"#.utf8)
+        try session.write(to: h.home.paths.sessionFile)
+        XCTAssertThrowsError(try h.store.loadSession())
+        let retired = try f.run(f.backstop, extraEnvironment: env)
+        XCTAssertEqual(retired.status, 0, retired.stderr)
+        XCTAssertFalse(h.store.sessionEntryExists())
+        XCTAssertNil(try h.store.loadState())
+        XCTAssertTrue(f.calls().isEmpty)
+    }
+
     func testRetirementSurvivesRefusedRenameAndCorrectedClock() async throws {
         let f = try ScriptFixture()
         defer { f.destroy() }
@@ -9317,7 +9399,9 @@ final class AppEncodedJournalScriptTests: XCTestCase {
                 for legacy in [false, true] {
                     for purge in [false, true] {
                         let label = "\(v.label) record \(record) legacy \(legacy) purge \(purge)"
-                        let f = try ScriptFixture(commandTimeout: 5)
+                        // Leave time for all three helpers and journal validation
+                        // when several script suites run concurrently.
+                        let f = try ScriptFixture(commandTimeout: 5, recoveryTimeout: 30)
                         defer { f.destroy() }
                         let before = try await appJournal(uid: v.uid, name: v.name, record: record, legacy: legacy, boot: f.bootUUID)
                         try f.installMachinery()

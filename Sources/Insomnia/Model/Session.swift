@@ -16,7 +16,8 @@ struct Session: Codable, Equatable, Sendable {
 
     // Installed recovery agents require this array and reject malformed entries.
     // Validate old records without retaining history, and keep new files readable.
-    private enum CodingKeys: CodingKey { case id, sleepClaim, startedAt, endsAt, extensions }
+    static let recoveryFields = Set(CodingKeys.allCases.map(\.stringValue))
+    private enum CodingKeys: CodingKey, CaseIterable { case id, sleepClaim, startedAt, endsAt, extensions }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)

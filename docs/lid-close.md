@@ -31,7 +31,13 @@ pending lid actions. The first confirmed open triggers their undo even
 if the countdown was running. A busy recovery lock or a temporary error
 reading the session or journal defers reversible work. Insomnia samples
 the lid again before retrying. A newer event supersedes the old one,
-and a retry never locks the screen again.
+and a retry never locks the screen again. This also covers a temporary
+failure to open the recovery lock. Two consecutive missed samples on a
+known laptop trigger a warning. Lock manually until monitoring recovers.
+
+The menu can show a momentary reading before the two-second confirmation.
+Only confirmed lid changes affect the Low Power Mode rule. A menu refresh
+during a brief flap cannot leave that rule enabled.
 
 ## Display and keyboard backlight
 
@@ -157,18 +163,23 @@ The defaults are worth knowing:
   consecutive reads while on battery also ends the session, with a
   notification saying why: the floor cannot be applied to a level nobody can
   read. One failed read is tolerated, and the level is re-read every 30 s
-  until it is readable again. A desktop has no battery and no floor. Serious
-  thermal state requests Low Power Mode; critical thermal state ends the
-  session. When one of these rules, or the timer, ends a session with the
-  lid closed, Insomnia also puts the Mac to sleep, unless macOS keeps it
-  awake closed (an external display in clamshell mode). These rules require
-  the app to be running.
+  until it is readable again. If battery notifications are unavailable,
+  Insomnia also samples every 30 seconds and retries registration. A
+  previously detected battery that disappears counts as unreadable.
+  A desktop has no battery floor. These rules require the app to be running.
   Setting the end floor to Never turns the battery end off. Otherwise the
   end floor stays below the Low Power Mode floor. The Settings menus move the
   other floor when the two would cross, and a hand-edited `config.json` with
   the floors out of order is corrected at launch, and logged, by raising the
   Low Power Mode floor.
-- **Heat:** Low Power Mode turned on for a serious thermal state stays on
+- **Sleep after an automatic end.** When the timer or a battery or heat rule
+  ends a session, the app checks the hinge and external displays again.
+  It asks macOS to sleep only after confirming a closed lid with no
+  external display. A missing laptop reading restarts confirmation on
+  the next retry. Missing readings and refused requests share a limit
+  of ten attempts. Opening the lid cancels the request.
+- **Heat:** Serious heat requests Low Power Mode. Critical heat ends the session.
+  Low Power Mode turned on for a serious thermal state stays on
   until the state is back to nominal, or until the session ends if it stays
   at fair. Switched off at fair, it would bring back the load that made the
   Mac serious, and go on and off as the Mac heats up again. Settings can

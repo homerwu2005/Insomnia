@@ -71,6 +71,7 @@ func flags(_ path: String) throws -> String {
         guard data.count <= limit else { throw POSIXError(.EFBIG) }
     }
     let state = try JSONDecoder().decode(RuntimeState.self, from: data)
+    try RecoveryJSON.checkKeys(data, fields: RuntimeState.recoveryFields)
     return "\(state.sleepDisabledByUs)|\(state.lowPowerSetByUs)|\(state.isDirty)"
 }
 do { print(try flags(CommandLine.arguments[1])) } catch { exit(1) }

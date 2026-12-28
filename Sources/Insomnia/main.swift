@@ -14,6 +14,13 @@ if let output = ResumeFrozenCommand.run(Array(CommandLine.arguments.dropFirst())
     for line in output.lines { print(line) }
     exit(output.status)
 }
+// Session control and the GUI must share the installed agent's real
+// journal and instance lock. Only in-process test fixtures can relocate
+// the store. Reject a mismatched environment before opening either tree.
+if Paths.requestsRelocation() {
+    FileHandle.standardError.write(Data("Unset INSOMNIA_HOME and INSOMNIA_RELOCATED_HOME before starting Insomnia.\n".utf8))
+    exit(64)
+}
 if let output = SessionCommandLine.run(Array(CommandLine.arguments.dropFirst())) {
     for line in output.lines { print(line) }
     exit(output.status)

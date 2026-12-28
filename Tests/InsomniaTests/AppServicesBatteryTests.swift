@@ -44,6 +44,26 @@ final class AppServicesBatteryTests: XCTestCase {
         XCTAssertTrue(condition(), what)
     }
 
+    func testRawMenuLidSnapshotNeverSwitchesLowPowerMode() async {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let reads = Reads((.percent(80), false))
+        let (services, _, manager) = makeServices(h: h, reads: reads)
+        manager.config.thermalRules = false
+        manager.config.lowPowerOnLidClose = true
+        await manager.start(duration: 3600)
+        services.start(for: manager)
+        defer { services.stop() }
+        // As if the menu sampled a close the observer never confirmed.
+        services.status.lidClosed = true
+        services.reevaluateFloors()
+        // A later, independent battery event proves the queue drained.
+        reads.next = (.percent(8), false)
+        services.refreshInstant()
+        await waitUntil("battery end never ran") { !manager.isActive && !manager.isEnding }
+        XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"])
+    }
+
     /// The menu opens and sees the battery cross the low power floor before
     /// IOKit sends its event. The floor rules must apply on the new state
     /// from the synchronous read, and the later event must not repeat them.

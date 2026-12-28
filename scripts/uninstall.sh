@@ -327,16 +327,22 @@ type_of() { # file keypath -> bool|integer|float|string|array|dictionary|(any); 
 # copy; a key with an escape JSON does not have, such as \x41, which plutil
 # reads as A; and a top level this reader cannot follow, such as a key
 # without quotes, a comment, a byte order mark other than UTF-8's, or a NUL
-# byte. UTF-16 and UTF-32, which the app also reads, have NUL bytes, and the
+# byte. UTF-16 and UTF-32 encodings of these keys have NUL bytes, and the
 # shell drops them from the text, which would turn such a file into other
 # characters. Text outside ASCII cannot spell the keys, even under the
-# decoder's Unicode equivalence, so a file with neither "keptDisplay" nor a
-# backslash in it has none of them and is not read further. Any of these
-# makes the journal malformed, as for a wrong type, and nothing is undone.
+# decoder's Unicode equivalence. Also check for duplicate top-level
+# recovery keys before trusting plutil's view of a session or journal.
+# Only fixed schema keys can appear in diagnostics.
 record_text_problems() { # file
   local LC_ALL=C
   local text rest raw key c token depth str plain scalar number esc hex lost
   local n_low=0 n_lit=0 n_boot=0 digits sig exp e10 lead
+  local kind="${2:-state}" keys seen=" " scan=0
+  if [[ "$kind" == session ]]; then
+    keys="id startedAt endsAt extensions sleepClaim"
+  else
+    keys="sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs frozenProcesses frozenPids appNapOverrides savedAudioOutputs savedMuted savedOutputVolume savedDisplayBrightness savedKeyboardBrightness displayRestoreRefused keyboardRestoreRefused displayRestoredUnderLowPower"
+  fi
   str='^"([^"\\]|\\.)*"'
   plain='^[^]["{}]+'
   scalar='^[^],}[:space:]]+'
@@ -344,11 +350,20 @@ record_text_problems() { # file
   esc='^u00(4[1-9A-Fa-f]|5[0-9Aa]|6[1-9A-Fa-f]|7[0-9Aa])'
   hex='^u[0-9A-Fa-f]{4}'
   lost="the top level of state.json cannot be followed here, so its records about a kept display entry cannot be checked"
-  text="$(<"$1")"
-  [[ "$text" == *keptDisplay* || "$text" == *\\* ]] || return 0
-  if IFS= read -r -d '' c < "$1"; then
+  if [[ "$kind" == session ]]; then lost="session.json has unreadable top-level fields"; fi
+  # Read to EOF once. A NUL ends read successfully and must be rejected
+  # before the shortcut, even for files with no display records.
+  if IFS= read -r -d '' text < "$1" || [[ -z "${text:-}" ]]; then
     echo "$lost"
     return 0
+  fi
+  # Skip the structural walk for unambiguous, unescaped keys, including
+  # large arrays. A possible match inside a string or array is checked below.
+  if [[ "$text" != *keptDisplay* && "$text" != *\\* ]]; then
+    for key in $keys; do
+      if [[ "$text" == *\""$key"\"*\""$key"\"* ]]; then scan=1; break; fi
+    done
+    (( scan )) || return 0
   fi
   rest="${text#$'\xef\xbb\xbf'}"
   rest="${rest#"${rest%%[![:space:]]*}"}"
@@ -363,7 +378,7 @@ record_text_problems() { # file
     rest="${rest:${#raw}}"
     raw="${raw:1:${#raw}-2}"
     # The key as the app reads it. Of the escapes JSON has, only a \u of a
-    # letter can be part of one of the three keys; the others stand for no
+    # letter can be part of a recovery key; the others stand for no
     # letter.
     key=""
     while [[ "$raw" == *\\* ]]; do
@@ -418,6 +433,17 @@ record_text_problems() { # file
         rest="${rest:${#token}}"
         ;;
     esac
+    if [[ "$key" == *" "* ]]; then key=""; fi
+    case " $keys " in
+      *" $key "*)
+        if [[ "$seen" == *" $key "* ]]; then
+          echo "duplicate recovery field in $kind.json"
+          return 0
+        fi
+        seen+="$key "
+        ;;
+    esac
+    if [[ "$kind" == session ]]; then key=""; fi
     case "$key" in
       keptDisplayUnderLowPower) n_low=$((n_low + 1)) ;;
       keptDisplayReadLit) n_lit=$((n_lit + 1)) ;;
@@ -457,9 +483,9 @@ record_text_problems() { # file
       *) echo "$lost"; return 0 ;;
     esac
   done
-  (( n_low > 1 )) && echo "keptDisplayUnderLowPower is in the top level of state.json $n_low times; the app reads the first and plutil the last"
-  (( n_lit > 1 )) && echo "keptDisplayReadLit is in the top level of state.json $n_lit times; the app reads the first and plutil the last"
-  (( n_boot > 1 )) && echo "keptDisplayUnderLowPowerBoot is in the top level of state.json $n_boot times; the app reads the first and plutil the last"
+  (( n_low > 1 )) && echo "keptDisplayUnderLowPower is in the top level of state.json $n_low times; JSONDecoder reads the first and plutil the last"
+  (( n_lit > 1 )) && echo "keptDisplayReadLit is in the top level of state.json $n_lit times; JSONDecoder reads the first and plutil the last"
+  (( n_boot > 1 )) && echo "keptDisplayUnderLowPowerBoot is in the top level of state.json $n_boot times; JSONDecoder reads the first and plutil the last"
   return 0
 }
 
@@ -646,6 +672,7 @@ session_shape_problems() { # file
     echo "session.json is not a JSON object"
     return 0
   fi
+  record_text_problems "$f" session
   t="$(type_of "$f" id)"
   if [[ -n "$t" ]]; then
     local uuid='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'

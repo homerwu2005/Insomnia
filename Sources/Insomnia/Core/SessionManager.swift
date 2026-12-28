@@ -567,7 +567,15 @@ final class SessionManager {
     private let keyboard: any KeyboardBacklighting
     private let appNap: any AppNapPreferencing
     private let notifier: any Notifying
-    private let clamshell: @Sendable () -> Bool?
+    private let readClamshell: @Sendable () -> Bool?
+    @ObservationIgnored private var hasSeenHinge = false
+
+    private func clamshell() -> Bool? {
+        let result = readClamshell()
+        if result != nil { hasSeenHinge = true }
+        return result
+    }
+
     private let closedLidSleep: any ClosedLidSleeping
     /// Runs only while a closed lid's sleep is owed, so that an open in
     /// that time drops it (`oweClosedLidSleep`).
@@ -726,7 +734,7 @@ final class SessionManager {
     /// Set by a timer or floor-rule end of a session, and by the launch
     /// reconcile of a session whose timer ran out. Cleared once the sleep
     /// is asked, the lid opens or is closed at a desk when it is asked, a start
-    /// begins, or macOS has refused it or the display list could not be read
+    /// succeeds, or macOS refuses it or a lid or display read fails
     /// `closedLidSleepRefusalLimit` times in all (`dropClosedLidSleep`). Only this process asks, so a quit waits
     /// while it is set.
     @ObservationIgnored private(set) var closedLidSleepOwed = false
@@ -737,8 +745,7 @@ final class SessionManager {
     /// Watches the displays while no external display is being confirmed
     /// before the owed sleep is asked.
     @ObservationIgnored private var closedLidSleepDisplayWatch: NSObjectProtocol?
-    /// How many times macOS has refused the sleep owed now, or the display
-    /// list could not be read when it was to be asked.
+    /// Refusals and missing lid or display readings share the same limit.
     @ObservationIgnored private var closedLidSleepRefusals = 0
     /// Why the last session ended: the reason of the end that found it
     /// running. An end that found none (one queued behind the timer's,
@@ -811,6 +818,7 @@ final class SessionManager {
     /// The pid of the recorded command last announced for a busy lock, so
     /// a command that holds the lock across many refusals is announced once.
     @ObservationIgnored private var announcedLockHolder: Int32?
+    @ObservationIgnored private var deferredLockWarning: String?
     /// The menu line of the last undo whose journal entry could not be
     /// cleared (`clearUndone`), with the clear it owes. The line goes once
     /// a journal write has that entry cleared, if it is still the one
@@ -908,7 +916,7 @@ final class SessionManager {
         self.appNap = appNap
         self.screenAwake = ScreenAwake(assertions: displayAssertions)
         self.notifier = notifier
-        self.clamshell = clamshell
+        self.readClamshell = clamshell
         self.closedLidSleep = closedLidSleep
         self.closedLidWatcher = closedLidWatcher
         self.workdayLidWatcher = workdayLidWatcher
@@ -1168,7 +1176,9 @@ final class SessionManager {
     // Only lifecycle transitions may adopt or retire the on-disk session.
     // Other work belongs to the session that queued it, including undo,
     // journal edits, audio reconnects and low power checks.
-    private enum TransactionScope { case current, lifecycle }
+    private enum TransactionScope {
+        case current, lifecycle, ending
+    }
 
     private func exclusive<T: Sendable>(
         _ what: String, scope: TransactionScope = .current, owes deferred: Deferred? = nil,
@@ -1203,22 +1213,19 @@ final class SessionManager {
             } catch let lockError as RecoveryLockError {
                 let line = L10n.tr("%@ skipped, nothing changed: %@%@", what, lockError.localizedDescription, self.recordedLockHolder(lockError))
                 self.fail(line)
+                // Access errors can clear between events. Keep the latest lid
+                // change even when opening the lock failed before flock.
+                self.deferLidIfNeeded(deferred, lockWarning: line)
                 switch lockError {
-                case .busy:
-                    // Another process holds the lock. The next settle pass
-                    // can replay a lid event for the lid's latest state;
-                    // without this flag the event would be dropped instead.
-                    // An end is already retried by end() when it sees .locked.
-                    self.deferLidIfNeeded(deferred)
-                    return .failure(.lockBusy(line))
+                case .busy: return .failure(.lockBusy(line))
                 case .open, .lock:
-                    // The lock file itself is unusable; no retry can help.
                     Log.error("recovery lock unusable: \(lockError.localizedDescription)")
                     return .failure(.lockUnavailable(line))
                 }
             } catch {
                 let line = L10n.tr("%@ skipped, nothing changed: %@", what, error.localizedDescription)
                 self.fail(line)
+                self.deferLidIfNeeded(deferred, lockWarning: line)
                 Log.error("recovery lock unusable: \(error.localizedDescription)")
                 return .failure(.lockUnavailable(line))
             }
@@ -1243,13 +1250,15 @@ final class SessionManager {
             // it has exited: the record is from a run that crashed or was
             // force-quit while it ran.
             self.announcedLockHolder = nil
+            if let warning = self.deferredLockWarning, warning == self.lastError { self.lastError = nil }
+            self.deferredLockWarning = nil
             do {
                 try self.store.removeUnfinishedCommand()
             } catch {
                 Log.error("could not remove \(self.paths.unfinishedCommandFile.path): \(error.localizedDescription)")
             }
             do {
-                try self.loadJournal()
+                try self.loadJournal(scope: scope)
             } catch {
                 self.deferLidIfNeeded(deferred)
                 return .failure(.recordsUnreadable(self.refuseForUnreadableJournal(what, error)))
@@ -1287,11 +1296,32 @@ final class SessionManager {
     /// A committed session is independent evidence of the sleep claim.
     /// Rebuild before retiring the name, so a crash still leaves an undo.
     /// Invalid or inaccessible journals are never replaced.
-    private func loadJournal() throws {
-        if let saved = try store.loadState() {
-            state = saved
+    private func loadJournal(scope: TransactionScope = .current) throws {
+        let journal: RuntimeState?
+        do {
+            journal = try store.loadState()
+        } catch {
+            // A damaged journal blocks undo. Keep the end decision under
+            // the recovery lock so repairing the clock cannot revive it.
+            if scope != .current, let saved = try? store.loadSession() {
+                let shouldRetire = scope == .ending
+                    ? (session ?? ownedSession)?.matches(saved) == true
+                    : session == nil && !saved.isLive(at: clock())
+                if shouldRetire { store.markRetainedSessionEnded() }
+            }
+            throw error
+        }
+        if let journal {
+            state = journal
         } else if let live = session {
-            guard !store.sessionRetired, let saved = try store.loadSession(), live.matches(saved) else {
+            let saved = try store.loadSession()
+            // Only the running process can retain evidence after both
+            // files disappear. Its committed snapshot can authorize undo
+            // alone, never a resume or a new change. A replacement, unsafe
+            // entry or retirement marker always vetoes this fallback.
+            let lostBoth = scope == .ending && saved == nil && live.id != nil &&
+                live.sleepClaim && live == ownedSession && state.sleepDisabledByUs
+            guard !store.sessionRetired, lostBoth || saved.map(live.matches) == true else {
                 throw StoreError.unreadable(file: paths.stateFile.path, detail: "missing journal, session ownership unknown")
             }
             // Only this instance's last durable snapshot for the same
@@ -1607,7 +1637,7 @@ final class SessionManager {
             return
         case .failure(.sessionChanged): return
         case .failure(.lockUnavailable):
-            // The lock file itself cannot be used; retrying cannot fix it.
+            if lidEventDeferred { scheduleSettleRetry() }
             return
         case .failure(.commandRunning):
             // A newer command holds the lock; its holder settles when it
@@ -1624,8 +1654,14 @@ final class SessionManager {
         if !checked { scheduleSettleRetry() }
     }
 
-    private func deferLidIfNeeded(_ deferred: Deferred?) {
-        guard case .lidEvent? = deferred, canApplySessionActions else { return }
+    private func deferLidIfNeeded(_ deferred: Deferred?, lockWarning: String? = nil) {
+        guard canApplySessionActions else { return }
+        if case .lidEvent? = deferred {
+            deferredLockWarning = lockWarning
+        } else {
+            if lidEventDeferred, let lockWarning, deferred == nil { deferredLockWarning = lockWarning }
+            return
+        }
         lidEventDeferred = true
         scheduleSettleRetry()
     }
@@ -2177,7 +2213,7 @@ final class SessionManager {
         retryTimer?.invalidate()
         retryTimer = nil
         let outcome: EndOutcome
-        switch await exclusive("end", scope: .lifecycle, owes: .end(reason), beforeJournal: {
+        switch await exclusive("end", scope: .ending, owes: .end(reason), beforeJournal: {
             self.detachIfReplaced()
         }, { await self.performEnd(reason: reason) }) {
         case let .success(o): outcome = o
@@ -2252,7 +2288,7 @@ final class SessionManager {
     /// about 5 minutes, while the recovery agent tries to restore sleep
     /// every 60 s after a failed `disablesleep 0`. A quit or an end's retry
     /// asks too, and its refusal counts the same, so the bound can come
-    /// sooner. A display list that cannot be read counts as a refusal. An
+    /// sooner. A missing laptop hinge or display reading counts as a refusal. An
     /// ask postponed for a lifecycle operation, a live `sudo pmset` or the
     /// display check's confirmation is not a refusal. Still refused by then, sleep is not
     /// coming back (the sudoers rule is gone, say), and owing it would hold
@@ -2281,6 +2317,7 @@ final class SessionManager {
     /// stays scheduled and the lid is no longer watched.
     private func dropClosedLidSleep() {
         closedLidSleepOwed = false
+        closedLidSleepAsks += 1
         closedLidSleepRetry?.invalidate()
         closedLidSleepRetry = nil
         stopWatchingDisplaysForClosedLidSleep()
@@ -2316,35 +2353,33 @@ final class SessionManager {
         guard lifecycleOperations == 0, unfinishedCommand == nil else {
             return askForClosedLidSleepLater(retrying: retrying)
         }
-        guard clamshell() == true else {
+        let closed = clamshell()
+        let reading = LidObserver.reading(closed: closed, externalDisplay: closed == true ? externalDisplay() : nil)
+        switch reading {
+        case .open:
             Log.info("session end: the lid is open, so no sleep is requested")
             dropClosedLidSleep()
             return
-        }
-        // A lid closed at a desk keeps the Mac awake on its external
-        // display, as macOS does. `AppleClamshellCausesSleep` is not read:
-        // it stays false after that display is unplugged with the lid
-        // still closed (spec section 3), and that Mac has to sleep. A
-        // display list that cannot be read is not taken as no display, and
-        // no display has to stay so for the lid observer's debounce with no
-        // display change in between, read again before the ask, so that a
-        // display that drops out for a moment, once or again and again,
-        // does not put a Mac in use at a desk to sleep.
-        switch externalDisplay() {
-        case true?:
+        case .closedAtDesk:
             Log.info("session end: the lid is closed at a desk, so no sleep is requested")
             dropClosedLidSleep()
             return
-        case nil:
+        case nil where !hasSeenHinge && services?.hasSeenBattery != true:
+            // A desktop with no evidence of a hinge should never delay quit.
+            dropClosedLidSleep()
+            return
+        case nil, .closedDisplaysUnknown:
             closedLidSleepRefusals += 1
             if closedLidSleepRefusals >= Self.closedLidSleepRefusalLimit {
                 dropClosedLidSleep()
-                Log.error("session end with the lid closed: no sleep requested after \(closedLidSleepRefusals) refusals or unreadable display lists, so Insomnia stops asking and a quit no longer waits for it")
+                Log.error("session end: giving up after \(closedLidSleepRefusals) refusals or missing lid or display readings")
                 return
             }
-            Log.error("session end with the lid closed: the display list could not be read (\(closedLidSleepRefusals) of \(Self.closedLidSleepRefusalLimit)), so whether the lid is closed at a desk is unknown; asking again in \(Int(recoveryRetryDelay)) s")
+            Log.error("session end: \(closed == nil ? "lid" : "display list") unavailable, retrying in \(Int(recoveryRetryDelay)) s")
             return askForClosedLidSleepLater(retrying: true)
-        case false?:
+        case .closed:
+            // Confirm both readings after a full debounce, including
+            // after a failed confirmation or a display change.
             if !confirming, closedLidSleepConfirmDelay > 0 {
                 watchDisplaysForClosedLidSleep()
                 return askForClosedLidSleepLater(after: closedLidSleepConfirmDelay, retrying: retrying, confirming: true)
@@ -3903,11 +3938,10 @@ final class SessionManager {
         // sudo pmset that did not stop on SIGTERM ends the reconcile too:
         // step 3 would run a second `disablesleep 0` beside the live one.
         // The lock goes to the command and the end is retried when it exits.
-        // A session.json kept in place is renamed by an end, which is
-        // retried until it moves, so saved output volumes alone then call
-        // for one too, as on any other dirty journal.
+        // A retained session needs a cleanup retry even when the
+        // journal is clean. Keep the menu and CLI pending until it moves.
         let savedOutputs = Set(state.savedAudioOutputs.map(\.deviceUID))
-        let owesEnd = keptSessionFile != nil ? state.isDirty : state.isDirty(leavingOutAudioOf: savedOutputs)
+        let owesEnd = keptSessionFile != nil || state.isDirty(leavingOutAudioOf: savedOutputs)
         if onDisk != nil {
             Log.info("reconcile: session expired, restoring")
             // The timer ran out while the app was not running. Its end owes
@@ -4324,6 +4358,7 @@ final class SessionManager {
     /// Stop the countdown redraw. The lid observer calls this on lid close,
     /// which is what keeps a 1 Hz timer from costing battery in the bag.
     func pauseCountdown() {
+        hasSeenHinge = true
         lidTakenAsClosed = true
         countdownPaused = true
         countdownTimer?.invalidate()

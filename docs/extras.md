@@ -47,6 +47,8 @@ single instance are fine. Insomnia checks for other instances before and
 after reading the process arguments. It carries over the profile options
 with spaces and quotes intact. If it cannot read the full argument list
 or verify the process identity, it leaves the browser open and explains why.
+The status scan skips invalid or duplicate process IDs. A failed read can
+reuse an earlier result only for the same verified process identity.
 The menu captures the process ID and kernel start time. If the browser
 restarts before confirmation, reopen the menu to select the new instance.
 Insomnia ignores arguments after a standalone `--` when detecting flags
@@ -120,11 +122,11 @@ the URL is built into the app, never read from a network answer. Nothing is
 downloaded or installed; an upgrade is the installer run again
 (docs/install.md, Upgrades).
 
-`INSOMNIA_HOME` relocates app support files, logs, and LaunchAgents for testing,
-but only when `INSOMNIA_RELOCATED_HOME=1` marks the process as a test harness.
-The app ignores a lone `INSOMNIA_HOME`. The shipped install, uninstall and
-recovery scripts refuse a relocated home or an active harness marker before
-changing the system. Unset both variables for a normal installation.
+In-process tests use `INSOMNIA_HOME` with `INSOMNIA_RELOCATED_HOME=1` to
+isolate their files. The GUI, `--session` commands and production install,
+uninstall and recovery scripts reject a nonempty `INSOMNIA_HOME` or an
+active harness marker. Unset both variables for normal use. The GUI
+and its recovery agent must use the same session, journal and locks.
 The test suite uses private script copies with simulated system commands
 and temporary paths for the app, agent and sudoers rule. See [Paths.swift](../Sources/Insomnia/Store/Paths.swift)
 for the layout.

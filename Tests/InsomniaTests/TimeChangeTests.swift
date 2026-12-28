@@ -54,6 +54,33 @@ final class TimeChangeTests: XCTestCase {
         XCTAssertEqual(try h.store.loadSession(), next)
     }
 
+    func testUnreadableJournalCannotReviveAnEndedSessionAfterClockCorrection() async throws {
+        for duringLaunch in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let m = h.makeManager()
+            await m.start(duration: 3600)
+            let session = try Data(contentsOf: h.home.paths.sessionFile)
+            let state = try Data(contentsOf: h.home.paths.stateFile)
+            let damaged = Data("{".utf8)
+            try damaged.write(to: h.home.paths.stateFile)
+            h.clock.advance(-600)
+            if duringLaunch { await h.makeManager().reconcile() }
+            else { await m.checkSleepHeld() }
+            XCTAssertTrue(h.store.sessionRetired)
+            XCTAssertEqual(try Data(contentsOf: h.home.paths.sessionFile), session)
+            XCTAssertEqual(try Data(contentsOf: h.home.paths.stateFile), damaged)
+            XCTAssertEqual(h.guardFake.calls, ["disablesleep 1"])
+            h.clock.advance(600)
+            try state.write(to: h.home.paths.stateFile)
+            let restarted = h.makeManager()
+            await restarted.reconcile()
+            XCTAssertFalse(restarted.isActive)
+            XCTAssertFalse(h.store.sessionRetired)
+            XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("disablesleep") }, ["disablesleep 1", "disablesleep 0"])
+        }
+    }
+
     func testAppRetiresImmutableSessionBeforeUndoAndRestart() async throws {
         let m = h.makeManager()
         await m.start(duration: 3600)

@@ -127,6 +127,37 @@ final class LidObserverTests: XCTestCase {
         XCTAssertEqual(attempts, 3)
     }
 
+    func testRegisteredObserverWarnsOnceUntilHardwareRecovers() async {
+        var warnings: [Bool] = []
+        let observer = LidObserver(read: { self.reading }, debounce: debounce, register: { true })
+        observer.onMonitoringFailure = { warnings.append($0) }
+        observer.start()
+        defer { observer.stop() }
+        reading = nil
+        observer.handleInterest()
+        XCTAssertTrue(warnings.isEmpty)
+        await waitUntil("sensor outage warning") { warnings == [true] }
+        reading = .closedDisplaysUnknown
+        await pastTheDebounce()
+        XCTAssertEqual(warnings, [true])
+        reading = .open
+        await waitUntil("sensor recovered") { warnings == [true, false] }
+    }
+
+    func testUnknownHardwareOnlyWarnsWhenALaptopIsExpected() async {
+        var warnings: [Bool] = []
+        let observer = LidObserver(read: { nil }, debounce: debounce, register: { true })
+        observer.onMonitoringFailure = { warnings.append($0) }
+        observer.start()
+        defer { observer.stop() }
+        await pastTheDebounce()
+        XCTAssertTrue(warnings.isEmpty)
+        observer.expectsHinge = { true }
+        await waitUntil("known laptop outage") { warnings == [true] }
+        observer.stop()
+        XCTAssertEqual(warnings, [true, false])
+    }
+
     func testMissingStartupSamplePreservesClosedBaseline() async {
         let observer = makeObserver()
         defer { observer.stop() }

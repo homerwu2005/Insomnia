@@ -596,12 +596,40 @@ final class BrowserThrottleTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testScanNeverReadsOrCachesInvalidOrAmbiguousPids() async {
+        let apps = [42, 42, -1, 0, 1, 56].map { BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: Int32($0)) }
+        let throttle = BrowserThrottle(argvReader: { pid in
+            XCTAssertEqual(pid, 56)
+            return ["Chrome"]
+        }, runningApps: { apps })
+        for _ in 0..<2 {
+            let statuses = await throttle.scan(config: Config())
+            XCTAssertEqual(statuses.map(\.pid), [56])
+        }
+    }
+
+    @MainActor
+    func testUnknownProcessIdentityCannotInheritStatusByPidAlone() async {
+        let readable = Locked(true)
+        let throttle = BrowserThrottle(argvReader: { _ in
+            guard readable.value else { throw BrowserProcessError(detail: "read failed") }
+            return ["Chrome"]
+        }, runningApps: { [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42)] })
+        _ = await throttle.scan(config: Config())
+        readable.value = false
+        let result = await throttle.scan(config: Config())
+        XCTAssertEqual(result.first?.unknown, true)
+        XCTAssertTrue(throttle.throttledBrowsers.isEmpty)
+    }
+
     /// L20: a transient `ps` failure must not make a running browser
     /// disappear from the list or lose the status already known about it.
     @MainActor
     func testScanKeepsTheLastKnownStatusWhenArgsCannotBeRead() async {
         let chromePath = chrome
-        let apps = [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42)]
+        let identity = ProcessIdentity(startedAt: 100, startedAtMicros: 5, bootSession: "test")
+        let apps = [BrowserApp(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, identity: identity)]
         let readable = Locked(true)
         let throttle = BrowserThrottle(
             argvReader: { [chromePath] _ in
@@ -612,7 +640,7 @@ final class BrowserThrottleTests: XCTestCase {
         )
 
         let first = await throttle.scan(config: Config())
-        let expected = BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: true)
+        let expected = BrowserStatus(bundleId: "com.google.Chrome", name: "Chrome", pid: 42, unthrottled: true, identity: identity)
         XCTAssertEqual(first, [expected])
 
         readable.value = false
