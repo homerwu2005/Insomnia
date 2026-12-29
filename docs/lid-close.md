@@ -14,15 +14,25 @@ the lid already closed.
 
 A MacBook used closed on an external display is in use at a desk, so
 Insomnia does not act on that lid: the countdown keeps running and nothing
-is paused, muted or darkened. Unplug the display and the lid actions run
-then, apart from the darkening, which macOS already does under that lid;
-plug it in again and they are undone. A lid that closed in a bag stays
-closed for Insomnia when you plug in a display, until you open it. If macOS
-cannot list the displays when the lid closes, Insomnia does not act on the
-lid yet: it checks the list again every 2 seconds and decides once it can tell
+is paused, muted or darkened. Unplug the last display and the lid actions
+run. macOS already keeps the built-in panel dark. Reconnecting a display
+undoes the close after confirmation, even if Insomnia relaunched in
+between or the display was already back at launch. If the panel or
+keyboard still needs its brightness restored, open the lid to finish.
+A lid that closed in a bag stays closed for Insomnia when you plug in
+a display, until you open it.
+
+Insomnia records which session handled the close and whether losing
+the display caused it. A headset still awaiting restore from an older
+session cannot suppress a new close or its optional screen lock.
+Older journals without this history keep the previous conservative
+behavior until the lid opens or the session ends.
+
+If macOS cannot list the displays when the lid closes, Insomnia waits.
+It checks the list again every 2 seconds and decides once it can tell
 whether a display is connected. This also applies when starting or
-resuming a session. Until a reliable reading arrives, only existing
-journaled lid actions establish a closed baseline. If the first reliable
+resuming a session. Until a reliable reading arrives, Insomnia keeps
+the session's last handled lid state. If the first reliable
 reading finds an external display, unplugging it later still delivers the
 close.
 
@@ -41,7 +51,9 @@ known laptop trigger a warning. Lock manually until monitoring recovers.
 
 The menu can show a momentary reading before the two-second confirmation.
 Only confirmed lid changes affect the Low Power Mode rule. A menu refresh
-during a brief flap cannot leave that rule enabled.
+during a brief flap cannot leave that rule enabled. A delayed lid retry
+does not block the battery and thermal rules. A previous close alone
+cannot switch Low Power Mode back on while the retry awaits confirmation.
 
 ## Display and keyboard backlight
 

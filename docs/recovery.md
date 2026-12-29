@@ -153,8 +153,12 @@ repeated field. Both paths reject duplicate recovery keys, including
 escaped spellings, at the root and within each frozen process, audio
 output or App Nap entry. Different entries can use the same keys. The
 scripts compare array lengths with the original JSON and check every
-entry before undo. If a read fails, the script preserves the journal
-for another attempt. Invalid journal data blocks automatic undo.
+entry before undo. They also check which power flags are present in the
+original file. Missing and null flags default to false. If the system
+tool cannot read the type or value of a present flag, recovery stops
+before issuing commands and keeps the journal for another attempt.
+The uninstaller repeats this check even when recovery reported success.
+Invalid journal data blocks automatic undo.
 
 Insomnia checks the file size before loading configuration, session and
 journal files. Each has a 1 MiB limit. An oversized journal stays in place
@@ -276,8 +280,9 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   other exit counts as a failure. Then a pending end runs again.
   Otherwise Insomnia reads Low Power Mode. If it reads off, Insomnia runs
   its own `lowpowermode 0` and forgets the mode only once that succeeds.
-  Then it replays a refused lid event, after waiting out the 2 s lid
-  debounce, and runs the floor rules again. If the mode cannot be read or
+  A refused lid event waits for a fresh reading and the 2 s debounce.
+  Battery and thermal rules can retry during that wait and run again
+  after the lid event settles. If the mode cannot be read or
   switched off, or the journal cannot be written, it tries again every
   30 s while the session lasts.
 - **Audio:** the backstop preserves volume/mute entries but cannot restore

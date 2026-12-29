@@ -2974,6 +2974,8 @@ final class RecoveryScriptTests: XCTestCase {
     func testTypedCorruptJournalIsRejectedByBackstopWithoutCommands() throws {
         let corrupt = [
             "[]",
+            #"{"lidSessionID":1}"#,
+            #"{"lidClosedByDisplayLoss":"false"}"#,
             #"{"sleepDisabledByUs":"true"}"#,
             #"{"sleepDisabledByUs":false,"frozenProcesses":"garbage"}"#,
             #"{"sleepDisabledByUs":false,"frozenProcesses":[{"pid":"12"}]}"#,
@@ -3092,6 +3094,8 @@ final class RecoveryScriptTests: XCTestCase {
     func testUninstallRejectsTypedCorruptJournalEvenWhenBackstopExitsZero() throws {
         for json in [
             "[]",
+            #"{"lidSessionID":1}"#,
+            #"{"lidClosedByDisplayLoss":"false"}"#,
             #"{"sleepDisabledByUs":"true"}"#,
             #"{"sleepDisabledByUs":false,"frozenProcesses":"garbage"}"#,
             #"{"sleepDisabledByUs":false,"savedDisplayBrightness":"bright"}"#,
@@ -3361,6 +3365,45 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(uninstall.stderr.contains("private.domain"))
         XCTAssertTrue(fx.exists(fx.app))
         XCTAssertEqual(try String(contentsOf: fx.state, encoding: .utf8), json)
+    }
+
+    func testPowerFlagReadFailureBlocksRecoveryAndIndependentPurge() throws {
+        for (flag, option) in [
+            ("sleepDisabledByUs", "-extract"), ("lowPowerSetByUs", "-extract"),
+            ("sleepRestorePendingVerification", "-extract"), ("lowPowerSetByUs", "-type")
+        ] {
+            let f = try ScriptFixture()
+            defer { f.destroy() }
+            let fake = f.bin.appendingPathComponent("unreadable-power")
+            try TestScripts.write("""
+            #!/bin/bash
+            if [[ "$1" == \(option) && "$2" == \(flag) ]]; then exit 1; fi
+            exec /usr/bin/plutil "$@"
+            """, to: fake)
+            for script in [f.backstop, f.uninstall] {
+                let source = try String(contentsOf: script, encoding: .utf8)
+                try ScriptFixture.patch(source, ["PLUTIL": fake.path]).write(to: script, atomically: true, encoding: .utf8)
+            }
+            let json = #"{"sleepDisabledByUs":true,"\u006cowPowerSetByUs":true,"sleepRestorePendingVerification":true}"#
+            try f.writeState(json)
+            let recovery = try f.run(f.backstop)
+            XCTAssertNotEqual(recovery.status, 0, flag)
+            XCTAssertTrue(f.log().contains("could not read recovery power flags"), f.log())
+            XCTAssertTrue(f.calls().isEmpty, flag)
+            XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), json)
+
+            // An older backstop may report success. With no other work the
+            // independent check must still distinguish failed reads from false.
+            try f.installMachinery()
+            try TestScripts.write("#!/bin/bash\nexit 0\n", to: f.backstop, executable: false)
+            let remaining = #"{"\#(flag)":false}"#
+            try f.writeState(remaining)
+            let uninstall = try f.run(f.uninstall, ["--purge"])
+            XCTAssertNotEqual(uninstall.status, 0, flag)
+            XCTAssertTrue(uninstall.stderr.contains("could not read recovery power flags"), uninstall.stderr)
+            XCTAssertTrue(f.exists(f.app) && f.exists(f.plist) && f.exists(f.sudoers))
+            XCTAssertEqual(try String(contentsOf: f.state, encoding: .utf8), remaining)
+        }
     }
 
     func testMidArrayReadFailureCannotPublishAPrefix() throws {

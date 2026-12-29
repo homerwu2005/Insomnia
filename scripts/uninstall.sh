@@ -369,7 +369,7 @@ record_text_problems() { # file
   if [[ "$kind" == session ]]; then
     keys="id startedAt endsAt extensions sleepClaim"
   else
-    keys="sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs frozenProcesses frozenPids appNapOverrides savedAudioOutputs savedMuted savedOutputVolume savedDisplayBrightness savedKeyboardBrightness displayRestoreRefused keyboardRestoreRefused displayRestoredUnderLowPower"
+    keys="sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs lidSessionID lidClosedByDisplayLoss frozenProcesses frozenPids appNapOverrides savedAudioOutputs savedMuted savedOutputVolume savedDisplayBrightness savedKeyboardBrightness displayRestoreRefused keyboardRestoreRefused displayRestoredUnderLowPower"
   fi
   str='^"([^"\\]|\\.)*"'
   plain='^[^]["{}]+'
@@ -519,7 +519,7 @@ record_text_problems() { # file
 
 # plutil collapses duplicate object keys and a failed extraction does not
 # establish end-of-array. Index the original, size-bounded JSON once, after
-# syntax validation. Only counts leave this walk.
+# syntax validation. Return only counts and the names of present power flags.
 journal_array_index() { # file
   LC_ALL=C /usr/bin/awk '
     BEGIN {
@@ -550,7 +550,11 @@ journal_array_index() { # file
         }
         if (c=="\"") { quoted=1; word=""; continue }
         if (c==":") {
-          if (depth==1) root=word
+          if (depth==1) {
+            root=word
+            if (root=="sleepDisabledByUs" || root=="lowPowerSetByUs" || root=="sleepRestorePendingVerification")
+              present[root]=1
+          }
           if (depth==3 && list!="" && word ~ /^[a-zA-Z]+$/ && index(fields[list]," " word " ")) {
             if (seen[word]==entry) bad=1
             seen[word]=entry
@@ -566,7 +570,8 @@ journal_array_index() { # file
     }
     END {
       if (bad || quoted || depth!=0 || !NR) exit 1
-      print count["frozenProcesses"]+0, count["frozenPids"]+0, count["savedAudioOutputs"]+0, count["appNapOverrides"]+0
+      for (key in present) flags=flags " " key
+      print count["frozenProcesses"]+0, count["frozenPids"]+0, count["savedAudioOutputs"]+0, count["appNapOverrides"]+0, flags
     }
   ' "$1"
 }
@@ -576,7 +581,7 @@ journal_array_index() { # file
 read_journal_arrays() { # file
   local index key t count raw
   index="$(journal_array_index "$1")" || return 1
-  read -r frozen_count legacy_count output_count app_nap_count <<< "$index" || return 1
+  read -r frozen_count legacy_count output_count app_nap_count power_keys <<< "$index" || return 1
   over_limit=""
   for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
     case "$key" in
@@ -599,6 +604,26 @@ read_journal_arrays() { # file
   return 0
 }
 
+# The index distinguishes absence from a failed plutil lookup. Read each
+# present flag once, before any undo, and use this snapshot throughout.
+read_power_flags() { # file
+  local key t value
+  sleep_held=false; low_power=false; verify_only=0
+  for key in $power_keys; do
+    t="$("$PLUTIL" -type "$key" -o - "$1" 2>/dev/null)" || return 1
+    [[ "$t" == "(any)" ]] && continue  # JSON null, as in decodeIfPresent
+    [[ "$t" == bool ]] || return 1
+    value="$(extract "$1" "$key")" || return 1
+    [[ "$value" == true || "$value" == false ]] || return 1
+    case "$key" in
+      sleepDisabledByUs) sleep_held=$value ;;
+      lowPowerSetByUs) low_power=$value ;;
+      sleepRestorePendingVerification) if [[ "$value" == true ]]; then verify_only=1; fi ;;
+    esac
+  done
+  return 0
+}
+
 # plutil also reads XML and binary property lists, which the app's
 # JSONDecoder refuses. Check the file's own bytes as well as plutil's JSON
 # view, the same way session_shape_problems checks session.json.
@@ -615,7 +640,9 @@ journal_shape_problems() { # file
     echo "state.json is not a JSON object"
     return 0
   fi
-  for key in sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
+  t="$(type_of "$f" lidSessionID)"
+  [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "lidSessionID is a $t, not a string"
+  for key in lidClosedByDisplayLoss savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
   done
@@ -880,17 +907,18 @@ journal_problems() {
     return 0
   fi
   if [[ -n "$over_limit" ]]; then echo "$over_limit"; return 0; fi
+  if ! read_power_flags "$STATE"; then
+    echo "state.json is malformed (unexpected shape): could not read recovery power flags"
+    return 0
+  fi
   shape="$(journal_shape_problems "$STATE")"
   if [[ -n "$shape" ]]; then
     echo "state.json is malformed (unexpected shape):"
     echo "$shape"
     return 0
   fi
-  for key in sleepDisabledByUs lowPowerSetByUs; do
-    if [[ "$(extract "$STATE" "$key" || true)" == "true" ]]; then
-      echo "$key is still true"
-    fi
-  done
+  if [[ "$sleep_held" == true ]]; then echo "sleepDisabledByUs is still true"; fi
+  if [[ "$low_power" == true ]]; then echo "lowPowerSetByUs is still true"; fi
   if (( frozen_count > 0 )); then
     echo "frozen processes are still journaled ($frozen_count entries)"
   fi

@@ -62,10 +62,15 @@ The application, recovery agent and uninstall checks reject duplicate
 recovery fields at the top level and within each process, App Nap and audio
 entry, including escaped spellings. The scripts verify array sizes against
 the original JSON before processing entries. An extraction error cannot
-authorize publication of a shortened list. A retirement marker can survive a failed journal read.
+authorize publication of a shortened list. A failed read of a present
+sleep, sleep verification or Low Power Mode flag blocks both automated
+undo and uninstall. A retirement marker can survive a failed journal read.
 New sessions record a UUID and a sleep claim after the power change succeeds.
 If the journal disappears, this claim permits recovery of sleep. It gives
 no authority to signal a process. See the [recovery rules](docs/recovery.md#starting-and-recovering-a-session).
+The journal also uses the UUID to associate a handled lid close with the
+correct session. A disconnected audio device awaiting restoration cannot
+suppress the next session's screen lock.
 When the app cannot confirm the lock preference, it warns in Settings and
 the status menu. Lock manually until the setting is confirmed.
 Session requests and lid simulation triggers use the same file checks and

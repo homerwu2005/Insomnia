@@ -84,6 +84,7 @@ final class LidObserver {
     private var pending: Bool?
     private var debounceTimer: Timer?
     private var settledWaiter: ((Bool) -> Void)?
+    var waitingForSettlement: Bool { settledWaiter != nil }
     private var needsFreshReading = false
     /// The lid reads closed and its display list cannot be read: logged
     /// once when that starts and once when it ends.
@@ -192,23 +193,32 @@ final class LidObserver {
     /// Seed only the state already handled by the caller. Never swallow
     /// a transition that happened between its read and registration.
     func seed(closed: Bool) {
-        lastDelivered = closed
-        closedByDisplayLoss = false
+        seed(position: closed ? .closed : .open)
+    }
+
+    func seed(position: LidPosition) {
+        lastDelivered = position != .open
+        closedByDisplayLoss = position == .displayLoss
+        atDeskSinceOpen = closedByDisplayLoss
         handleInterest()
-        if displaysUnknown && !closed { atDeskSinceOpen = true }
+        if displaysUnknown && !lastDelivered { atDeskSinceOpen = true }
     }
 
     /// The caller already acted on this baseline. Even the first
     /// sample after registration can represent a new hinge event.
     func start(closed: Bool = false) {
+        start(position: closed ? .closed : .open)
+    }
+
+    func start(position: LidPosition) {
         guard screensObserver == nil else { return }
         screensObserver = NotificationCenter.default.addObserver(forName: Self.displaysChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleInterest() }
         }
-        install(baseline: closed)
+        install(baseline: position)
     }
 
-    private func install(baseline: Bool? = nil) {
+    private func install(baseline: LidPosition? = nil) {
         let installed = register?() ?? registerInterest()
         if !installed {
             unregister()
@@ -223,7 +233,7 @@ final class LidObserver {
             registrationTimer = timer
             RunLoop.main.add(timer, forMode: .common)
         }
-        if let baseline { seed(closed: baseline) } else { handleInterest() }
+        if let baseline { seed(position: baseline) } else { handleInterest() }
         updateMonitoringWarning()
     }
 

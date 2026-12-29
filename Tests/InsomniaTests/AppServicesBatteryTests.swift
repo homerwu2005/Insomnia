@@ -1,8 +1,7 @@
 import XCTest
 @testable import Insomnia
 
-/// S2: the menu's synchronous battery read (`refreshInstant`) must not
-/// swallow a battery change that arrived before the IOKit event.
+/// Service-level tests with simulated power, input, lid and screen events.
 @MainActor
 final class AppServicesBatteryTests: XCTestCase {
     private final class Reads: @unchecked Sendable {
@@ -18,9 +17,15 @@ final class AppServicesBatteryTests: XCTestCase {
 
     private func makeServices(
         h: Harness,
-        reads: Reads
+        reads: Reads,
+        lid: LidObserver = LidObserver(read: { .open }, register: { true }),
+        locker: FakeScreenLocker = FakeScreenLocker()
     ) -> (AppServices, PowerMonitor, SessionManager) {
-        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .seconds(3600))
+        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .seconds(3600), makeSource: { _ in nil })
+        let freezer = FakeFreezer(
+            apps: [RunningApp(pid: 100, bundleId: "com.example.chat", name: "Chat")],
+            processes: [ProcessEntry(pid: 100, ppid: 1, startedAt: 1000)], control: h.procs
+        )
         let services = AppServices(
             paths: h.home.paths,
             notifier: h.notifier,
@@ -29,11 +34,15 @@ final class AppServicesBatteryTests: XCTestCase {
             display: h.display,
             keyboard: h.keyboard,
             browser: BrowserThrottle(readArgs: { _ in "" }, processes: FakeBrowserProcesses(pids: [])),
+            idleSeconds: { 0 },
+            lid: lid,
+            screenLock: locker,
+            freezer: freezer,
             lidSimulation: nil,
             lidSimulationEnabled: false,
             powerMonitor: monitor
         )
-        return (services, monitor, h.makeManager())
+        return (services, monitor, h.makeManager(lockTimeout: 0.05))
     }
 
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
@@ -42,6 +51,129 @@ final class AppServicesBatteryTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), what)
+    }
+
+    func testPowerRetriesInBothDirectionsWhileLidReplayWaitsForAReading() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        var reading: LidReading? = .open
+        let lid = LidObserver(read: { reading }, debounce: 0.01, register: { true })
+        let reads = Reads((.percent(80), false))
+        let (services, monitor, manager) = makeServices(h: h, reads: reads, lid: lid)
+        manager.config.thermalRules = false
+        await manager.start(duration: 3600)
+        services.start(for: manager)
+        defer { services.stop() }
+        await settleQueuedRequests()
+        reading = nil
+        for charging in [false, true] {
+            let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+            await manager.runExclusive("lid open") { XCTFail("recovery lock is busy") }
+            await manager.setLowPower(!charging)
+            lock.release()
+            reads.next = (.percent(35), charging)
+            monitor.refreshBattery() // Quiet snapshot. Only the retry can apply it.
+            await manager.checkSleepHeld()
+            await waitUntil("power retry blocked by lid") { h.guardFake.lowPowerOn == !charging }
+            XCTAssertTrue(lid.waitingForSettlement)
+            XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, !charging)
+        }
+        reading = .open
+        await waitUntil("lid replay was lost") { !lid.waitingForSettlement }
+        XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("lowpowermode") }, ["lowpowermode 1", "lowpowermode 0"])
+    }
+
+    func testWaitingReplayCannotSwitchOnLowPowerFromAStaleClose() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clamshell.closed = true
+        var reading: LidReading? = .closed
+        let lid = LidObserver(read: { reading }, debounce: 0.01, register: { true })
+        let reads = Reads((.percent(80), false))
+        let (services, _, manager) = makeServices(h: h, reads: reads, lid: lid)
+        manager.config.thermalRules = false
+        manager.config.lowPowerOnLidClose = false
+        await manager.start(duration: 3600)
+        services.start(for: manager)
+        defer { services.stop() }
+        await settleQueuedRequests()
+        XCTAssertTrue(manager.lidTakenAsClosed)
+        let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        await manager.runExclusive("lid close") { XCTFail("recovery lock is busy") }
+        lock.release()
+        reading = .closedDisplaysUnknown
+        await manager.checkSleepHeld()
+        XCTAssertTrue(lid.waitingForSettlement)
+
+        // Two inputs queue in order. Only a battery-caused enable posts
+        // this notification. An earlier lid-caused enable would be silent.
+        manager.config.lowPowerOnLidClose = true
+        reads.next = (.percent(35), false)
+        services.refreshInstant()
+        await waitUntil("battery floor never ran") { h.guardFake.lowPowerOn }
+        XCTAssertTrue(h.notifier.posts.contains { $0.title == "Low Power Mode on" && $0.body.contains("35%") })
+        reading = .open
+        await waitUntil("a later open did not supersede the close") { !manager.lidTakenAsClosed }
+        XCTAssertEqual(h.audio.mutes, 0)
+        XCTAssertTrue(h.display.sets.isEmpty)
+    }
+
+    func testWaitingHeadsetDoesNotHideDisplayLossAndReturnSurvivesRelaunch() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        // Left behind when an earlier session ended with the headset unplugged.
+        var state = RuntimeState()
+        state.savedAudioOutputs = [.init(deviceUID: "headset", name: nil, volume: 0.3, muted: false, saveID: "previous")]
+        try h.store.saveState(state)
+        h.clamshell.closed = true
+        h.clamshell.atDesk = true
+        h.display.builtInIsOnline = false
+        let first = h.makeManager()
+        await first.reconcile()
+        await first.start(duration: 3600)
+        let id = try XCTUnwrap(first.session?.id)
+        var reading: LidReading? = .closedAtDesk
+        let reads = Reads((.percent(80), false))
+        let locker = FakeScreenLocker()
+        let lid = LidObserver(read: { reading }, debounce: 0.01, register: { true })
+        let (services, _, resumed) = makeServices(h: h, reads: reads, lid: lid, locker: locker)
+        await resumed.reconcile()
+        XCTAssertEqual(resumed.lidPosition, .open)
+        resumed.config.lockScreenOnLidClose = true
+        resumed.config.muteOnLidClose = true
+        resumed.config.freezeList = ["com.example.chat"]
+        resumed.config.lowPowerOnLidClose = false
+        services.start(for: resumed)
+        defer { services.stop() }
+        reading = .closed
+        h.clamshell.atDesk = false
+        lid.handleInterest()
+        await waitUntil("disconnect did not close") { resumed.lidTakenAsClosed }
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertTrue(h.audio.muted)
+        XCTAssertEqual(h.procs.stoppedNow, [100])
+        let saved = try XCTUnwrap(try h.store.loadState())
+        XCTAssertEqual(saved.lidPosition(for: id), .displayLoss)
+        XCTAssertEqual(saved.lidPosition(for: UUID()), .open)
+        services.stop()
+
+        // Display already reconnected when the next process registers.
+        h.clamshell.atDesk = true
+        let nextLid = LidObserver(read: { .closedAtDesk }, debounce: 0.01, register: { true })
+        let (next, _, restored) = makeServices(h: h, reads: reads, lid: nextLid, locker: locker)
+        await restored.reconcile()
+        XCTAssertEqual(restored.lidPosition, .displayLoss)
+        restored.config.lowPowerOnLidClose = false
+        next.start(for: restored)
+        defer { next.stop() }
+        await waitUntil("display return did not undo close") { !restored.lidTakenAsClosed }
+        XCTAssertFalse(h.audio.muted)
+        XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+        XCTAssertTrue(restored.countdownTimerArmed)
+        XCTAssertEqual(locker.calls, 1)
+        let reopened = try XCTUnwrap(try h.store.loadState())
+        XCTAssertEqual(reopened.lidPosition(for: id), .open)
+        XCTAssertEqual(reopened.savedAudioOutputs.map(\.deviceUID), ["headset"])
     }
 
     func testRawMenuLidSnapshotNeverSwitchesLowPowerMode() async {

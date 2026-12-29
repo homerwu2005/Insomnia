@@ -50,7 +50,8 @@ final class AppServices {
     private let display: any DisplayDimming
     private let keyboard: any KeyboardBacklighting
     private let freezer: any Freezing
-    private let lid = LidObserver()
+    private let screenLock: any ScreenLocking
+    private let lid: LidObserver
     /// The file trigger behind scripts/simulate-lid.sh. Compiled into debug
     /// builds and INSOMNIA_LID_SIMULATION release builds only
     /// (`LidSimulationBuild`); nil in every other build, and only started
@@ -108,6 +109,9 @@ final class AppServices {
         keyboard: any KeyboardBacklighting = NoopKeyboardBacklight(),
         browser: BrowserThrottle? = nil,
         idleSeconds: @escaping @Sendable () -> Double = { UserInput.secondsSinceLastInput() },
+        lid: LidObserver = LidObserver(),
+        screenLock: any ScreenLocking = LoginFrameworkScreenLocker(),
+        freezer: (any Freezing)? = nil,
         lidSimulation: (any LidSimulating)? = LidSimulationBuild.makeWatcher(),
         lidSimulationEnabled: Bool = LidSimulationBuild.isCompiledIn,
         powerMonitor: PowerMonitor? = nil,
@@ -118,10 +122,12 @@ final class AppServices {
         self.audio = audio
         self.display = display
         self.keyboard = keyboard
+        self.lid = lid
         self.lidSimulation = lidSimulation
         self.lidSimulationEnabled = lidSimulationEnabled
         self.sampler = BrightnessSampler(display: display, keyboard: keyboard, idleSeconds: idleSeconds)
-        self.freezer = Freezer(control: processControl)
+        self.screenLock = screenLock
+        self.freezer = freezer ?? Freezer(control: processControl)
         self.browser = browser ?? BrowserThrottle()
         self.power = powerMonitor ?? PowerMonitor()
         self.network = network
@@ -140,7 +146,7 @@ final class AppServices {
 
         (notifier as? Notifier)?.requestAuthorizationIfNeeded()
 
-        lidActions = LidActions(manager: manager, freezer: freezer, audio: audio, display: display, keyboard: keyboard, screenLock: LoginFrameworkScreenLocker(), sampler: sampler)
+        lidActions = LidActions(manager: manager, freezer: freezer, audio: audio, display: display, keyboard: keyboard, screenLock: screenLock, sampler: sampler)
         floors = FloorRuleDriver(manager: manager, notifier: notifier)
         // The panel under Insomnia's own Low Power Mode reads the mode's
         // rescaled value: sample once more just before the mode goes on
@@ -159,7 +165,7 @@ final class AppServices {
         lid.expectsHinge = { [weak self] in self?.hasSeenBattery == true }
         lid.onMonitoringFailure = { [weak manager] in manager?.monitoringFailed($0) }
         lastLidEvent = manager.lidTakenAsClosed
-        lid.start(closed: lastLidEvent)
+        lid.start(position: manager.lidPosition)
         status.lidClosed = lid.isClosed
         sampleBrightnessIfLidOpen()
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -405,9 +411,8 @@ final class AppServices {
 
     /// An unfinished power command has exited and the manager has checked
     /// Low Power Mode against the journal. A lid event refused while it ran
-    /// is replayed for the state of the latest lid event, which runs the
-    /// floors after it; otherwise the floors run now, on the corrected
-    /// journal, and ask again for any Low Power change refused meanwhile.
+    /// is replayed for the state of the latest lid event. If that has to
+    /// wait, power and thermal rules still run on the corrected journal.
     ///
     /// The replay waits for a hinge change still in the observer's 2 s
     /// debounce. Delivered, that change runs the actions for the new state
@@ -423,6 +428,7 @@ final class AppServices {
             guard let self, self.running, !delivered else { return }
             self.lidChanged(self.lastLidEvent, replay: true)
         }
+        if lid.waitingForSettlement { powerChanged() }
     }
 
     private func lidChanged(_ closed: Bool, replay: Bool = false, simulated: Bool = false) {
@@ -433,8 +439,13 @@ final class AppServices {
         // Numbered now, not when its turn comes: an open makes a close that
         // is still queued stale at once.
         let event = closed && !replay ? actions.recordClose() : actions.lidEventArrived()
+        let byDisplayLoss = !simulatedLidEvent && lid.closedByDisplayLoss
         enqueueTask(in: \.lidTasks) {
-            if closed { await actions.onClose(event: event) } else { await actions.onOpen() }
+            if closed {
+                await actions.onClose(event: event, byDisplayLoss: byDisplayLoss)
+            } else {
+                await actions.onOpen()
+            }
             guard !Task.isCancelled, self.running else { return }
             self.syncState()
             // The lid is a Low Power Mode cause (spec section 4): re-run the
@@ -474,7 +485,9 @@ final class AppServices {
         let thermal = power.thermalState
         // A menu refresh can observe a change that subsequently fails
         // debounce. Only the accepted baseline or an event drives power.
-        let lidClosed = lastLidEvent
+        // Until replay confirms the hinge, an earlier close may keep
+        // our mode on, but must not enable it again on its own.
+        let lidClosed = lastLidEvent && (!lid.waitingForSettlement || manager?.state.lowPowerSetByUs == true)
         enqueueTask(in: \.floorTasks) {
             await floors.run(battery: battery, isCharging: charging, thermal: thermal, lidClosed: lidClosed)
             guard !Task.isCancelled, self.running else { return }

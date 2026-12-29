@@ -204,6 +204,9 @@ for frozen processes, audio outputs and App Nap changes. Open Insomnia to
 identify a disconnected output or inspect a pending process. Reconnect the
 output and let the app restore it before trying again. Manual cleanup
 guidance for legacy App Nap settings can still include bundle identifiers.
+If the uninstaller cannot verify the saved power settings, it leaves the
+app, agent, permission rule and recovery data in place, including with
+`--purge`. Retry after the journal is readable again.
 
 It removes a recognized backup at
 `~/Applications/.Insomnia.app.previous`. In a stopped installer's staging

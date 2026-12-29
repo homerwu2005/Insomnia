@@ -302,6 +302,23 @@ final class LidObserverTests: XCTestCase {
         XCTAssertFalse(observer.closedByDisplayLoss)
     }
 
+    func testRestoredDisplayLossWaitsForARealOpenIfBrightnessIsJournaled() async {
+        let observer = makeObserver()
+        defer { observer.stop() }
+        observer.brightnessJournaled = { true }
+        reading = .closedDisplaysUnknown
+        observer.seed(position: .displayLoss)
+        reading = .closedAtDesk
+        observer.handleInterest()
+        await pastTheDebounce()
+        XCTAssertTrue(observer.closedByDisplayLoss)
+        XCTAssertTrue(events.isEmpty)
+        reading = .open
+        observer.handleInterest()
+        await waitUntil("physical open was lost") { !events.isEmpty }
+        XCTAssertEqual(events, ["change false"])
+    }
+
     /// A saved brightness only a lid open may restore keeps a lid closed by
     /// its display's unplugging closed when the display comes back.
     func testADisplayBackLeavesTheLidClosedWhileABrightnessWaits() async {

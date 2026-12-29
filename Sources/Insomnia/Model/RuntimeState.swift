@@ -146,12 +146,43 @@ struct SavedAudioOutput: Codable, Equatable, Hashable, Sendable {
     var label: String { name ?? deviceUID }
 }
 
+/// A physical close stays closed at a desk. Only a close caused by
+/// disconnecting the last display can be reversed by reconnecting it.
+enum LidPosition: Sendable {
+    case open, closed, displayLoss
+}
+
 /// Everything Insomnia has changed on the machine and must undo.
 /// Written to disk *before* each change is made and undone from disk, never
 /// from memory (spec section 8 invariants).
 struct RuntimeState: Codable, Equatable, Sendable {
     var sleepDisabledByUs: Bool = false {
-        didSet { sleepRestorePendingVerification = false }
+        didSet {
+            sleepRestorePendingVerification = false
+            if !sleepDisabledByUs {
+                lidSessionID = nil
+                lidClosedByDisplayLoss = nil
+            }
+        }
+    }
+    // These are session metadata, never undo entries. An identified session
+    // with no close is open even if older audio devices still need a restore.
+    private var lidSessionID: String?
+    private var lidClosedByDisplayLoss: Bool?
+
+    mutating func recordLid(_ position: LidPosition, for id: UUID) {
+        lidSessionID = id.uuidString
+        lidClosedByDisplayLoss = position == .open ? nil : position == .displayLoss
+    }
+
+    func lidPosition(for id: UUID?) -> LidPosition {
+        guard let lidSessionID else {
+            // Older journals have no cause or owner. Keep the conservative
+            // baseline for actions that may still be in effect.
+            return hasLidActions ? .closed : .open
+        }
+        guard id?.uuidString == lidSessionID, let lidClosedByDisplayLoss else { return .open }
+        return lidClosedByDisplayLoss ? .displayLoss : .closed
     }
     /// The restore command succeeded. Retry only the read until zero is confirmed.
     var sleepRestorePendingVerification = false
@@ -362,6 +393,7 @@ struct RuntimeState: Codable, Equatable, Sendable {
     static let recoveryFields = Set(CodingKeys.allCases.map(\.stringValue))
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case sleepDisabledByUs, sleepRestorePendingVerification, lowPowerSetByUs, frozenProcesses, frozenPids
+        case lidSessionID, lidClosedByDisplayLoss
         case savedAudioOutputs, savedOutputVolume, savedMuted
         case savedDisplayBrightness, savedKeyboardBrightness, displayRestoredUnderLowPower
         case displayRestoreRefused, keyboardRestoreRefused
@@ -378,6 +410,8 @@ struct RuntimeState: Codable, Equatable, Sendable {
         sleepDisabledByUs = try c.decodeIfPresent(Bool.self, forKey: .sleepDisabledByUs) ?? false
         let pending = try c.decodeIfPresent(Bool.self, forKey: .sleepRestorePendingVerification) ?? false
         sleepRestorePendingVerification = sleepDisabledByUs && pending
+        lidSessionID = try c.decodeIfPresent(String.self, forKey: .lidSessionID)
+        lidClosedByDisplayLoss = try c.decodeIfPresent(Bool.self, forKey: .lidClosedByDisplayLoss)
         lowPowerSetByUs = try c.decodeIfPresent(Bool.self, forKey: .lowPowerSetByUs) ?? false
         frozenProcesses = try c.decodeIfPresent([FrozenProcess].self, forKey: .frozenProcesses) ?? []
         // Legacy list from an older build: pids without identity.
@@ -405,6 +439,8 @@ struct RuntimeState: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(sleepDisabledByUs, forKey: .sleepDisabledByUs)
+        try c.encodeIfPresent(lidSessionID, forKey: .lidSessionID)
+        try c.encodeIfPresent(lidClosedByDisplayLoss, forKey: .lidClosedByDisplayLoss)
         if sleepDisabledByUs && sleepRestorePendingVerification {
             try c.encode(true, forKey: .sleepRestorePendingVerification)
         }

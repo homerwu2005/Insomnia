@@ -420,6 +420,7 @@ final class SessionManager {
 
     private struct OwedEdits {
         var freeze = UndoneFreeze()
+        var lid: (id: UUID, position: LidPosition)?
         var display: KeptEdit?
         var keyboard: KeptEdit?
         /// The display write owed after Low Power Mode was dropped or done
@@ -434,7 +435,7 @@ final class SessionManager {
         var displayReadLit: Float?
 
         var isEmpty: Bool {
-            freeze.isEmpty && display == nil && keyboard == nil && !displayWriteAfterLowPowerCleared && !lowPowerOff && displayReadLit == nil
+            lid == nil && freeze.isEmpty && display == nil && keyboard == nil && !displayWriteAfterLowPowerCleared && !lowPowerOff && displayReadLit == nil
         }
 
         /// An unflag still owed leaves a failed restore on disk looking
@@ -478,6 +479,7 @@ final class SessionManager {
 
         func apply(to s: inout RuntimeState) {
             freeze.apply(to: &s)
+            if let lid, s.sleepDisabledByUs { s.recordLid(lid.position, for: lid.id) }
             // Before the display's edit, so a restore owed after the
             // clear keeps its own write after the mode.
             if displayWriteAfterLowPowerCleared { s.displayRestoredUnderLowPower = nil }
@@ -586,9 +588,12 @@ final class SessionManager {
     /// Only a confirmed display-free close or a prior journaled close
     /// establishes a closed baseline. Unknown samples stay with the observer
     /// for retry, so the first real close can still deliver its actions.
-    private func seedLid(physical: Bool?, keepingActions: Bool) {
+    private func seedLid(physical: Bool?, previous: LidPosition) {
         let reading = LidObserver.reading(closed: physical, externalDisplay: physical == true ? externalDisplay() : nil)
-        lidTakenAsClosed = reading?.countsAsClosed(after: keepingActions) ?? keepingActions
+        // Leave a possible display return to the observer. It confirms
+        // the change and delivers the matching undo after the debounce.
+        let closed = reading?.countsAsClosed(after: previous != .open) ?? (previous != .open)
+        lidPosition = closed ? (previous == .displayLoss ? .displayLoss : .closed) : .open
         countdownPaused = physical == true && lidTakenAsClosed
     }
 
@@ -767,7 +772,8 @@ final class SessionManager {
     @ObservationIgnored private var countdownPaused = false
     /// The last handled lid state. An unknown reading can keep a close
     /// awaiting undo while the countdown still runs (e.g. on a desktop).
-    private(set) var lidTakenAsClosed = false
+    private(set) var lidPosition: LidPosition = .open
+    var lidTakenAsClosed: Bool { lidPosition != .open }
 
     /// Counts end requests. Start and Low Power changes capture it
     /// when requested and compare after each await, so an end that arrived
@@ -2133,7 +2139,10 @@ final class SessionManager {
             // not become a live deadline again if the clock moves backwards.
             if sessionBefore != nil { try store.deleteSession() }
             keptSessionFile = nil
-            try journal { $0.sleepDisabledByUs = true }
+            try journal {
+                $0.sleepDisabledByUs = true
+                if let id = new.id { $0.recordLid(.open, for: id) }
+            }
         } catch {
             fail(L10n.tr("could not write session: %@", error.localizedDescription))
             return false
@@ -2187,7 +2196,7 @@ final class SessionManager {
         lastError = nil
         // A lid closed at a desk counts as open: the countdown is on the
         // external display, and nothing has been done for a close.
-        seedLid(physical: clamshell(), keepingActions: false)
+        seedLid(physical: clamshell(), previous: .open)
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
@@ -2477,7 +2486,7 @@ final class SessionManager {
         needsDiskRefresh = false
         stopTimers()
         countdownPaused = false
-        lidTakenAsClosed = false
+        lidPosition = .open
         lowPowerRetryNeeded = false
         session = nil
         sleepNotHeld = false
@@ -2743,6 +2752,9 @@ final class SessionManager {
         do {
             try journal { _ in }
         } catch {
+            if owedEdits.lid != nil {
+                Log.error("could not save the session's lid position, will retry on the next journal write")
+            }
             if !owedEdits.freeze.isEmpty {
                 Log.error("could not clear the entries of an undone freeze from the journal: \(error.localizedDescription); the status leaves them out, and the next journal write takes them off")
             }
@@ -2902,7 +2914,18 @@ final class SessionManager {
     /// Refused while an unfinished command runs, the lid event is replayed
     /// once it has exited.
     func undoLidActions() async {
-        _ = await exclusive("lid open", owes: .lidEvent) { self.undoLidActionsInJournal() }
+        _ = await exclusive("lid open", owes: .lidEvent) {
+            self.undoLidActionsInJournal()
+            self.recordLidPosition(.open)
+        }
+    }
+
+    /// Called inside the recovery transaction. Locking the screen is
+    /// independent of this checkpoint and must never wait for it.
+    func recordLidPosition(_ position: LidPosition) {
+        guard let id = session?.id else { return }
+        owedEdits.lid = (id, position)
+        writeOwedEdits()
     }
 
     // MARK: Restore
@@ -4026,15 +4049,15 @@ final class SessionManager {
         // Lid-close actions still on disk are undone only if the lid is
         // open now. Closed (or unknown): they are already journaled and
         // will be undone on the next lid open or at session end.
+        let previous = state.lidPosition(for: s.id)
         let lidClosed = clamshell()
         if lidClosed == false {
             undoLidActionsInJournal()
+            if previous != .open { recordLidPosition(.open) }
         } else if state.hasLidActions {
             Log.info("reconcile: lid \(lidClosed == nil ? "unknown" : "closed"), keeping lid-close actions")
         }
-        // A lid closed at a desk counts as open, unless the lid-close
-        // actions kept above show the lid closed for this session.
-        seedLid(physical: lidClosed, keepingActions: state.hasLidActions)
+        seedLid(physical: lidClosed, previous: previous)
         await armDeadline(s.endsAt)
         applyAppNapInJournal()
         syncScreenAwake()
@@ -4388,9 +4411,9 @@ final class SessionManager {
 
     /// Stop the countdown redraw. The lid observer calls this on lid close,
     /// which is what keeps a 1 Hz timer from costing battery in the bag.
-    func pauseCountdown() {
+    func pauseCountdown(byDisplayLoss: Bool = false) {
         hasSeenHinge = true
-        lidTakenAsClosed = true
+        lidPosition = byDisplayLoss ? .displayLoss : .closed
         countdownPaused = true
         countdownTimer?.invalidate()
         countdownTimer = nil
@@ -4404,7 +4427,7 @@ final class SessionManager {
     /// is armed for the lid open, and restarts on the wake notification if
     /// the displays were still asleep.
     func resumeCountdown() {
-        lidTakenAsClosed = false
+        lidPosition = .open
         countdownPaused = false
         refreshCountdown()
         armCountdownTimer(ignoringDisplaysAsleep: true)

@@ -69,6 +69,7 @@ final class StoreTests: XCTestCase {
     func testEveryStateFieldSurvivesACodableRoundTrip() throws {
         var st = RuntimeState()
         st.sleepDisabledByUs = true
+        st.recordLid(.displayLoss, for: UUID())
         st.lowPowerSetByUs = true
         st.frozenProcesses = [
             FrozenProcess(pid: 12, identity: ProcessIdentity(startedAt: 1_700_000_000, startedAtMicros: 123_456, bootSession: "boot-A")),
@@ -95,6 +96,23 @@ final class StoreTests: XCTestCase {
 
         let data = try Store.makeEncoder().encode(st)
         XCTAssertEqual(try Store.makeDecoder().decode(RuntimeState.self, from: data), st)
+    }
+
+    func testLidHistoryBelongsToOneSessionAndDoesNotKeepTheJournalDirty() throws {
+        let id = UUID()
+        var st = RuntimeState()
+        st.sleepDisabledByUs = true
+        for position in [LidPosition.closed, .displayLoss, .open] {
+            st.recordLid(position, for: id)
+            try store.saveState(st)
+            let loaded = try XCTUnwrap(try store.loadState())
+            XCTAssertEqual(loaded.lidPosition(for: id), position)
+            XCTAssertEqual(loaded.lidPosition(for: UUID()), .open)
+            XCTAssertEqual(loaded.lidPosition(for: nil), .open)
+        }
+        st.recordLid(.closed, for: id)
+        st.sleepDisabledByUs = false
+        XCTAssertEqual(st, .clean)
     }
 
     /// backstop.sh reads the display and keyboard entries by these flat keys

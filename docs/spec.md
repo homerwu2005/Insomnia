@@ -76,6 +76,8 @@ Session {
 RuntimeState {                // everything Insomnia changed and must undo
   sleepDisabledByUs:  Bool
   sleepRestorePendingVerification: Bool // optional on disk, defaults to false
+  lidSessionID: String?          // session UUID for the handled lid state
+  lidClosedByDisplayLoss: Bool? // absent when open, false for hinge, true for display loss
   lowPowerSetByUs:    Bool
   frozenProcesses:    [{pid, startedAt, startedAtMicros, bootSession}]
   savedAudioOutputs:  [{deviceUID, name?, volume, noVolume?, muted, saveID?}]  // each output device a lid close muted, with what it had; saveID is a UUID drawn for each save; empty when mute is off or every device is restored
@@ -325,6 +327,13 @@ recovery; newly written journals use `frozenProcesses`.
   countdown. An unknown sample at launch preserves pending undo until a
   confirmed open. A refused lock or temporarily unreadable record defers
   reversible work for the next confirmed state. Replay skips screen lock.
+- A new session records its UUID and an open baseline with the sleep
+  claim. A handled close records its cause under the recovery lock.
+  An open clears the cause even if disconnected audio still needs undo.
+  These fields do not count as recovery work. Only the matching session
+  inherits the cause. Older journals without a lid owner infer a physical
+  close from outstanding lid actions. A display return at relaunch goes
+  through the same debounce and brightness checks as a live return.
 - Lid close and open each run a fixed, reversible action list (below).
 - A closed lid with an external display connected (closed-display mode:
   an online display that is neither built in nor of vendor
@@ -347,7 +356,7 @@ recovery; newly written journals use `frozenProcesses`.
   unreadable read does not replace the reading before it, so a lid closed
   at a desk whose display then goes away is still a display loss. A
   session that starts or resumes with unknown displays keeps the prior
-  state from journaled lid actions. Without such actions the countdown
+  state recorded for that session. Without a prior close the countdown
   redraw continues and the lid alone cannot enable Low Power Mode. A later
   confirmed close still triggers the normal actions.
 - A close darkens the display and keyboard backlight only while the
@@ -1105,6 +1114,10 @@ Backstop, independent of the app:
 
 - The agent reads the saved deadline; recurring recovery checks avoid replacing
   the loaded job between sessions and allow retries after a failure.
+- The agent and uninstaller index the original JSON for the presence of
+  `sleepDisabledByUs`, `lowPowerSetByUs` and `sleepRestorePendingVerification`.
+  They validate and cache each present boolean before acting. A failed
+  read blocks undo or removal. Absent and null flags default to false.
 - The app limits each JSON file to 1 MiB and each new journal list to 256
   entries. The session decoder accepts up to 256 legacy extensions. Freeze
   groups that cannot fit stay running. An existing over-capacity journal
@@ -1265,7 +1278,10 @@ Backstop, independent of the app:
   while the mode is still on. Then the app replays
   a refused lid event for the state of the latest lid event, after any
   change still in the 2 s lid debounce has settled, and runs the floor
-  rules again. A check that cannot take the lock, read the journal or the
+  rules again. If replay must wait for the observer, the battery and
+  thermal rules also run immediately. While waiting, a previously
+  confirmed close can keep the mode on but cannot enable it by itself.
+  A check that cannot take the lock, read the journal or the
   mode, switch the mode off, or write the journal runs again after the
   retry delay while the session lasts. After a `lowpowermode 0` that
   exited 0, the ownership clear the journal refused is owed: the retried

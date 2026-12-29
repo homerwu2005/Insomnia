@@ -74,7 +74,7 @@ final class LidActions {
 
     /// `event` is the number `lidEventArrived` gave this close; nil (tests
     /// that call this directly) records a new event here.
-    func onClose(event: Int? = nil) async {
+    func onClose(event: Int? = nil, byDisplayLoss: Bool = false) async {
         guard let manager, manager.isActive, !Task.isCancelled else {
             Log.info("lid closed: no session, nothing to do")
             return
@@ -98,6 +98,7 @@ final class LidActions {
             // The transaction has already checked the on-disk identity.
             // No second fallible read between admission and the first edit.
             guard stillCurrent() else { return }
+            manager.recordLidPosition(byDisplayLoss ? .displayLoss : .closed)
             // Only a close that actually runs cancels the pending restore
             // re-assert; a refused transaction leaves the panel's second
             // write alone, since nothing was darkened.
@@ -126,7 +127,7 @@ final class LidActions {
             // countdown left to pause; its end is queued right behind. After
             // a lid open the countdown keeps running.
             guard stillCurrent() else { return }
-            manager.pauseCountdown()
+            manager.pauseCountdown(byDisplayLoss: byDisplayLoss)
         }
         if !ran { Log.error("lid close actions skipped: recovery lock unavailable or journal unreadable") }
     }
