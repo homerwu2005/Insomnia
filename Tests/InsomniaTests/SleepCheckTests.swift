@@ -34,6 +34,103 @@ final class SleepCheckTests: XCTestCase {
         XCTAssertEqual(h.guardFake.calls, [])
     }
 
+    func testStartAndResumeReleaseTheLockBeforeBackgroundVerification() async throws {
+        for resume in [false, true] {
+            let m = h.makeManager(sleepRecheckDelay: .milliseconds(20))
+            let gate = AsyncGate()
+            h.guardFake.readGate = gate
+            let before = h.guardFake.calls.count
+            if resume {
+                let now = h.clock.now
+                try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(3600)))
+                var state = RuntimeState()
+                state.sleepDisabledByUs = true
+                try h.store.saveState(state)
+                await m.reconcile()
+            } else {
+                await m.start(duration: 3600)
+            }
+            XCTAssertEqual(m.sessionPhase, .running)
+            await gate.waitUntilStarted()
+            let lock = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+            lock.release()
+            XCTAssertEqual(callsAfter(before), ["disablesleep 1", "pmset -g"])
+            await m.end(reason: .user)
+            h.guardFake.readGate = nil
+            await gate.open()
+            await settleQueuedRequests()
+            XCTAssertEqual(callsAfter(before), ["disablesleep 1", "pmset -g", "disablesleep 0"])
+            XCTAssertFalse(m.sleepNotHeld)
+        }
+    }
+
+    func testRepeatedResetWarnsAfterOneCorrectionWithoutCreatingARetryLoop() async throws {
+        let m = h.makeManager(sleepRecheckDelay: .milliseconds(40))
+        let firstRead = AsyncGate()
+        h.guardFake.readGate = firstRead
+        await m.start(duration: 3600)
+        await firstRead.waitUntilStarted()
+        h.guardFake.sleepDisabled = false
+        let correction = AsyncGate()
+        h.guardFake.sleepGate = correction
+        h.guardFake.readGate = nil
+        await firstRead.open()
+        await correction.waitUntilStarted()
+        let verification = AsyncGate()
+        h.guardFake.readGate = verification
+        h.guardFake.sleepGate = nil
+        await correction.open()
+        await verification.waitUntilStarted()
+        XCTAssertTrue(h.guardFake.sleepDisabled)
+        XCTAssertEqual(h.guardFake.unlockedPrivilegedCalls, [])
+        h.guardFake.sleepDisabled = false
+        h.guardFake.readGate = nil
+        await verification.open()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !m.sleepNotHeld, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(m.sleepNotHeld)
+        XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.sleepNotHeldTitle }.count, 1)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "pmset -g", "pmset -g", "disablesleep 1", "pmset -g"])
+        await m.checkSleepHeld()
+        XCTAssertFalse(m.sleepNotHeld)
+        await m.end(reason: .user)
+    }
+
+    func testReadFromEndedSessionCannotRepairItsReplacement() async {
+        let m = await started()
+        let gate = AsyncGate()
+        h.guardFake.readGate = gate
+        let check = Task { await m.checkSleepHeld() }
+        await gate.waitUntilStarted()
+        await m.end(reason: .user)
+        await m.start(duration: 3600)
+        XCTAssertTrue(m.isActive)
+        h.guardFake.sleepDisabled = false
+        h.guardFake.readGate = nil
+        let before = h.guardFake.calls.count
+        await gate.open()
+        await check.value
+        XCTAssertEqual(callsAfter(before), [])
+        XCTAssertFalse(m.sleepNotHeld)
+        await m.checkSleepHeld()
+        XCTAssertTrue(h.guardFake.sleepDisabled, "the new session can correct its own setting")
+        await m.end(reason: .user)
+    }
+
+    func testEndAndFailedStartLeaveNoDelayedRead() async throws {
+        let m = h.makeManager(sleepRecheckDelay: .milliseconds(150))
+        await m.start(duration: 3600)
+        await m.end(reason: .user)
+        h.guardFake.throwOn = ["disablesleep 1"]
+        await m.start(duration: 3600)
+        h.guardFake.throwOn = []
+        let before = h.guardFake.calls.count
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(callsAfter(before), [])
+        XCTAssertFalse(m.isActive)
+    }
+
     /// The bit still set: one read, no lock, nothing set, no line.
     func testHeldSleepIsOnlyRead() async {
         let m = await started()
@@ -447,7 +544,7 @@ final class SleepCheckTests: XCTestCase {
 /// scripts in a private directory, so nothing here runs sudo or pmset.
 /// `sudo` drops `-n` and runs the rest. `pmset` appends its arguments to
 /// `calls`, prints SleepDisabled from `bit` for `-g`, and writes `bit`
-/// for `-a disablesleep`. The settle wait returns at once. `hold` can stop
+/// for `-a disablesleep`. `hold` can stop
 /// one launch of the runner before `Process.run`.
 private struct ScriptedPmset {
     let dir: URL
@@ -475,7 +572,6 @@ private struct ScriptedPmset {
         let hold = hold
         sleepGuard = PmsetSleepGuard(
             sudo: sudo.path, pmset: pmset.path, timeout: 10, stopGrace: 1,
-            settleWait: { _ in },
             runner: CancellableCommand(beforeLaunch: { await hold.beforeLaunch() })
         )
         self.bit = "0"

@@ -24,8 +24,8 @@ final class LidActions {
     /// decides alone.
     private let sampler: BrightnessSampler?
     /// Lid events numbered in the order they arrive, before their actions
-    /// queue behind earlier ones (`AppServices.lidChanged`). A close whose
-    /// number is no longer the last one is stale: the lid has opened since.
+    /// queue behind earlier ones (`AppServices.lidChanged`). Only the newest
+    /// confirmed event may apply or undo reversible actions.
     private(set) var lidEvents = 0
 
     init(
@@ -46,9 +46,7 @@ final class LidActions {
         self.sampler = sampler
     }
 
-    /// Records a lid event as it arrives and returns its number. Every
-    /// close before it is stale from then on. A close still queued does
-    /// nothing when its turn comes.
+    /// Records a lid event as it arrives and invalidates all earlier events.
     @discardableResult
     func lidEventArrived() -> Int {
         lidEvents += 1
@@ -132,14 +130,16 @@ final class LidActions {
         if !ran { Log.error("lid close actions skipped: recovery lock unavailable or journal unreadable") }
     }
 
-    func onOpen() async {
+    func onOpen(event: Int? = nil) async {
         guard let manager, manager.isActive, !Task.isCancelled else {
             Log.info("lid opened: no session, nothing to do")
             return
         }
-        await manager.undoLidActions()
-        guard manager.isActive, !Task.isCancelled else { return }
-        manager.resumeCountdown()
+        let event = event ?? lidEventArrived()
+        let ticket = manager.endTicket
+        await manager.undoLidActions { [self] in
+            manager.canApplySessionActions && manager.endTicket == ticket && lidEvents == event && !Task.isCancelled
+        }
     }
 
     // MARK: Private

@@ -585,6 +585,14 @@ final class SessionManager {
     /// the window. Separate from `closedLidWatcher`, which only serves an
     /// owed closed-lid sleep.
     private let workdayLidWatcher: any LidWatching
+
+    /// Capture the baseline before waiting for the lifecycle queue or
+    /// recovery lock. A later closed sample may itself be the first event.
+    private func initialLidReading() -> LidReading? {
+        let closed = clamshell()
+        return LidObserver.reading(closed: closed, externalDisplay: closed == true ? externalDisplay() : nil)
+    }
+
     /// Only a confirmed display-free close or a prior journaled close
     /// establishes a closed baseline. Unknown samples stay with the observer
     /// for retry, so the first real close can still deliver its actions.
@@ -761,14 +769,10 @@ final class SessionManager {
     /// Whether the 1 Hz redraw is currently on the run loop. Tests assert on
     /// this to prove an idle session leaves no repeating wakeup behind.
     var countdownTimerArmed: Bool { countdownTimer != nil }
-    /// Set by a lid close, cleared by a lid open. A session that becomes
-    /// active (start, or reconcile at launch) takes it from the lid as it
-    /// reads then: the lid observer reports changes only, so a session that
-    /// starts under a closed lid gets no close call to pause it, and one
-    /// that starts after an end with the lid shut must not inherit that
-    /// session's pause. A lid closed at a desk (`LidReading.closedAtDesk`)
-    /// reads open then, and one whose display list cannot be read closed.
-    /// Every end clears it.
+    /// An already closed lid can start paused without a new close event.
+    /// The observer owns changes since the start request. An unknown
+    /// display list preserves the previously handled state. Every end
+    /// clears the pause.
     @ObservationIgnored private var countdownPaused = false
     /// The last handled lid state. An unknown reading can keep a close
     /// awaiting undo while the countdown still runs (e.g. on a desktop).
@@ -811,6 +815,9 @@ final class SessionManager {
     /// while one is in flight run as one extra pass, not one per tick.
     @ObservationIgnored private var sleepCheckInFlight = false
     @ObservationIgnored private var sleepCheckPending = false
+    /// A second power manager can undo a successful write a few seconds later.
+    private let sleepRecheckDelay: Duration
+    @ObservationIgnored private var sleepRecheck: Task<Void, Never>?
     /// A `sudo pmset` that did not stop on SIGTERM and is still running.
     /// Set by the transaction that ran it, which hands its recovery lock to
     /// a task that releases it when the command exits (`holdLock`); cleared
@@ -906,6 +913,7 @@ final class SessionManager {
         recoveryLockTimeout: TimeInterval = 10,
         acquireRecoveryLock: @escaping @Sendable (RecoveryLock, TimeInterval) async throws -> RecoveryLockHandle = { try await $0.acquire(timeout: $1) },
         recoveryRetryDelay: TimeInterval = 30,
+        sleepRecheckDelay: Duration = .seconds(5),
         closedLidSleepConfirmDelay: TimeInterval = LidObserver.debounce,
         displayNotifications: NotificationCenter = .default,
         reassertDelay: Duration = .seconds(2),
@@ -938,6 +946,7 @@ final class SessionManager {
         self.recoveryLockTimeout = recoveryLockTimeout
         self.acquireRecoveryLock = acquireRecoveryLock
         self.recoveryRetryDelay = recoveryRetryDelay
+        self.sleepRecheckDelay = sleepRecheckDelay
         self.closedLidSleepConfirmDelay = closedLidSleepConfirmDelay
         self.displayNotifications = displayNotifications
         self.reassertDelay = reassertDelay
@@ -2019,6 +2028,7 @@ final class SessionManager {
             return false
         }
         let ticket = endTicket
+        let initialLid = initialLidReading()
         // Include queue and lock waits. An end invalidates the whole batch,
         // so an old completion must never decrement a newer batch.
         if workdayGeneration == nil { manualStarts += 1 }
@@ -2031,7 +2041,8 @@ final class SessionManager {
                 self.fail(SessionCommand.expired)
                 return false
             }
-            return await self.performStart(duration: duration, ticket: ticket, workdayGeneration: workdayGeneration, commandDeadline: commandDeadline)
+            return await self.performStart(duration: duration, ticket: ticket, initialLid: initialLid,
+                                           workdayGeneration: workdayGeneration, commandDeadline: commandDeadline)
         }
         // A start that goes through before a refused launch reconcile runs
         // again drops that reconcile, and takes over its check.
@@ -2040,7 +2051,8 @@ final class SessionManager {
         return false
     }
 
-    private func performStart(duration: TimeInterval, ticket: Int, workdayGeneration: Int?, commandDeadline: ContinuousClock.Instant?) async -> Bool {
+    private func performStart(duration: TimeInterval, ticket: Int, initialLid: LidReading?,
+                              workdayGeneration: Int?, commandDeadline: ContinuousClock.Instant?) async -> Bool {
         guard session == nil else {
             Log.info("start ignored: session already active")
             return false
@@ -2089,12 +2101,15 @@ final class SessionManager {
                 // The refused launch recovery can run now under this lock.
                 reconcileRetry?.cancel()
                 reconcileRetry = nil
-                await performReconcile()
+                await performReconcile(initialLid: initialLid)
             } else {
                 fail(L10n.tr("Another session is on disk. Relaunch Insomnia to resume it."))
             }
             return false
         }
+        let watchForClose = initialLid != .closed
+        if watchForClose { services?.prepareLid(initial: initialLid) }
+        defer { services?.discardPendingLid() }
         // The agent is confirmed loaded before sleep is disabled, so a crash
         // at any later point already has launchd polling the deadline.
         do {
@@ -2194,9 +2209,9 @@ final class SessionManager {
         session = new
         launchRecoveryPending = false
         lastError = nil
-        // A lid closed at a desk counts as open: the countdown is on the
-        // external display, and nothing has been done for a close.
-        seedLid(physical: clamshell(), previous: .open)
+        // Only an already closed lid may start paused without a close
+        // action. The observer owns any transition since the request.
+        seedLid(physical: watchForClose ? false : clamshell(), previous: .open)
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
@@ -2212,7 +2227,7 @@ final class SessionManager {
         announcedEndRetryReason = nil
         // Every observer lives in AppServices.
         services?.start(for: self)
-        // PR3: schedule "5 minutes left" notification.
+        scheduleSleepRecheck()
         return true
     }
 
@@ -2484,6 +2499,9 @@ final class SessionManager {
 
     private func clearLocalSession() {
         needsDiskRefresh = false
+        sleepRecheck?.cancel()
+        sleepRecheck = nil
+        sleepCheckPending = false
         stopTimers()
         countdownPaused = false
         lidPosition = .open
@@ -2777,9 +2795,11 @@ final class SessionManager {
     /// still have been applied: the flag stays journaled until `lowpowermode
     /// 0` is confirmed.
     @discardableResult
-    func setLowPower(_ on: Bool) async -> Bool {
+    func setLowPower(_ on: Bool, ifCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async -> Bool {
         let ticket = endTicket
-        let result = await exclusive("low power") { await self.performSetLowPower(on, ticket: ticket) }
+        let result = await exclusive("low power") {
+            await self.performSetLowPower(on, ticket: ticket, ifCurrent: ifCurrent)
+        }
         switch result {
         case .success(.changed): return true
         case .success(.unchanged), .failure(.sessionChanged), .failure(.commandRunning): return false
@@ -2796,7 +2816,8 @@ final class SessionManager {
 
     private enum ModeChange { case changed, unchanged, retry }
 
-    private func performSetLowPower(_ on: Bool, ticket: Int) async -> ModeChange {
+    private func performSetLowPower(_ on: Bool, ticket: Int, ifCurrent: @MainActor () -> Bool) async -> ModeChange {
+        guard ifCurrent() else { return .unchanged }
         if on {
             guard !state.lowPowerSetByUs else { return .unchanged }
             guard canBeginSessionMutation(since: ticket) else { return .retry }
@@ -2810,6 +2831,7 @@ final class SessionManager {
                 return .retry
             }
             guard canBeginSessionMutation(since: ticket) else { return .retry }
+            guard ifCurrent() else { return .unchanged }
             willEnableLowPower?()
             if effectiveState.displayRestoredUnderLowPower != nil {
                 Log.info("display restore after low power mode dropped: a new low power mode interval starts")
@@ -2864,6 +2886,7 @@ final class SessionManager {
         } else {
             guard state.lowPowerSetByUs else { return .unchanged }
             await readLowPowerClaimedBeforeRestart()
+            guard ifCurrent() else { return .unchanged }
             dropDisplayWriteIfMoved()
             do {
                 try await sleepGuard.setLowPowerMode(false)
@@ -2913,10 +2936,14 @@ final class SessionManager {
     /// restore volume and mute. Used by lid open.
     /// Refused while an unfinished command runs, the lid event is replayed
     /// once it has exited.
-    func undoLidActions() async {
+    func undoLidActions(ifCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async {
         _ = await exclusive("lid open", owes: .lidEvent) {
+            // A close can overtake this open while it waits for the lock.
+            // Commit the undo and the countdown together, without yielding.
+            guard ifCurrent() else { return }
             self.undoLidActionsInJournal()
             self.recordLidPosition(.open)
+            if self.canApplySessionActions { self.resumeCountdown() }
         }
     }
 
@@ -3799,6 +3826,7 @@ final class SessionManager {
         guard !checkingLaunch else { return }
         checkingLaunch = true
         defer { checkingLaunch = false }
+        let initialLid = initialLidReading()
         // This process removes the record of its own command when that
         // command exits, so a record on disk now was left by an earlier run.
         if store.loadUnfinishedCommand() != nil { earlierCommandCheckOwed = true }
@@ -3807,7 +3835,7 @@ final class SessionManager {
                 self.launchRecoveryPending = false
                 return false
             }
-            await self.performReconcile()
+            await self.performReconcile(initialLid: initialLid)
             return true
         }
         switch result {
@@ -3880,7 +3908,7 @@ final class SessionManager {
         updateConfig { $0.lidCloseDefaultsNotice = nil }
     }
 
-    private func performReconcile() async {
+    private func performReconcile(initialLid: LidReading?) async {
         defer { launchRecoveryPending = false }
         let now = clock()
         keptSessionFile = nil
@@ -3934,7 +3962,7 @@ final class SessionManager {
                 : "reconcile: no session but dirty state, restoring")
             if case .privilegedCommandRunning = await performEnd(reason: .backstop) { return }
         case .live(let saved):
-            await resumeSession(saved)
+            await resumeSession(saved, initialLid: initialLid)
             return
         case .missing:
             // Only output volumes are owed, from an end that found their
@@ -3991,12 +4019,16 @@ final class SessionManager {
         }
     }
 
-    private func resumeSession(_ s: Session) async {
+    private func resumeSession(_ s: Session, initialLid: LidReading?) async {
         // Step 2: valid session. Arm first, then journal, then hold
         // sleep. Any failure ends the session rather than holding sleep
         // with nothing guaranteed to release it.
         ownedSession = s
         session = s
+        let previous = state.lidPosition(for: s.id)
+        let watchForClose = previous == .open && initialLid != .closed
+        if watchForClose { services?.prepareLid(initial: initialLid) }
+        defer { services?.discardPendingLid() }
         do {
             try await backstop.arm()
         } catch {
@@ -4049,7 +4081,6 @@ final class SessionManager {
         // Lid-close actions still on disk are undone only if the lid is
         // open now. Closed (or unknown): they are already journaled and
         // will be undone on the next lid open or at session end.
-        let previous = state.lidPosition(for: s.id)
         let lidClosed = clamshell()
         if lidClosed == false {
             undoLidActionsInJournal()
@@ -4057,11 +4088,12 @@ final class SessionManager {
         } else if state.hasLidActions {
             Log.info("reconcile: lid \(lidClosed == nil ? "unknown" : "closed"), keeping lid-close actions")
         }
-        seedLid(physical: lidClosed, previous: previous)
+        seedLid(physical: watchForClose ? false : lidClosed, previous: previous)
         await armDeadline(s.endsAt)
         applyAppNapInJournal()
         syncScreenAwake()
         services?.start(for: self)
+        scheduleSleepRecheck()
     }
 
     /// The outcome of restoring the journal is reported by the end itself,
@@ -4167,11 +4199,31 @@ final class SessionManager {
         )
     }
 
-    /// The live check behind a running session. A start reads SleepDisabled
-    /// back once, `PmsetSleepGuard.settle` after setting it; powerd or
-    /// another tool can still set it back to 0 later, and a closed lid then
-    /// sleeps the Mac. Run every 30 s during a session (`AppServices`) and
-    /// on popover open. The read takes no lock, so it never waits behind a
+    /// The write has already passed its immediate read-back. Wait outside
+    /// the transaction, without inheriting its task-local lock. A start or
+    /// resume gets one corrective attempt. If that write is also undone,
+    /// warn and leave further attempts to the regular checks.
+    private func scheduleSleepRecheck(afterCorrection: Bool = false) {
+        sleepRecheck?.cancel()
+        guard let session, mayHoldSleepAgain else { return }
+        let ticket = endTicket
+        let delay = sleepRecheckDelay
+        sleepRecheck = RecoveryLock.$held.withValue(nil) {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, self.session == session,
+                      self.endTicket == ticket, self.mayHoldSleepAgain else { return }
+                if afterCorrection {
+                    await self.performCheckSleepHeld(verifyOnly: true)
+                } else {
+                    await self.checkSleepHeld()
+                }
+            }
+        }
+    }
+
+    /// Run after startup and every 30 s during a session (`AppServices`).
+    /// The read takes no lock, so it never waits behind a
     /// start or an end. Missing recovery data is repaired separately.
     /// A 0 takes the transaction, which reads again
     /// under the lock and sets the bit again. A set that holds is logged
@@ -4225,25 +4277,37 @@ final class SessionManager {
             _ = await end(reason: reason)
             return
         }
+        let ticket = endTicket
+        let expected = session
         if lidEventDeferred || lowPowerRetryNeeded, canApplySessionActions { await settleAfterCommand() }
+        guard endTicket == ticket, session == expected else { return }
         if session != nil, (try? Store.regularFileDate(paths.stateFile)) == nil {
             _ = await exclusive("repair sleep journal") {}
         }
+        guard endTicket == ticket, session == expected else { return }
         await performCheckSleepHeld()
     }
 
-    private func performCheckSleepHeld() async {
-        guard mayHoldSleepAgain else { return }
+    private func performCheckSleepHeld(verifyOnly: Bool = false) async {
+        guard let session, mayHoldSleepAgain else { return }
+        let ticket = endTicket
         do {
-            if try await sleepGuard.isSleepDisabled() {
+            let disabled = try await sleepGuard.isSleepDisabled()
+            guard !Task.isCancelled, self.session == session, endTicket == ticket, mayHoldSleepAgain else { return }
+            if disabled {
                 markSleepHeld()
+                return
+            }
+            if verifyOnly {
+                if matchesPersistedSession() {
+                    reportSleepNotHeld("SleepDisabled returned to 0 after the corrective write")
+                }
                 return
             }
         } catch {
             Log.error(Log.commandFailure("sleep check failed", error))
             return
         }
-        let ticket = endTicket
         let checked = await exclusive("sleep check") {
             guard self.maySetSleepAgain(since: ticket) else { return }
             do {
@@ -4273,6 +4337,7 @@ final class SessionManager {
                 try await self.sleepGuard.disableSleep()
                 Log.info("sleep check: SleepDisabled set again")
                 self.markSleepHeld()
+                self.scheduleSleepRecheck(afterCorrection: true)
             } catch let still as CommandStillRunningError {
                 // The session goes on; the command's exit settles the rest.
                 // An end, a quit or the deadline that came while the set

@@ -19,7 +19,8 @@ final class AppServicesBatteryTests: XCTestCase {
         h: Harness,
         reads: Reads,
         lid: LidObserver = LidObserver(read: { .open }, register: { true }),
-        locker: FakeScreenLocker = FakeScreenLocker()
+        locker: FakeScreenLocker = FakeScreenLocker(),
+        waits: HeldLockWaits = HeldLockWaits()
     ) -> (AppServices, PowerMonitor, SessionManager) {
         let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .seconds(3600), makeSource: { _ in nil })
         let freezer = FakeFreezer(
@@ -42,7 +43,8 @@ final class AppServicesBatteryTests: XCTestCase {
             lidSimulationEnabled: false,
             powerMonitor: monitor
         )
-        return (services, monitor, h.makeManager(lockTimeout: 0.05))
+        let manager = h.makeManager(lockTimeout: 0.05, acquireRecoveryLock: { try await waits.acquire($0, timeout: $1) })
+        return (services, monitor, manager)
     }
 
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
@@ -51,6 +53,234 @@ final class AppServicesBatteryTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), what)
+    }
+
+    private func configureLid(_ manager: SessionManager, services: AppServices) {
+        manager.services = services
+        manager.config.thermalRules = false
+        manager.config.lowPowerOnLidClose = false
+        manager.config.lockScreenOnLidClose = true
+        manager.config.muteOnLidClose = true
+        manager.config.freezeList = ["com.example.chat"]
+    }
+
+    func testCloseDuringStartOrResumeIsDeliveredOnceAfterCommit() async throws {
+        for resume in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            var closedReads = 0
+            let lid = LidObserver(read: {
+                if h.clamshell.closed == true { closedReads += 1; return .closed }
+                return .open
+            }, debounce: 0.01, register: { true })
+            let locker = FakeScreenLocker()
+            let (services, _, manager) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker)
+            configureLid(manager, services: services)
+            defer { services.stop() }
+            let gate = AsyncGate()
+            if resume {
+                let now = h.clock.now
+                try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(3600), id: UUID()))
+                h.guardFake.sleepGate = gate
+            } else {
+                h.backstop.armGate = gate
+            }
+            let start = Task {
+                if resume { await manager.reconcile() }
+                else { await manager.start(duration: 3600) }
+            }
+            await gate.waitUntilStarted()
+            h.clamshell.closed = true
+            lid.handleInterest()
+            await waitUntil("debounce did not run during startup") { closedReads >= 2 }
+            XCTAssertEqual(locker.calls, 0)
+            XCTAssertFalse(services.running)
+            XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+            await gate.open()
+            await start.value
+            XCTAssertEqual(locker.calls, 1)
+            await waitUntil("confirmed close was lost") { manager.lidTakenAsClosed }
+            XCTAssertEqual(h.procs.stoppedNow, [100])
+            XCTAssertTrue(h.audio.muted)
+            XCTAssertFalse(manager.countdownTimerArmed)
+            let id = try XCTUnwrap(manager.session?.id)
+            XCTAssertEqual(try h.store.loadState()?.lidPosition(for: id), .closed)
+            h.clamshell.closed = false
+            lid.handleInterest()
+            await waitUntil("open did not restore") { !manager.lidTakenAsClosed }
+            XCTAssertFalse(h.audio.muted)
+            XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+            XCTAssertEqual(locker.calls, 1)
+            await manager.end(reason: .user)
+        }
+    }
+
+    func testMissingReadingAtActivationRetriesWithoutAnotherLidEvent() async {
+        let h = Harness()
+        defer { h.home.destroy() }
+        var reading: LidReading? = .open
+        var reads = 0
+        let lid = LidObserver(read: { reads += 1; return reading }, debounce: 0.01, register: { true })
+        let locker = FakeScreenLocker()
+        let (services, _, manager) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker)
+        configureLid(manager, services: services)
+        defer { services.stop() }
+        let gate = AsyncGate()
+        h.guardFake.sleepGate = gate
+        let start = Task { await manager.start(duration: 3600) }
+        await gate.waitUntilStarted()
+        let before = reads
+        reading = .closed
+        lid.handleInterest()
+        await waitUntil("close reached confirmation") { reads >= before + 2 }
+        reading = nil
+        h.clamshell.closed = nil
+        await gate.open()
+        await start.value
+        XCTAssertEqual(locker.calls, 0)
+        XCTAssertFalse(manager.lidTakenAsClosed)
+        h.clamshell.closed = true
+        reading = .closed
+        await waitUntil("observer did not retry") { manager.lidTakenAsClosed }
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertTrue(h.audio.muted)
+        await manager.end(reason: .user)
+    }
+
+    func testUnplugDuringStartLockWaitRetainsItsCauseAndReopensAtDesk() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clamshell.closed = true
+        h.clamshell.atDesk = true
+        h.display.builtInIsOnline = false
+        let waits = HeldLockWaits()
+        let gate = AsyncGate()
+        waits.holdNext(until: gate, then: .take)
+        let lid = LidObserver(read: { h.clamshell.atDesk ? .closedAtDesk : .closed }, debounce: 0.01, register: { true })
+        let locker = FakeScreenLocker()
+        let (services, _, manager) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker, waits: waits)
+        configureLid(manager, services: services)
+        defer { services.stop() }
+        let start = Task { await manager.start(duration: 3600) }
+        await gate.waitUntilStarted()
+        h.clamshell.atDesk = false
+        await gate.open()
+        await start.value
+        await waitUntil("unplug before registration") { manager.lidPosition == .displayLoss }
+        XCTAssertEqual(locker.calls, 1)
+        h.clamshell.atDesk = true
+        lid.handleInterest()
+        await waitUntil("return must undo the close") { !manager.lidTakenAsClosed }
+        XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+        await manager.end(reason: .user)
+    }
+
+    func testStartupCloseIsDiscardedOnFailureOrReopenAndNeverReplayedByNextStart() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        var closedReads = 0
+        var registrations = 0
+        let lid = LidObserver(read: {
+            if h.clamshell.closed == true { closedReads += 1; return .closed }
+            return .open
+        }, debounce: 0.01, register: { registrations += 1; return true })
+        let locker = FakeScreenLocker()
+        let (services, _, manager) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker)
+        configureLid(manager, services: services)
+        defer { services.stop() }
+        for fail in [true, false] {
+            h.clamshell.closed = false
+            closedReads = 0
+            let gate = AsyncGate()
+            h.backstop.armGate = gate
+            h.backstop.failArm = fail
+            let start = Task { await manager.start(duration: 3600) }
+            await gate.waitUntilStarted()
+            h.clamshell.closed = true
+            lid.handleInterest()
+            await waitUntil("pending close") { closedReads >= 2 }
+            if !fail { h.clamshell.closed = false } // No new notification before commit.
+            await gate.open()
+            await start.value
+            XCTAssertEqual(services.running, !fail)
+            XCTAssertEqual(locker.calls, 0)
+            XCTAssertFalse(manager.lidTakenAsClosed)
+            XCTAssertEqual(h.audio.mutes, 0)
+        }
+        XCTAssertEqual(registrations, 2)
+        await manager.end(reason: .user)
+        h.clamshell.closed = true
+        await manager.start(duration: 3600)
+        XCTAssertTrue(manager.lidTakenAsClosed)
+        XCTAssertEqual(locker.calls, 0, "already closed at the request")
+        await manager.end(reason: .user)
+    }
+
+    func testOpenDuringLidPowerCheckCancelsThePendingEnable() async {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let lid = LidObserver(read: { h.clamshell.closed == true ? .closed : .open }, debounce: 0.01, register: { true })
+        let (services, _, manager) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid)
+        configureLid(manager, services: services)
+        manager.config.lowPowerOnLidClose = true
+        defer { services.stop() }
+        await manager.start(duration: 3600)
+        let read = AsyncGate()
+        h.guardFake.modeReadGate = read
+        h.clamshell.closed = true
+        lid.handleInterest()
+        await read.waitUntilStarted()
+        h.clamshell.closed = false
+        lid.handleInterest()
+        await waitUntil("open was not accepted") { !services.status.lidClosed }
+        await read.open()
+        await waitUntil("open did not undo") { !manager.lidTakenAsClosed }
+        XCTAssertFalse(h.guardFake.calls.contains("lowpowermode 1"))
+        XCTAssertFalse(h.guardFake.lowPowerOn)
+        await manager.end(reason: .user)
+    }
+
+    func testRecloseWhileOpenWaitsForLockNeverRestoresOrThaws() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let waits = HeldLockWaits()
+        let lid = LidObserver(read: { h.clamshell.closed == true ? .closed : .open }, debounce: 0.01, register: { true })
+        let locker = FakeScreenLocker()
+        let (services, _, manager) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker, waits: waits)
+        configureLid(manager, services: services)
+        defer { services.stop() }
+        await manager.start(duration: 3600)
+        h.clamshell.closed = true
+        lid.handleInterest()
+        await waitUntil("initial close") { manager.lidTakenAsClosed }
+        let saved = try XCTUnwrap(try h.store.loadState())
+        let open = AsyncGate()
+        waits.holdNext(until: open, then: .take)
+        h.clamshell.closed = false
+        lid.handleInterest()
+        await open.waitUntilStarted()
+        let close = AsyncGate()
+        waits.holdNext(until: close, then: .take)
+        h.clamshell.closed = true
+        lid.handleInterest()
+        await waitUntil("new close must lock immediately") { locker.calls == 2 }
+        await open.open()
+        await close.waitUntilStarted()
+        XCTAssertEqual(try h.store.loadState(), saved)
+        XCTAssertFalse(manager.countdownTimerArmed)
+        XCTAssertTrue(h.procs.resumed.isEmpty)
+        XCTAssertTrue(h.audio.applied.isEmpty)
+        XCTAssertEqual(h.display.wakes, 0)
+        XCTAssertTrue(manager.lidTakenAsClosed)
+        await close.open()
+        await manager.waitForQueuedWork()
+        h.clamshell.closed = false
+        lid.handleInterest()
+        await waitUntil("latest open must still restore") { !manager.lidTakenAsClosed }
+        XCTAssertEqual(h.procs.resumed, [[100]])
+        XCTAssertFalse(h.audio.muted)
+        XCTAssertTrue(manager.countdownTimerArmed)
+        await manager.end(reason: .user)
     }
 
     func testPowerRetriesInBothDirectionsWhileLidReplayWaitsForAReading() async throws {

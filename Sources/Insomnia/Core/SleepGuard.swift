@@ -40,13 +40,10 @@ struct SleepGuardError: Error, LocalizedError, Sendable {
     }
 }
 
-/// `pmset -a disablesleep 1` exited 0, but `pmset -g` read SleepDisabled 0
-/// again `settle` seconds later.
+/// The immediate read after a successful write still reports sleep enabled.
 struct SleepDisableRevertedError: Error, LocalizedError, Sendable {
-    let settle: TimeInterval
-
     var errorDescription: String? {
-        "SleepDisabled read 0 again within \(Int(settle)) s of `pmset -a disablesleep 1`; another process may be resetting it, so closing the lid would still sleep this Mac"
+        "SleepDisabled read 0 immediately after `pmset -a disablesleep 1`. Another process may be resetting it, so closing the lid would still sleep this Mac."
     }
 }
 
@@ -62,22 +59,13 @@ struct PmsetSleepGuard: SleepGuarding {
     /// reported as still running. The same 3 s as KILL_GRACE_SECONDS in
     /// scripts/backstop.sh.
     static let stopGrace: TimeInterval = 3
-    /// How long after `pmset -a disablesleep 1` the bit is read back. pmset
-    /// can exit 0 while another process puts the bit back: on one Mac a root
-    /// LaunchDaemon from another keep-awake tool ran `pmset -a disablesleep 0`
-    /// every 2 s outside its own schedule, so `pmset -g` read SleepDisabled 1
-    /// for about 2 s and then 0, and a closed lid slept the Mac mid-session.
-    static let settle: TimeInterval = 5
 
-    /// The app uses the defaults; tests point `sudo` at a fake, shorten the
-    /// limits, start the deadline once the fake is ready, and replace the
-    /// settle wait with one that tells the fake pmset the time has passed.
+    /// Tests can substitute commands, deadlines and the restore retry wait.
     let sudoPath: String
     let pmsetPath: String
     let commandTimeout: TimeInterval
     let grace: TimeInterval
-    let settleDelay: TimeInterval
-    let settleWait: @Sendable (TimeInterval) async throws -> Void
+    let restoreRetryWait: @Sendable (TimeInterval) async throws -> Void
     let runner: CancellableCommand
 
     init(
@@ -85,16 +73,14 @@ struct PmsetSleepGuard: SleepGuarding {
         pmset: String = Self.pmset,
         timeout: TimeInterval = Self.timeout,
         stopGrace: TimeInterval = Self.stopGrace,
-        settle: TimeInterval = Self.settle,
-        settleWait: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        restoreRetryWait: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         runner: CancellableCommand = CancellableCommand()
     ) {
         sudoPath = sudo
         pmsetPath = pmset
         commandTimeout = timeout
         grace = stopGrace
-        settleDelay = settle
-        self.settleWait = settleWait
+        self.restoreRetryWait = restoreRetryWait
         self.runner = runner
     }
 
@@ -105,12 +91,11 @@ struct PmsetSleepGuard: SleepGuarding {
 
     func disableSleep() async throws {
         try await sudoPmset(["-a", "disablesleep", "1"])
-        try await settleWait(settleDelay)
         switch Self.readSleepDisabled(try await pmsetG()) {
         case true?:
             return
         case false?:
-            throw SleepDisableRevertedError(settle: settleDelay)
+            throw SleepDisableRevertedError()
         case nil:
             throw SleepGuardError(status: 0, diagnostic: "`pmset -g` failed with status 0: no SleepDisabled line reading 0 or 1, so `pmset -a disablesleep 1` could not be read back")
         }
@@ -119,7 +104,7 @@ struct PmsetSleepGuard: SleepGuarding {
     /// Retry only the observation. A second writer may be managing this setting.
     func verifySleepRestored() async throws {
         for attempt in 0...1 {
-            if attempt > 0 { try await settleWait(0.25) }
+            if attempt > 0 { try await restoreRetryWait(0.25) }
             let output = try await pmsetG()
             if Self.readSleepDisabled(output) == false { return }
         }

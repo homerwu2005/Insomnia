@@ -135,7 +135,8 @@ struct FloorRuleDriver {
         self.notifier = notifier
     }
 
-    func run(battery: BatteryStatus, isCharging: Bool, thermal: ProcessInfo.ThermalState, lidClosed: Bool) async {
+    func run(battery: BatteryStatus, isCharging: Bool, thermal: ProcessInfo.ThermalState, lidClosed: Bool,
+             lidIsCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async {
         guard let manager, manager.isActive, !Task.isCancelled else { return }
         let config = manager.config
         let percent = battery.percent
@@ -159,7 +160,8 @@ struct FloorRuleDriver {
             guard manager.isActive, !Task.isCancelled else { return }
             switch action {
             case let .enableLowPower(cause):
-                guard await manager.setLowPower(true) else { continue }
+                // Battery and thermal protection stay independent of lid changes.
+                guard await manager.setLowPower(true, ifCurrent: { cause != .lid || lidIsCurrent() }) else { continue }
                 lastCause.value = cause
                 guard manager.isActive, !Task.isCancelled else { return }
                 switch cause {
@@ -172,7 +174,7 @@ struct FloorRuleDriver {
                     Log.info("low power mode on (lid closed)")
                 }
             case .disableLowPower:
-                if await manager.setLowPower(false) {
+                if await manager.setLowPower(false, ifCurrent: lidIsCurrent) {
                     let cause = lastCause.value
                     lastCause.value = nil
                     guard manager.isActive, !Task.isCancelled else { return }

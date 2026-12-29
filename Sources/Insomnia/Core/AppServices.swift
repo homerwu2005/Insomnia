@@ -136,6 +136,17 @@ final class AppServices {
         status.refresher = { [weak self] in await self?.refreshOnDemand() }
     }
 
+    /// Only the hinge observer runs before publication. No lock, mute,
+    /// freeze or power action is dispatched until start(for:) takes over.
+    func prepareLid(initial: LidReading?) {
+        guard !running else { return }
+        lid.prepareForSession(initial: initial)
+    }
+
+    func discardPendingLid() {
+        if !running { lid.stop() }
+    }
+
     /// Called by SessionManager once a session is active.
     func start(for manager: SessionManager) {
         guard !running else { return }
@@ -436,17 +447,18 @@ final class AppServices {
         lastLidEvent = closed
         status.lidClosed = closed
         guard let actions = lidActions else { return }
-        // Numbered now, not when its turn comes: an open makes a close that
-        // is still queued stale at once.
+        // Invalidate queued actions in both directions at delivery time.
+        postOpenSampleTask?.cancel()
         let event = closed && !replay ? actions.recordClose() : actions.lidEventArrived()
         let byDisplayLoss = !simulatedLidEvent && lid.closedByDisplayLoss
         enqueueTask(in: \.lidTasks) {
+            guard actions.lidEvents == event else { return }
             if closed {
                 await actions.onClose(event: event, byDisplayLoss: byDisplayLoss)
             } else {
-                await actions.onOpen()
+                await actions.onOpen(event: event)
             }
-            guard !Task.isCancelled, self.running else { return }
+            guard !Task.isCancelled, self.running, actions.lidEvents == event else { return }
             self.syncState()
             // The lid is a Low Power Mode cause (spec section 4): re-run the
             // floors now that the lid transaction is done. Queued on the
@@ -477,19 +489,23 @@ final class AppServices {
         }
     }
 
+    // A menu snapshot may still fail the debounce. During a pending replay
+    // a previous close can keep our mode on, but cannot enable it again.
+    private var lidClosedForPower: Bool {
+        lastLidEvent && (!lid.waitingForSettlement || manager?.state.lowPowerSetByUs == true)
+    }
+
     private func powerChanged() {
         syncPower()
         guard let floors else { return }
         let battery = power.battery
         let charging = power.isCharging
         let thermal = power.thermalState
-        // A menu refresh can observe a change that subsequently fails
-        // debounce. Only the accepted baseline or an event drives power.
-        // Until replay confirms the hinge, an earlier close may keep
-        // our mode on, but must not enable it again on its own.
-        let lidClosed = lastLidEvent && (!lid.waitingForSettlement || manager?.state.lowPowerSetByUs == true)
         enqueueTask(in: \.floorTasks) {
-            await floors.run(battery: battery, isCharging: charging, thermal: thermal, lidClosed: lidClosed)
+            let closed = self.lidClosedForPower
+            await floors.run(battery: battery, isCharging: charging, thermal: thermal, lidClosed: closed) {
+                self.running && self.lidClosedForPower == closed
+            }
             guard !Task.isCancelled, self.running else { return }
             self.syncState()
         }

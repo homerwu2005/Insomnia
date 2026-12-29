@@ -147,12 +147,17 @@ recovery; newly written journals use `frozenProcesses`.
   single click and Option-click do nothing (sections 10 and 11).
 - The start transaction arms the launchd backstop, removes any expired
   session, writes the recovery journal, and runs `sudo pmset -a disablesleep 1`.
-  It publishes `session.json` only after verifying sleep and rechecking
-  eligibility. Until publication, a crash leaves the journal ready for undo.
+  It immediately reads `pmset -g` and publishes `session.json` only after
+  seeing `SleepDisabled 1` and rechecking eligibility. Until publication,
+  a crash leaves the journal ready for undo.
   A failed power change or failed publication follows normal recovery.
   The app and backstop use the same [commit rules](recovery.md#starting-and-recovering-a-session).
-- Sleep check during a session (`SessionManager.checkSleepHeld`):
-  `pmset -g` is read every 30 s, on the same timer as the brightness sample.
+- After a successful start or resume, `SessionManager` schedules a sleep
+  check in five seconds without holding the recovery lock. Ending the
+  session cancels the check. A read that finishes after the session has
+  changed cannot trigger a correction in the new session.
+  `SessionManager.checkSleepHeld` also reads `pmset -g` every 30 s on the
+  same timer as the brightness sample.
   A missing journal triggers a separate repair under the recovery lock.
   The first power read takes no lock. A missing or invalid SleepDisabled value
   is a read failure. It cannot justify a power change or clear a warning.
@@ -169,6 +174,9 @@ recovery; newly written journals use `frozenProcesses`.
   arrives during that read counts too. An end or a quit asked for after
   it, while sudo is about to start or pmset runs, does not stop the set:
   the end waits for it, then runs `disablesleep 0` and restores sleep.
+  Every corrective write has an immediate read-back. A successful write
+  gets one read-only check five seconds later. If it reads zero again,
+  warn and leave the next attempt to the regular checks.
   A set that fails is logged, posts "Sleep is back on" once per session
   and shows "Sleep is not held" in the status menu; the next check
   tries again. So does a read of 0 that the check cannot follow with a
@@ -323,6 +331,11 @@ recovery; newly written journals use `frozenProcesses`.
   instantaneous reading displayed by the menu.
 - A failed screen lock posts a notification and keeps its own menu warning
   until the next successful lock, even if journal recovery also fails.
+- A start or launch recovery samples the lid before queue and lock waits.
+  With an open baseline the observer can debounce a close while the agent
+  and sleep guard start. Delivery waits for successful activation and a
+  fresh reading. A failed start stops the observer and drops its candidate.
+  Losing the last external display during the wait retains its cause.
 - The observer starts from the handled lid state independently of the
   countdown. An unknown sample at launch preserves pending undo until a
   confirmed open. A refused lock or temporarily unreadable record defers
@@ -373,8 +386,11 @@ recovery; newly written journals use `frozenProcesses`.
 - Lid events do nothing when no session is active.
 - Each lid event is numbered as it arrives. If enabled, screen locking
   runs immediately for an accepted close before the queue or recovery
-  lock. Replaying deferred work does not lock again. An open cancels any
-  earlier close still waiting to make reversible changes.
+  lock. Replaying deferred work does not lock again. Only the latest
+  event can apply or undo reversible changes. Check the number before
+  queuing recovery work and again under the lock. An open restores the
+  journal and resumes redraw in the same transaction. A lid-based power
+  decision is checked again after any wait before changing the mode.
 
 ### 4. Lid-close actions (battery)
 
@@ -608,10 +624,10 @@ open, end or launch tries again. The menu line that a refused device change
 or a failed restore put up goes once a later restore leaves nothing to
 retry, unless a newer failure has taken its place.
 
-A session that starts, or that reconcile resumes at launch, while the lid
-reads closed starts with the countdown redraw stopped: the lid observer
-reports changes only, so no close event arrives for it. The next lid open
-restarts the redraw. A lid closed at a desk reads open then, unless
+A lid already closed at the start request or at launch can start with
+the countdown redraw stopped without generating a new close event. A
+new close during startup follows the confirmation rules above. The next
+lid open restarts the redraw. A lid closed at a desk reads open then, unless
 reconcile keeps lid-close actions from a close in that session.
 Freeze scope rules:
 
@@ -1544,6 +1560,7 @@ short crossfades. Rendering uses the system font and no custom images.
 | battery unreadable or subscription unavailable | re-read and restore the subscription as needed | one wake per 30 s while active and affected |
 | thermal | `ProcessInfo` notification | none |
 | network path | `NWPathMonitor` | none |
+| sleep setting | immediate read-back, one background check after 5 s, then the shared brightness timer | one regular check every 30 s during a session |
 | session deadline | one in-app timer plus independent launchd recovery | recovery checks may wake periodically |
 | countdown redraw | 1 Hz timer, stopped while lid closed or displays asleep; none with the end time | one wake per second while active and visible; none with the end time |
 | displays asleep | `NSWorkspace` screensDidSleep / screensDidWake, and `CGDisplayIsAsleep` once at launch | none |

@@ -12,13 +12,29 @@ has passed. It leaves a valid, unexpired session alone.
 
 The live name `session.json` commits a start. While holding the recovery
 lock the app arms the agent, records the sleep change in `state.json`,
-disables sleep and checks the result. It publishes the live name last,
+disables sleep and immediately checks for `SleepDisabled 1` in `pmset -g`.
+It publishes the live name last,
 after checking the deadline and any cancellation. A new session would
 make the agent skip recovery. After arming the agent and before disabling
 sleep, the app therefore retries unfinished work under the same lock. A
 failed retry blocks the start and preserves outstanding entries. Audio
 devices confirmed disconnected and brightness settings whose private API
 is unavailable can wait across sessions.
+
+A zero, a missing value or a failed command during the immediate check
+triggers recovery. A successful start or resume releases the lock and
+continues with a background check after five seconds. Ending the session
+cancels its pending check. A result from a previous session cannot
+authorize a change to the next one.
+
+If a check finds sleep enabled, Insomnia takes the lock, confirms the
+session and journal still belong together, and reads the setting again.
+If it still reads zero, Insomnia journals the change, sets it again and
+checks the result immediately. Five seconds after a successful correction
+it checks once more without writing. If sleep is back on again, the menu
+shows **Sleep is not held** and Insomnia requests a notification once per
+session. Regular 30-second checks continue. A failed background read alone
+cannot authorize a write or clear a warning.
 
 | Records under the lock | Recovery decision |
 |---|---|

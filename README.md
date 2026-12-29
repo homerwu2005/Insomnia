@@ -211,6 +211,12 @@ watch, and read `~/Library/Logs/Insomnia/insomnia.log` afterward.
 During a session, closing the lid does each of these, and opening it tries
 to undo them. The timer keeps counting down while the lid is closed.
 
+If you close the lid while a manual start is in progress, Insomnia checks
+that it is still closed before acting. The session must start successfully
+and the lid change must pass the two-second confirmation. If you reopen
+and close it again while an earlier restore is waiting, that restore is
+skipped. For immediate protection, lock the screen before closing the lid.
+
 - **Display and keyboard light go off.** Insomnia saves their brightness
   first. With sleep turned off, macOS no longer does this by itself.
 - **Apps on the freeze list are frozen.** Freezing sends an app's processes
@@ -258,9 +264,14 @@ one-time settings change on upgrade, and how to test lid actions without closing
   <img src="docs/assets/recovery-flow.svg" alt="The app and a launchd backstop coordinate through a shared lock and recovery journal. The app handles normal cleanup. The backstop checks every minute and attempts due recovery, leaving valid active sessions alone. Failed or unreadable recovery evidence stays on disk; saved audio needs the app and unconfirmed stopped processes need inspection." width="880">
 </p>
 
+Insomnia checks the sleep setting immediately when starting or resuming a
+session. It checks again in the background after five seconds, then every
+30 seconds. If another tool turns sleep back on, Insomnia tries to restore
+the setting. Check the menu for **Sleep is not held** if the problem persists.
+
 Insomnia writes each change to a **recovery journal**, a file on disk, before
-it makes the change. It saves a resumable session only after the sleep
-setting succeeds. If startup is interrupted, the agent can start undoing
+it makes the change. It saves a resumable session only after the immediate
+check succeeds. If startup is interrupted, the agent can start undoing
 journaled changes on its next check. For a running session it waits until
 the deadline. Ending the session asks the app to restore settings immediately. Both paths check `pmset -g` for
 `SleepDisabled 0` before clearing the sleep entry. If the write succeeds

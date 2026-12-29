@@ -12,6 +12,22 @@ Reopening the lid attempts to undo those actions.
 closed**; only its on-screen redraw pauses, also for a session started with
 the lid already closed.
 
+Insomnia samples the lid when you request a start, before waiting for
+recovery work. A lid already closed without an external display starts
+with the redraw paused and causes no new lock or freeze. If you close
+the lid during startup, the two-second confirmation can run while the
+app prepares the session. Insomnia checks the lid again when the session
+starts. A confirmed close that still applies runs once, including the
+optional screen lock. A failed or cancelled start discards the pending
+event. A resumed session keeps any earlier close recorded for that session.
+
+If you reopen and quickly close the lid again, the newer confirmed change
+supersedes any queued restore. Insomnia checks again after acquiring the
+recovery lock, before waking the display, changing audio, resuming apps
+or restarting the redraw. The same rule prevents a queued close from
+darkening the display after a confirmed open. A screen lock already
+requested for a confirmed close stays in effect.
+
 A MacBook used closed on an external display is in use at a desk, so
 Insomnia does not act on that lid: the countdown keeps running and nothing
 is paused, muted or darkened. Unplug the last display and the lid actions

@@ -30,7 +30,7 @@ enum LidReading: Equatable, Sendable {
 /// sample arrives. Registration has a separate retry so valid samples
 /// from screen events cannot accidentally cancel it.
 ///
-////// A lid closed at a desk keeps the state delivered before it: closed with
+/// A lid closed at a desk keeps the state delivered before it: closed with
 /// an external display connected, it stays open, and the countdown and the
 /// apps keep running; closed in a bag, it stays closed when a display is
 /// plugged in, until the lid opens and the built-in panel can be lit
@@ -82,6 +82,9 @@ final class LidObserver {
     /// external display going away. Kept through unreadable display lists.
     private var atDeskSinceOpen = false
     private var pending: Bool?
+    /// During startup the debounce can run, but only a committed session
+    /// can accept a change. Re-read the hinge when delivery is enabled.
+    private var preparing = false
     private var debounceTimer: Timer?
     private var settledWaiter: ((Bool) -> Void)?
     var waitingForSettlement: Bool { settledWaiter != nil }
@@ -100,6 +103,7 @@ final class LidObserver {
     }
 
     private func updateMonitoringWarning() {
+        guard !preparing else { return }
         // Neither successful registration nor one good sample proves
         // both the event stream and the sensor are working.
         let failed = registrationTimer != nil || (missingReads >= 2 && !unknownHardware)
@@ -199,7 +203,7 @@ final class LidObserver {
     func seed(position: LidPosition) {
         lastDelivered = position != .open
         closedByDisplayLoss = position == .displayLoss
-        atDeskSinceOpen = closedByDisplayLoss
+        atDeskSinceOpen = closedByDisplayLoss || (preparing && atDeskSinceOpen)
         handleInterest()
         if displaysUnknown && !lastDelivered { atDeskSinceOpen = true }
     }
@@ -210,7 +214,26 @@ final class LidObserver {
         start(position: closed ? .closed : .open)
     }
 
+    /// An open baseline can still become a close while the backstop or
+    /// pmset is starting. Preserve a desk seen before the lock wait, too.
+    func prepareForSession(initial: LidReading?) {
+        guard screensObserver == nil else { return }
+        preparing = true
+        atDeskSinceOpen = initial == .closedAtDesk || initial == .closedDisplaysUnknown
+        beginMonitoring(position: .open)
+    }
+
     func start(position: LidPosition) {
+        if preparing {
+            preparing = false
+            handleInterest()
+            updateMonitoringWarning()
+            return
+        }
+        beginMonitoring(position: position)
+    }
+
+    private func beginMonitoring(position: LidPosition) {
         guard screensObserver == nil else { return }
         screensObserver = NotificationCenter.default.addObserver(forName: Self.displaysChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleInterest() }
@@ -263,6 +286,7 @@ final class LidObserver {
     }
 
     func stop() {
+        preparing = false
         if let screensObserver {
             NotificationCenter.default.removeObserver(screensObserver)
             self.screensObserver = nil
@@ -336,6 +360,12 @@ final class LidObserver {
         }
         endDisplaysUnknown(reading)
         if let pending, debounceTimer == nil {
+            // Keep a mature candidate until activation. A reversal still
+            // drops it immediately so the next close gets a full debounce.
+            if preparing, counts(reading) == pending {
+                record(reading)
+                return
+            }
             confirm(pending, reading: reading)
             return
         }

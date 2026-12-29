@@ -37,27 +37,24 @@ final class SleepGuardReadBackTests: XCTestCase {
         try handle.write(contentsOf: Data(text.utf8))
     }
 
-    /// A sudo that exits 0, and a pmset whose `-g` reads SleepDisabled 1
-    /// until the settle wait has run, as on that Mac, then prints `afterSettle`
-    /// and exits `status` (to stderr when `status` is not 0). The wait does
-    /// not sleep: it records `wait <seconds>` and marks the time as passed.
-    /// All three append to `calls`.
-    private func fakeGuard(afterSettle output: String, status: Int32 = 0) throws -> PmsetSleepGuard {
+    /// A restore can see 1 before its read-only retry. A disable reads
+    /// the configured result immediately. Record any wait along with the calls.
+    private func fakeGuard(reading output: String, status: Int32 = 0, restoring: Bool = false) throws -> PmsetSleepGuard {
         let calls = file("calls")
-        let settled = file("settled")
+        let retry = file("retry")
         try output.write(toFile: file("after"), atomically: true, encoding: .utf8)
         let sudo = try script("sudo", "printf 'sudo %s\\n' \"$*\" >> '\(calls)'")
         let pmset = try script("pmset", """
         printf 'pmset %s\\n' "$*" >> '\(calls)'
-        if [ -e '\(settled)' ]; then
+        if [ \(restoring ? 1 : 0) = 0 ] || [ -e '\(retry)' ]; then
             cat '\(file("after"))' >&\(status == 0 ? 1 : 2)
             exit \(status)
         fi
         printf 'System-wide power settings:\\n SleepDisabled\\t\\t1\\n'
         """)
-        return PmsetSleepGuard(sudo: sudo, pmset: pmset, timeout: 5, stopGrace: 1, settleWait: { seconds in
+        return PmsetSleepGuard(sudo: sudo, pmset: pmset, timeout: 5, stopGrace: 1, restoreRetryWait: { seconds in
             try Self.append("wait \(seconds)\n", to: calls)
-            FileManager.default.createFile(atPath: settled, contents: nil)
+            FileManager.default.createFile(atPath: retry, contents: nil)
         })
     }
 
@@ -70,10 +67,8 @@ final class SleepGuardReadBackTests: XCTestCase {
             .split(separator: "\n").map(String.init)
     }
 
-    /// The disable, the wait, then the read: a read before the wait would
-    /// see the 1 that macOS has not put back yet.
     private var expectedCalls: [String] {
-        ["sudo -n \(file("pmset")) -a disablesleep 1", "wait 5.0", "pmset -g"]
+        ["sudo -n \(file("pmset")) -a disablesleep 1", "pmset -g"]
     }
 
     private func disableSleep(_ sleepGuard: PmsetSleepGuard, disabled: Bool = true) async throws {
@@ -87,22 +82,19 @@ final class SleepGuardReadBackTests: XCTestCase {
         }
     }
 
-    /// pmset exits 0 and the bit reads 1, but it reads 0 after the settle
-    /// time. The disable throws, so the start fails like any failed pmset
-    /// instead of running a session that a closed lid ends in sleep.
-    func testDisableThatMacOSPutsBackThrows() async throws {
-        let sleepGuard = try fakeGuard(afterSettle: sleepDisabled("0"))
+    func testImmediateZeroRejectsStart() async throws {
+        let sleepGuard = try fakeGuard(reading: sleepDisabled("0"))
         do {
             try await disableSleep(sleepGuard)
             XCTFail("a disable that was put back returned")
         } catch let error as SleepDisableRevertedError {
-            XCTAssertEqual(error.localizedDescription, "SleepDisabled read 0 again within 5 s of `pmset -a disablesleep 1`; another process may be resetting it, so closing the lid would still sleep this Mac")
+            XCTAssertEqual(error.localizedDescription, "SleepDisabled read 0 immediately after `pmset -a disablesleep 1`. Another process may be resetting it, so closing the lid would still sleep this Mac.")
         }
         XCTAssertEqual(try calls(), expectedCalls)
     }
 
     func testRestoreChecksForExplicitZeroWithoutRepeatingWrite() async throws {
-        let guardUnderTest = try fakeGuard(afterSettle: sleepDisabled("0"))
+        let guardUnderTest = try fakeGuard(reading: sleepDisabled("0"), restoring: true)
         try await disableSleep(guardUnderTest, disabled: false)
         XCTAssertEqual(try calls().dropFirst(), ["pmset -g", "wait 0.25", "pmset -g"])
     }
@@ -116,7 +108,7 @@ final class SleepGuardReadBackTests: XCTestCase {
     }
 
     func testRestoreRejectsUnknownState() async throws {
-        let guardUnderTest = try fakeGuard(afterSettle: "unknown")
+        let guardUnderTest = try fakeGuard(reading: "unknown", restoring: true)
         do {
             try await disableSleep(guardUnderTest, disabled: false)
             XCTFail("unverified restore")
@@ -124,7 +116,7 @@ final class SleepGuardReadBackTests: XCTestCase {
     }
 
     func testDisableThatHoldsReturnsAfterReadingItBack() async throws {
-        let sleepGuard = try fakeGuard(afterSettle: sleepDisabled("1"))
+        let sleepGuard = try fakeGuard(reading: sleepDisabled("1"))
         try await disableSleep(sleepGuard)
         XCTAssertEqual(try calls(), expectedCalls)
     }
@@ -134,8 +126,7 @@ final class SleepGuardReadBackTests: XCTestCase {
     func testUnreadableReadBackIsAReadErrorNotARevert() async throws {
         for output in ["System-wide power settings:\n standby 1\n", "", sleepDisabled("2")] {
             try? FileManager.default.removeItem(atPath: file("calls"))
-            try? FileManager.default.removeItem(atPath: file("settled"))
-            let sleepGuard = try fakeGuard(afterSettle: output)
+            let sleepGuard = try fakeGuard(reading: output)
             do {
                 try await disableSleep(sleepGuard)
                 XCTFail("an unreadable read back returned for \(output.debugDescription)")
@@ -147,7 +138,7 @@ final class SleepGuardReadBackTests: XCTestCase {
     }
 
     func testFailedReadBackThrowsPmsetsError() async throws {
-        let sleepGuard = try fakeGuard(afterSettle: "pmset: cannot read settings\n", status: 3)
+        let sleepGuard = try fakeGuard(reading: "pmset: cannot read settings\n", status: 3)
         do {
             try await disableSleep(sleepGuard)
             XCTFail("a failed read back returned")
