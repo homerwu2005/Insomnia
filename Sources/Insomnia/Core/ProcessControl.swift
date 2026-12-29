@@ -45,15 +45,30 @@ struct SuspendReport: Sendable, Equatable {
 struct ResumeReport: Sendable, Equatable {
     var resumed: [Int32] = []
     /// Verified as ours and still stopped, but SIGCONT failed. Stays journaled.
-    var failed: [Int32] = []
+    var failedEntries: [FrozenProcess] = []
+    var failed: [Int32] { failedEntries.map(\.pid) }
     /// Still stopped, but journaled without identity, so ownership cannot
     /// be proven. Stays journaled and is reported to the user.
-    var unverifiable: [Int32] = []
+    var unverifiableEntries: [FrozenProcess] = []
+    var unverifiable: [Int32] { unverifiableEntries.map(\.pid) }
     /// The kernel would not say what the pid is doing (permission denied,
     /// transient error). Unknown is not gone: stays journaled and is retried.
-    var unobserved: [Int32] = []
+    var unobservedEntries: [FrozenProcess] = []
+    var unobserved: [Int32] { unobservedEntries.map(\.pid) }
     /// Exited, already running, or a different process now: nothing to do.
     var gone: [Int32] = []
+
+    /// Keep journal order and multiplicity. A reused PID alone cannot
+    /// identify which entry was unobservable or failed to resume.
+    func retainedEntries(from entries: [FrozenProcess]) -> [FrozenProcess] {
+        let outstanding = failedEntries + unverifiableEntries + unobservedEntries
+        var counts = Dictionary(outstanding.map { ($0, 1) }, uniquingKeysWith: +)
+        return entries.filter { entry in
+            guard let count = counts[entry], count > 0 else { return false }
+            counts[entry] = count - 1
+            return true
+        }
+    }
 }
 
 struct ProcessSignalState: Sendable, Equatable {
@@ -145,9 +160,9 @@ struct SignalProcessControl: ProcessSignaling {
             case .gone:
                 report.gone.append(p.pid)
             case .unverifiable:
-                report.unverifiable.append(p.pid)
+                report.unverifiableEntries.append(p)
             case .unobserved:
-                report.unobserved.append(p.pid)
+                report.unobservedEntries.append(p)
             case .signal:
                 let err = send(p.pid, SIGCONT)
                 if err == 0 {
@@ -156,7 +171,7 @@ struct SignalProcessControl: ProcessSignaling {
                     report.gone.append(p.pid)
                 } else {
                     Log.error("SIGCONT \(p.pid) failed: \(String(cString: strerror(err)))")
-                    report.failed.append(p.pid)
+                    report.failedEntries.append(p)
                 }
             }
         }

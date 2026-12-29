@@ -186,20 +186,48 @@ step() { printf '\n==> %s\n' "$*"; }
 WORK="$("$MKTEMP" -d "${TMPDIR:-/tmp}/insomnia-uninstall.XXXXXX")"
 trap '"$RM" -f "$WORK"/call.* 2>/dev/null; "$RMDIR" "$WORK" 2>/dev/null || true' EXIT
 
+# Each caller has its own deadline. Bash SECONDS follows wall time.
+# Strip the environment before loading system Perl modules. If this
+# optional clock is unavailable, keep a finite budget of relative sleeps.
+monotonic_ms() {
+  /usr/bin/env -i /usr/bin/perl -T -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+    -e 'print int(1000 * clock_gettime(CLOCK_MONOTONIC))' 2>/dev/null
+}
+begin_wait() { # seconds polls-per-second
+  local now
+  polls_left=$(( $1 * $2 ))
+  deadline=""
+  if now="$(monotonic_ms)" && [[ "$now" =~ ^[0-9]+$ ]]; then
+    deadline=$(( now + $1 * 1000 ))
+  fi
+}
+within_wait() {
+  local now
+  (( polls_left > 0 )) || return 1
+  polls_left=$(( polls_left - 1 ))
+  [[ -n "$deadline" ]] || return 0
+  if ! now="$(monotonic_ms)" || [[ ! "$now" =~ ^[0-9]+$ ]]; then
+    deadline=""
+    return 0
+  fi
+  (( now <= deadline ))
+}
+
 # Run one external call with a time limit. Its combined output is left in
 # BOUNDED_OUTPUT (trailing newline removed) and its exit status returned, or
 # 124 when it did not finish within CALL_TIMEOUT_SECONDS and was stopped, or
 # 125 when it is sudo and still running (pid in BOUNDED_PID). The same helper
 # as install.sh's, which says more.
 # supervise() enforces the limit itself, even if this run is killed while it
-# waits: SIGTERM once the limit has passed on bash's SECONDS clock, SIGKILL
-# one to two seconds later, never SIGKILL for sudo. The supervisor and the call keep fd 9 (the recovery lock) until the
-# call has exited, so a launchctl bootout made under the lock cannot unload
+# waits: SIGTERM once the limit has passed on the monotonic clock, SIGKILL
+# after the grace period, never SIGKILL for sudo. The supervisor and the
+# call keep fd 9 (the recovery lock) until the call has exited, so a
+# launchctl bootout made under the lock cannot unload
 # an agent the app confirms after this run is gone.
 BOUNDED_OUTPUT=""
 BOUNDED_PID=""
 bounded() { # command args...
-  local base supervisor rc deadline
+  local base supervisor rc deadline polls_left
   base="$("$MKTEMP" "$WORK/call.XXXXXX")"
   BOUNDED_OUTPUT=""
   BOUNDED_PID=""
@@ -208,8 +236,8 @@ bounded() { # command args...
   if [[ "$1" == "$SUDO" ]]; then
     # The supervisor's limit (at most a second over), then at least two
     # seconds for sudo to stop on SIGTERM.
-    deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS + 3 ))
-    while [[ ! -s "$base.rc" ]] && (( SECONDS <= deadline )); do
+    begin_wait "$(( CALL_TIMEOUT_SECONDS + 3 ))" 100
+    while [[ ! -s "$base.rc" ]] && within_wait; do
       "$SLEEP" 0.01
     done
     if [[ ! -s "$base.rc" ]]; then
@@ -231,21 +259,21 @@ bounded() { # command args...
 # skips a job it has already reaped: a reused pid is never signalled. The
 # status file is written once the call has been reaped.
 supervise() { # base command args...
-  local base="$1" cpid rc=0 deadline
+  local base="$1" cpid rc=0 deadline polls_left
   shift
   "$@" </dev/null >"$base.out" 2>&1 &
   cpid=$!
   echo "$cpid" > "$base.pid"
-  deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS ))
-  while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
+  begin_wait "$CALL_TIMEOUT_SECONDS" 100
+  while kill -0 "$cpid" 2>/dev/null && within_wait; do
     "$SLEEP" 0.01
   done
   # Past the limit, and the shell has not reaped the call: it is still there.
-  if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
+  if [[ -n "$(jobs -rp)" ]]; then
     kill -TERM %1 2>/dev/null || true
     if [[ "$1" != "$SUDO" ]]; then
-      deadline=$(( SECONDS + 1 ))
-      while [[ -n "$(jobs -rp)" ]] && (( SECONDS <= deadline )); do
+      begin_wait 1 100
+      while [[ -n "$(jobs -rp)" ]] && within_wait; do
         "$SLEEP" 0.01
       done
       if [[ -n "$(jobs -rp)" ]]; then kill -KILL %1 2>/dev/null || true; fi
@@ -261,16 +289,16 @@ supervise() { # base command args...
 # Give the step a ceiling without SIGKILL: backstop.sh's supervisors hold
 # fd 9 until their own commands end, so killing one could lose the lock.
 recovery_supervise() { # base command args...
-  local base="$1" cpid rc=0 deadline
+  local base="$1" cpid rc=0 deadline polls_left
   shift
   "$@" </dev/null >"$base.out" 2>&1 &
   cpid=$!
   echo "$cpid" > "$base.pid"
-  deadline=$(( SECONDS + TOTAL_RECOVERY_TIMEOUT_SECONDS ))
-  while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
+  begin_wait "$TOTAL_RECOVERY_TIMEOUT_SECONDS" 100
+  while kill -0 "$cpid" 2>/dev/null && within_wait; do
     "$SLEEP" 0.01
   done
-  if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
+  if [[ -n "$(jobs -rp)" ]]; then
     kill -TERM %1 2>/dev/null || true
     echo 124 > "$base.rc"
     return
@@ -489,6 +517,88 @@ record_text_problems() { # file
   return 0
 }
 
+# plutil collapses duplicate object keys and a failed extraction does not
+# establish end-of-array. Index the original, size-bounded JSON once, after
+# syntax validation. Only counts leave this walk.
+journal_array_index() { # file
+  LC_ALL=C /usr/bin/awk '
+    BEGIN {
+      fields["frozenProcesses"]=" pid startedAt startedAtMicros bootSession "
+      fields["appNapOverrides"]=" bundleId previous "
+      fields["savedAudioOutputs"]=" deviceUID name volume noVolume muted saveID "
+      fields["frozenPids"]=" "
+      digits="0123456789abcdef"
+    }
+    {
+      for (i=1; i<=length($0); i++) {
+        c=substr($0,i,1)
+        if (quoted) {
+          if (c=="\\") {
+            c=substr($0,++i,1)
+            if (c=="u") {
+              hex=tolower(substr($0,i+1,4)); i+=4
+              n=(index(digits,substr(hex,3,1))-1)*16+index(digits,substr(hex,4,1))-1
+              c=(substr(hex,1,2)=="00" && n>=65 && n<=122) ? sprintf("%c",n) : "?"
+            } else c="?"
+          } else if (c=="\"") { quoted=0; continue }
+          if (length(word)<40) word=word c
+          continue
+        }
+        if (c ~ /[[:space:]]/) continue
+        if (depth==2 && list!="" && first && c!="]") {
+          count[list]++; first=0
+        }
+        if (c=="\"") { quoted=1; word=""; continue }
+        if (c==":") {
+          if (depth==1) root=word
+          if (depth==3 && list!="" && word ~ /^[a-zA-Z]+$/ && index(fields[list]," " word " ")) {
+            if (seen[word]==entry) bad=1
+            seen[word]=entry
+          }
+        } else if (c=="[" || c=="{") {
+          if (++depth==2) { list=(c=="[" && (root in fields)) ? root : ""; first=1 }
+          if (depth==3) entry++
+        } else if (c=="]" || c=="}") {
+          if (depth==2) list=""
+          depth--
+        } else if (depth==2 && c==",") first=1
+      }
+    }
+    END {
+      if (bad || quoted || depth!=0 || !NR) exit 1
+      print count["frozenProcesses"]+0, count["frozenPids"]+0, count["savedAudioOutputs"]+0, count["appNapOverrides"]+0
+    }
+  ' "$1"
+}
+
+# Check the independent counts against plutil before any system change.
+# Missing or null arrays are optional. An occupied array cannot disappear.
+read_journal_arrays() { # file
+  local index key t count raw
+  index="$(journal_array_index "$1")" || return 1
+  read -r frozen_count legacy_count output_count app_nap_count <<< "$index" || return 1
+  over_limit=""
+  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
+    case "$key" in
+      frozenProcesses) count=$frozen_count ;;
+      frozenPids) count=$legacy_count ;;
+      savedAudioOutputs) count=$output_count ;;
+      appNapOverrides) count=$app_nap_count ;;
+    esac
+    t="$(type_of "$1" "$key")"
+    if [[ "$t" == array ]]; then
+      raw="$(extract "$1" "$key")" || return 1
+      [[ "$raw" == "$count" ]] || return 1
+    elif (( count != 0 )); then
+      return 1
+    fi
+    if (( count > MAX_JOURNAL_ENTRIES )); then
+      over_limit="$key has more than $MAX_JOURNAL_ENTRIES entries"
+    fi
+  done
+  return 0
+}
+
 # plutil also reads XML and binary property lists, which the app's
 # JSONDecoder refuses. Check the file's own bytes as well as plutil's JSON
 # view, the same way session_shape_problems checks session.json.
@@ -505,17 +615,6 @@ journal_shape_problems() { # file
     echo "state.json is not a JSON object"
     return 0
   fi
-  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
-    [[ "$(type_of "$f" "$key")" == array ]] || continue
-    i=0
-    while [[ -n "$(type_of "$f" "$key.$i")" ]]; do
-      i=$((i + 1))
-      if (( i > MAX_JOURNAL_ENTRIES )); then
-        echo "$key has more than $MAX_JOURNAL_ENTRIES entries"
-        break
-      fi
-    done
-  done
   for key in sleepDisabledByUs sleepRestorePendingVerification lowPowerSetByUs savedMuted displayRestoreRefused keyboardRestoreRefused; do
     t="$(type_of "$f" "$key")"
     [[ -z "$t" || "$t" == bool || "$t" == "(any)" ]] || echo "$key is a $t, not a bool"
@@ -535,12 +634,16 @@ journal_shape_problems() { # file
   [[ -z "$t" || "$t" == string || "$t" == "(any)" ]] || echo "keptDisplayUnderLowPowerBoot is a $t, not a string"
   record_text_problems "$f"
   t="$(type_of "$f" frozenProcesses)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( frozen_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "frozenProcesses is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "frozenProcesses.$i")" ]]; do
+      while (( i < frozen_count )); do
+        if ! extract_json "$f" "frozenProcesses.$i" >/dev/null; then
+          echo "frozenProcesses[$i] could not be read"
+          return 0
+        fi
         if [[ "$(type_of "$f" "frozenProcesses.$i")" != dictionary ]]; then
           echo "frozenProcesses[$i] is not an object"
         else
@@ -558,12 +661,16 @@ journal_shape_problems() { # file
     fi
   fi
   t="$(type_of "$f" frozenPids)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( legacy_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "frozenPids is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "frozenPids.$i")" ]]; do
+      while (( i < legacy_count )); do
+        if ! extract "$f" "frozenPids.$i" >/dev/null; then
+          echo "frozenPids[$i] could not be read"
+          return 0
+        fi
         [[ "$(type_of "$f" "frozenPids.$i")" == integer ]] || echo "frozenPids[$i] is not an integer"
         i=$((i + 1))
         (( i <= MAX_JOURNAL_ENTRIES )) || break
@@ -571,12 +678,16 @@ journal_shape_problems() { # file
     fi
   fi
   t="$(type_of "$f" savedAudioOutputs)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( output_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "savedAudioOutputs is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "savedAudioOutputs.$i")" ]]; do
+      while (( i < output_count )); do
+        if ! extract_json "$f" "savedAudioOutputs.$i" >/dev/null; then
+          echo "savedAudioOutputs[$i] could not be read"
+          return 0
+        fi
         if [[ "$(type_of "$f" "savedAudioOutputs.$i")" != dictionary ]]; then
           echo "savedAudioOutputs[$i] is not an object"
         else
@@ -597,12 +708,16 @@ journal_shape_problems() { # file
     fi
   fi
   t="$(type_of "$f" appNapOverrides)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( app_nap_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "appNapOverrides is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "appNapOverrides.$i")" ]]; do
+      while (( i < app_nap_count )); do
+        if ! extract_json "$f" "appNapOverrides.$i" >/dev/null; then
+          echo "appNapOverrides[$i] could not be read"
+          return 0
+        fi
         if [[ "$(type_of "$f" "appNapOverrides.$i")" != dictionary ]]; then
           echo "appNapOverrides[$i] is not an object"
         else
@@ -702,7 +817,12 @@ session_shape_problems() { # file
     echo "extensions is a JSON $t, not an array"
   else
     i=0
-    while [[ -n "$(type_of "$f" "extensions.$i")" ]]; do
+    local length
+    if ! length="$(extract "$f" extensions)" || [[ ! "$length" =~ ^[0-9]+$ ]]; then
+      echo "extensions array length could not be read"
+      return 0
+    fi
+    while (( i < length )); do
       if (( i >= MAX_SESSION_ENTRIES )); then
         echo "extensions has more than $MAX_SESSION_ENTRIES entries"
         break
@@ -751,6 +871,15 @@ journal_problems() {
     echo "state.json is unreadable or malformed"
     return 0
   fi
+  if ! is_json_object_file "$STATE"; then
+    echo "state.json is malformed (unexpected shape): not a JSON object"
+    return 0
+  fi
+  if ! read_journal_arrays "$STATE"; then
+    echo "state.json is malformed (unexpected shape): duplicate recovery field or unreadable journal array"
+    return 0
+  fi
+  if [[ -n "$over_limit" ]]; then echo "$over_limit"; return 0; fi
   shape="$(journal_shape_problems "$STATE")"
   if [[ -n "$shape" ]]; then
     echo "state.json is malformed (unexpected shape):"
@@ -762,32 +891,26 @@ journal_problems() {
       echo "$key is still true"
     fi
   done
-  value="$(extract_json "$STATE" frozenProcesses || true)"
-  if [[ -n "$value" && "$value" != "[]" ]]; then
-    echo "frozen processes are still journaled: $value"
+  if (( frozen_count > 0 )); then
+    echo "frozen processes are still journaled ($frozen_count entries)"
   fi
-  value="$(extract_json "$STATE" frozenPids || true)"
-  if [[ -n "$value" && "$value" != "[]" ]]; then
-    echo "legacy frozen pids (no identity; the backstop never signals or clears these, only the app does): $value"
+  if (( legacy_count > 0 )); then
+    echo "legacy frozen pids (no identity; the backstop never signals or clears these, only the app does): $legacy_count entries"
   fi
   if extract "$STATE" savedOutputVolume >/dev/null || extract "$STATE" savedMuted >/dev/null; then
     echo "saved audio settings (volume/mute) are not restored; only the app can do that"
   fi
-  i=0
-  while (( i < MAX_JOURNAL_ENTRIES )) && extract_json "$STATE" "savedAudioOutputs.$i" >/dev/null; do
-    value="$(extract "$STATE" "savedAudioOutputs.$i.name" || extract "$STATE" "savedAudioOutputs.$i.deviceUID" || true)"
-    echo "$value is still muted from a lid close; only the app can restore its volume, once the device is connected"
-    i=$((i + 1))
-  done
+  if (( output_count > 0 )); then
+    echo "Output devices still muted from a lid close: $output_count. Reconnect them and open Insomnia to restore volume."
+  fi
   if extract "$STATE" savedDisplayBrightness >/dev/null && ! is_refused displayRestoreRefused; then
     echo "saved display brightness is not restored; only the app can do that"
   fi
   if extract "$STATE" savedKeyboardBrightness >/dev/null && ! is_refused keyboardRestoreRefused; then
     echo "saved keyboard backlight is not restored; only the app can do that"
   fi
-  value="$(extract_json "$STATE" appNapOverrides || true)"
-  if [[ -n "$value" && "$value" != "[]" ]]; then
-    echo "App Nap settings (NSAppSleepDisabled) are not put back: $value"
+  if (( app_nap_count > 0 )); then
+    echo "App Nap settings (NSAppSleepDisabled) are not put back ($app_nap_count entries)"
   fi
 }
 

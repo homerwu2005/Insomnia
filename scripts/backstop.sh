@@ -464,19 +464,38 @@ is_positive_int() {
   [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 > 0 ))
 }
 
-# True once file $1 is non-empty; waits at least $2 seconds for it unless it
-# appears first. The limit is read from bash's SECONDS clock, which counts
-# whole seconds of wall-clock time, so the wait ends at the first check after
-# the clock has gone past the limit: more than $2 seconds after the call, up
-# to one second later than that, plus the poll in progress at that moment. A
-# slow poll on a loaded machine (each sleep is a fork) adds its own length
-# once, where counting polls stretched the limit by every one of them. The
-# file is checked once more after the limit, so a status written during the
-# last poll still counts. A wall-clock change during the wait (the clock set
-# back or forward) lengthens or shortens it by that much.
+# Each caller has its own deadline. Bash SECONDS follows wall time.
+# Strip the environment before loading system Perl modules. If this
+# optional clock is unavailable, keep a finite budget of relative sleeps.
+monotonic_ms() {
+  /usr/bin/env -i /usr/bin/perl -T -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+    -e 'print int(1000 * clock_gettime(CLOCK_MONOTONIC))' 2>/dev/null
+}
+begin_wait() { # seconds polls-per-second
+  local now
+  polls_left=$(( $1 * $2 ))
+  deadline=""
+  if now="$(monotonic_ms)" && [[ "$now" =~ ^[0-9]+$ ]]; then
+    deadline=$(( now + $1 * 1000 ))
+  fi
+}
+within_wait() {
+  local now
+  (( polls_left > 0 )) || return 1
+  polls_left=$(( polls_left - 1 ))
+  [[ -n "$deadline" ]] || return 0
+  if ! now="$(monotonic_ms)" || [[ ! "$now" =~ ^[0-9]+$ ]]; then
+    deadline=""
+    return 0
+  fi
+  (( now <= deadline ))
+}
+
+# The caller and supervisor each check once more after the last poll.
 wait_for_status() { # file seconds
-  local deadline=$(( SECONDS + $2 ))
-  while [[ ! -s "$1" ]] && (( SECONDS <= deadline )); do
+  local deadline polls_left
+  begin_wait "$2" 10
+  while [[ ! -s "$1" ]] && within_wait; do
     "$SLEEP" 0.1
   done
   [[ -s "$1" ]]
@@ -660,12 +679,13 @@ job_running() { # pid
   return 1
 }
 # True once job pid $1 has left bash's running list; waits at least $2
-# seconds for that unless it happens first, on the SECONDS clock like
+# seconds for that unless it happens first, on the same clock as
 # wait_for_status (and within the same bounds), and checks once more after
 # the limit.
 wait_for_job() { # pid seconds
-  local deadline=$(( SECONDS + $2 ))
-  while job_running "$1" && (( SECONDS <= deadline )); do
+  local deadline polls_left
+  begin_wait "$2" 10
+  while job_running "$1" && within_wait; do
     "$SLEEP" 0.1
   done
   ! job_running "$1"
@@ -889,6 +909,88 @@ record_text_problems() { # file
   return 0
 }
 
+# plutil collapses duplicate object keys and a failed extraction does not
+# establish end-of-array. Index the original, size-bounded JSON once, after
+# syntax validation. Only counts leave this walk.
+journal_array_index() { # file
+  LC_ALL=C /usr/bin/awk '
+    BEGIN {
+      fields["frozenProcesses"]=" pid startedAt startedAtMicros bootSession "
+      fields["appNapOverrides"]=" bundleId previous "
+      fields["savedAudioOutputs"]=" deviceUID name volume noVolume muted saveID "
+      fields["frozenPids"]=" "
+      digits="0123456789abcdef"
+    }
+    {
+      for (i=1; i<=length($0); i++) {
+        c=substr($0,i,1)
+        if (quoted) {
+          if (c=="\\") {
+            c=substr($0,++i,1)
+            if (c=="u") {
+              hex=tolower(substr($0,i+1,4)); i+=4
+              n=(index(digits,substr(hex,3,1))-1)*16+index(digits,substr(hex,4,1))-1
+              c=(substr(hex,1,2)=="00" && n>=65 && n<=122) ? sprintf("%c",n) : "?"
+            } else c="?"
+          } else if (c=="\"") { quoted=0; continue }
+          if (length(word)<40) word=word c
+          continue
+        }
+        if (c ~ /[[:space:]]/) continue
+        if (depth==2 && list!="" && first && c!="]") {
+          count[list]++; first=0
+        }
+        if (c=="\"") { quoted=1; word=""; continue }
+        if (c==":") {
+          if (depth==1) root=word
+          if (depth==3 && list!="" && word ~ /^[a-zA-Z]+$/ && index(fields[list]," " word " ")) {
+            if (seen[word]==entry) bad=1
+            seen[word]=entry
+          }
+        } else if (c=="[" || c=="{") {
+          if (++depth==2) { list=(c=="[" && (root in fields)) ? root : ""; first=1 }
+          if (depth==3) entry++
+        } else if (c=="]" || c=="}") {
+          if (depth==2) list=""
+          depth--
+        } else if (depth==2 && c==",") first=1
+      }
+    }
+    END {
+      if (bad || quoted || depth!=0 || !NR) exit 1
+      print count["frozenProcesses"]+0, count["frozenPids"]+0, count["savedAudioOutputs"]+0, count["appNapOverrides"]+0
+    }
+  ' "$1"
+}
+
+# Check the independent counts against plutil before any system change.
+# Missing or null arrays are optional. An occupied array cannot disappear.
+read_journal_arrays() { # file
+  local index key t count raw
+  index="$(journal_array_index "$1")" || return 1
+  read -r frozen_count legacy_count output_count app_nap_count <<< "$index" || return 1
+  over_limit=""
+  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
+    case "$key" in
+      frozenProcesses) count=$frozen_count ;;
+      frozenPids) count=$legacy_count ;;
+      savedAudioOutputs) count=$output_count ;;
+      appNapOverrides) count=$app_nap_count ;;
+    esac
+    t="$(type_of "$1" "$key")"
+    if [[ "$t" == array ]]; then
+      raw="$(extract "$1" "$key")" || return 1
+      [[ "$raw" == "$count" ]] || return 1
+    elif (( count != 0 )); then
+      return 1
+    fi
+    if (( count > MAX_JOURNAL_ENTRIES )); then
+      over_limit="$key has more than $MAX_JOURNAL_ENTRIES entries"
+    fi
+  done
+  return 0
+}
+
 # plutil also reads XML and binary property lists, which the app's
 # JSONDecoder refuses. Check the file's own bytes as well as plutil's JSON
 # view, the same way session_shape_problems checks session.json, so an
@@ -929,12 +1031,16 @@ journal_shape_problems() { # file
   # Only the top-level power claim is used for an over-capacity journal.
   [[ -z "$over_limit" ]] || return 0
   t="$(type_of "$f" frozenProcesses)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( frozen_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "frozenProcesses is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "frozenProcesses.$i")" ]]; do
+      while (( i < frozen_count )); do
+        if ! extract_json "$f" "frozenProcesses.$i" >/dev/null; then
+          echo "frozenProcesses[$i] could not be read"
+          return 0
+        fi
         if [[ "$(type_of "$f" "frozenProcesses.$i")" != dictionary ]]; then
           echo "frozenProcesses[$i] is not an object"
         else
@@ -952,12 +1058,16 @@ journal_shape_problems() { # file
     fi
   fi
   t="$(type_of "$f" frozenPids)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( legacy_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "frozenPids is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "frozenPids.$i")" ]]; do
+      while (( i < legacy_count )); do
+        if ! extract "$f" "frozenPids.$i" >/dev/null; then
+          echo "frozenPids[$i] could not be read"
+          return 0
+        fi
         [[ "$(type_of "$f" "frozenPids.$i")" == integer ]] || echo "frozenPids[$i] is not an integer"
         i=$((i + 1))
         (( i <= MAX_JOURNAL_ENTRIES )) || break
@@ -965,12 +1075,16 @@ journal_shape_problems() { # file
     fi
   fi
   t="$(type_of "$f" savedAudioOutputs)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( output_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "savedAudioOutputs is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "savedAudioOutputs.$i")" ]]; do
+      while (( i < output_count )); do
+        if ! extract_json "$f" "savedAudioOutputs.$i" >/dev/null; then
+          echo "savedAudioOutputs[$i] could not be read"
+          return 0
+        fi
         if [[ "$(type_of "$f" "savedAudioOutputs.$i")" != dictionary ]]; then
           echo "savedAudioOutputs[$i] is not an object"
         else
@@ -991,12 +1105,16 @@ journal_shape_problems() { # file
     fi
   fi
   t="$(type_of "$f" appNapOverrides)"
-  if [[ -n "$t" && "$t" != "(any)" ]]; then
+  if (( app_nap_count > 0 )) || [[ -n "$t" && "$t" != "(any)" ]]; then
     if [[ "$t" != array ]]; then
       echo "appNapOverrides is a $t, not an array"
     else
       i=0
-      while [[ -n "$(type_of "$f" "appNapOverrides.$i")" ]]; do
+      while (( i < app_nap_count )); do
+        if ! extract_json "$f" "appNapOverrides.$i" >/dev/null; then
+          echo "appNapOverrides[$i] could not be read"
+          return 0
+        fi
         if [[ "$(type_of "$f" "appNapOverrides.$i")" != dictionary ]]; then
           echo "appNapOverrides[$i] is not an object"
         else
@@ -1093,7 +1211,12 @@ session_shape_problems() { # file
     echo "extensions is a JSON $t, not an array"
   else
     i=0
-    while [[ -n "$(type_of "$f" "extensions.$i")" ]]; do
+    local length
+    if ! length="$(extract "$f" extensions)" || [[ ! "$length" =~ ^[0-9]+$ ]]; then
+      echo "extensions array length could not be read"
+      return 0
+    fi
+    while (( i < length )); do
       t="$(type_of "$f" "extensions.$i")"
       [[ "$t" == integer || "$t" == float ]] || echo "extensions[$i] is a JSON $t, not a number"
       i=$((i + 1))
@@ -1194,6 +1317,7 @@ fi
 # --- Read the journal --------------------------------------------------------
 # journal_state: missing | malformed | clean | dirty
 over_limit=""
+frozen_count=0; legacy_count=0; app_nap_count=0; output_count=0
 if [[ -L "$STATE" ]] || unsafe_regular "$STATE"; then
   journal_state=malformed
   shape_problems="journal has a link or unexpected owner"
@@ -1210,15 +1334,13 @@ elif ! "$PLUTIL" -convert json -o /dev/null "$STATE" >/dev/null 2>&1; then
   journal_state=malformed
   shape_problems="not valid JSON"
 else
-  # Probe the first disallowed index directly. Never enumerate an oversized
-  # list or send signals using only a prefix of its entries.
-  for key in frozenProcesses frozenPids savedAudioOutputs appNapOverrides; do
-    if [[ "$(type_of "$STATE" "$key")" == array && -n "$(type_of "$STATE" "$key.$MAX_JOURNAL_ENTRIES")" ]]; then
-      over_limit="$key has more than $MAX_JOURNAL_ENTRIES entries"
-      break
-    fi
-  done
-  shape_problems="$(journal_shape_problems "$STATE")"
+  if ! is_json_object_file "$STATE"; then
+    shape_problems="state.json is not a JSON object"
+  elif ! read_journal_arrays "$STATE"; then
+    shape_problems="duplicate recovery field or unreadable journal array"
+  else
+    shape_problems="$(journal_shape_problems "$STATE")"
+  fi
   if [[ -n "$shape_problems" ]]; then journal_state=malformed; else journal_state=clean; fi
 fi
 
@@ -1244,11 +1366,11 @@ fi
 
 sleep_held=false; low_power=false; has_audio=0
 has_display=0; has_keyboard=0; refused_display=0; refused_keyboard=0
-frozen_count=0; legacy_count=0; app_nap_count=0; output_count=0
 if [[ -n "$over_limit" ]]; then
   # Only the sleep claim and verification marker may change. Leave
   # all other keys for the app, and report incomplete recovery even on success.
   journal_state=dirty
+  frozen_count=0; legacy_count=0; app_nap_count=0; output_count=0
   is_true "$STATE" sleepDisabledByUs && sleep_held=true
 elif [[ "$journal_state" == clean ]]; then
   is_true "$STATE" sleepDisabledByUs && sleep_held=true
@@ -1261,19 +1383,6 @@ elif [[ "$journal_state" == clean ]]; then
   if extract "$STATE" savedKeyboardBrightness >/dev/null; then
     if is_true "$STATE" keyboardRestoreRefused; then refused_keyboard=1; else has_keyboard=1; fi
   fi
-  while extract_json "$STATE" "frozenProcesses.$frozen_count" >/dev/null; do
-    frozen_count=$((frozen_count + 1))
-  done
-  while extract "$STATE" "frozenPids.$legacy_count" >/dev/null; do
-    legacy_count=$((legacy_count + 1))
-  done
-  while extract_json "$STATE" "appNapOverrides.$app_nap_count" >/dev/null; do
-    app_nap_count=$((app_nap_count + 1))
-  done
-  # Kept for the app and not counted as dirty; see the header.
-  while extract_json "$STATE" "savedAudioOutputs.$output_count" >/dev/null; do
-    output_count=$((output_count + 1))
-  done
   if [[ "$sleep_held" == true || "$low_power" == true ]] \
      || (( has_audio == 1 || has_display == 1 || has_keyboard == 1 || frozen_count > 0 || legacy_count > 0 || app_nap_count > 0 )); then
     journal_state=dirty
@@ -1799,7 +1908,10 @@ kept_app_nap=""
 kept_app_nap_count=0
 keep_app_nap_entry() { # index
   local entry
-  entry="$(extract_json "$STATE" "appNapOverrides.$1")"
+  if ! entry="$(extract_json "$STATE" "appNapOverrides.$1")" || [[ -z "$entry" ]]; then
+    log error "could not read App Nap entry $1; previous journal kept, will retry"
+    exit 1
+  fi
   if [[ -n "$kept_app_nap" ]]; then kept_app_nap="$kept_app_nap,$entry"; else kept_app_nap="$entry"; fi
   kept_app_nap_count=$((kept_app_nap_count + 1))
 }
@@ -1810,7 +1922,21 @@ if (( app_nap_count > 0 )); then
     # invalid identifier into a different, valid preferences domain.
     bundle="$(extract "$STATE" "appNapOverrides.$i.bundleId" && printf .)" || bundle=""
     bundle="${bundle%$'\n'.}"
-    previous="$(extract "$STATE" "appNapOverrides.$i.previous" || true)"
+    # A read error must never turn an explicit previous value into an
+    # instruction to delete the key. plutil raw lists dictionary keys.
+    previous=""
+    if ! keys="$(extract "$STATE" "appNapOverrides.$i")"; then
+      log error "could not read App Nap keys at entry $i; previous journal kept"
+      exit 1
+    fi
+    if [[ $'\n'"$keys"$'\n' == *$'\nprevious\n'* ]] &&
+       [[ "$(type_of "$STATE" "appNapOverrides.$i.previous")" != "(any)" ]]; then
+      if ! previous="$(extract "$STATE" "appNapOverrides.$i.previous")" ||
+         [[ "$previous" != true && "$previous" != false ]]; then
+        log error "could not read App Nap entry $i; previous journal kept"
+        exit 1
+      fi
+    fi
     if [[ "$bundle" == NSGlobalDomain || ! "$bundle" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
       log error "App Nap entry $i has no usable bundle id; kept, nothing written"
       failures+=("App Nap entry $i has no usable bundle id")

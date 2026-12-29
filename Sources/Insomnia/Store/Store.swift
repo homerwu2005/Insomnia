@@ -247,26 +247,46 @@ struct Store: Sendable {
 
     // MARK: Typed helpers
 
-    /// Throws StoreError.unreadable, with a one-line reason, when the file
-    /// does not decode.
-    func loadSession(validatingAt now: Date? = nil) throws -> Session? {
+    /// All readers use this decision at the recovery boundary. Keep a
+    /// rejected clock distinct from a broken record for the GUI timer end.
+    enum SessionRecord {
+        case missing, live(Session), expired(Session), clockRollback
+    }
+
+    func sessionRecord(at now: Date) throws -> SessionRecord {
+        guard let saved = try loadSession() else { return .missing }
+        guard !sessionRetired else {
+            throw StoreError.unreadable(file: paths.sessionFile.path, detail: "session already retired")
+        }
+        switch saved.timeStatus(at: now) {
+        case .live: return .live(saved)
+        case .expired: return .expired(saved)
+        case .clockRollback: return .clockRollback
+        case .invalidSpan: throw invalidSessionTime
+        }
+    }
+
+    private var invalidSessionTime: StoreError {
+        .unreadable(file: paths.sessionFile.path, detail: "invalid session time range")
+    }
+
+    /// Ownership checks need the original identity even after retirement.
+    func loadSession() throws -> Session? {
         do {
-            guard let session = try read(Session.self, from: paths.sessionFile) else { return nil }
-            // Validate at the recovery boundary, using the caller's clock.
-            // A lower current user preference must not truncate an older session.
-            if let now {
-                guard !sessionRetired else {
-                    throw StoreError.unreadable(file: paths.sessionFile.path, detail: "session already retired")
-                }
-                guard session.hasValidTimeRange(at: now) else {
-                    throw StoreError.unreadable(file: paths.sessionFile.path, detail: "invalid session time range")
-                }
-            }
-            return session
+            return try read(Session.self, from: paths.sessionFile)
         } catch let error as DecodingError {
             throw StoreError.unreadable(file: paths.sessionFile.path, detail: Self.brief(error))
         }
     }
+
+    func loadSession(validatingAt now: Date) throws -> Session? {
+        switch try sessionRecord(at: now) {
+        case .missing: return nil
+        case .live(let saved), .expired(let saved): return saved
+        case .clockRollback: throw invalidSessionTime
+        }
+    }
+
     // Shared with backstop.sh. Only needed when the live name could not
     // be removed. Never open a marker or recursively remove its contents.
     private var retirementPath: String { paths.sessionFile.path + ".retired" }

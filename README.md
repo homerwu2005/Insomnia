@@ -266,6 +266,11 @@ the deadline. Ending the session asks the app to restore settings immediately. B
 `SleepDisabled 0` before clearing the sleep entry. If the write succeeds
 but the check fails, see [recovery guidance](docs/recovery.md).
 
+Before starting another session, Insomnia retries unfinished recovery
+under the same lock. If it still cannot restore a frozen process or other
+pending change, it leaves the new session stopped. Reconnect missing audio
+devices when convenient. They can wait across sessions.
+
 If the recovery journal is damaged, preserve it for repair. Insomnia can
 record that a session ended while leaving both files untouched. Correcting
 the system clock alone cannot resume a session with that marker.
@@ -329,7 +334,9 @@ Check logs before sharing them. They can
 still include process IDs, paths and timestamps. Older entries are unchanged. If `config.json`
 cannot be decoded, Insomnia keeps the original as
 `config.json.unreadable-<time>` and starts with defaults. If the move fails,
-Insomnia retries it before saving any changes. Settings shows a warning
+Insomnia retries it before saving any changes. A temporary read failure
+blocks edits until Insomnia can read the file or confirm it is gone.
+Check the lock preference if the file was removed. Settings shows a warning
 when a save fails. Old lists above 128 entries are backed up in
 `config.json.over-limit-<time>` before the first edit in each run.
 [docs/extras.md](docs/extras.md#configuration-and-privacy) has the details.

@@ -71,7 +71,6 @@ final class WorkdayRaceTests: XCTestCase {
             closedLidWatcher: h.lidWatcher,
             workdayLidWatcher: h.workdayLidWatcher,
             workdayScheduler: scheduler,
-            lidAtDesk: { lid.closed == true && lid.atDesk },
             externalDisplay: { lid.externalDisplay },
             clock: { c.now },
             workdayTimeZone: zone,

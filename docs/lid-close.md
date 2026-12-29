@@ -20,7 +20,11 @@ plug it in again and they are undone. A lid that closed in a bag stays
 closed for Insomnia when you plug in a display, until you open it. If macOS
 cannot list the displays when the lid closes, Insomnia does not act on the
 lid yet: it checks the list again every 2 seconds and decides once it can tell
-whether a display is connected.
+whether a display is connected. This also applies when starting or
+resuming a session. Until a reliable reading arrives, only existing
+journaled lid actions establish a closed baseline. If the first reliable
+reading finds an external display, unplugging it later still delivers the
+close.
 
 Workday mode checks the physical hinge independently. A physical open
 during the workday can start a waiting session even if the external

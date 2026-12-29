@@ -199,7 +199,13 @@ administrator authorization when it needs to manage the rule.
 
 The uninstaller requests cleanup before removing the app, agent, and sudoers
 rule. If recovery is incomplete or the app refuses to quit, it stops; resolve
-the reported problem and retry. It removes a recognized backup at
+the reported problem and retry. Its pending recovery summary gives counts
+for frozen processes, audio outputs and App Nap changes. Open Insomnia to
+identify a disconnected output or inspect a pending process. Reconnect the
+output and let the app restore it before trying again. Manual cleanup
+guidance for legacy App Nap settings can still include bundle identifiers.
+
+It removes a recognized backup at
 `~/Applications/.Insomnia.app.previous`. In a stopped installer's staging
 directory it removes only recognized app bundles and leaves unrelated
 files in place. It removes the directory only when empty. The recovery

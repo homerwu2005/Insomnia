@@ -120,6 +120,33 @@ usage() { echo "usage: $0" >&2; }
 # quote or $ in a path stays part of that path.
 command_line() { local line; line="$(printf '%q ' "$@")"; printf '%s' "${line% }"; }
 
+# Each caller has its own deadline. Bash SECONDS follows wall time.
+# Strip the environment before loading system Perl modules. If this
+# optional clock is unavailable, keep a finite budget of relative sleeps.
+monotonic_ms() {
+  /usr/bin/env -i /usr/bin/perl -T -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC \
+    -e 'print int(1000 * clock_gettime(CLOCK_MONOTONIC))' 2>/dev/null
+}
+begin_wait() { # seconds polls-per-second
+  local now
+  polls_left=$(( $1 * $2 ))
+  deadline=""
+  if now="$(monotonic_ms)" && [[ "$now" =~ ^[0-9]+$ ]]; then
+    deadline=$(( now + $1 * 1000 ))
+  fi
+}
+within_wait() {
+  local now
+  (( polls_left > 0 )) || return 1
+  polls_left=$(( polls_left - 1 ))
+  [[ -n "$deadline" ]] || return 0
+  if ! now="$(monotonic_ms)" || [[ ! "$now" =~ ^[0-9]+$ ]]; then
+    deadline=""
+    return 0
+  fi
+  (( now <= deadline ))
+}
+
 # Run one external call with a time limit, so a call that stalls (a sudo
 # policy or directory-service lookup, a launchd that does not answer) cannot
 # keep this run waiting forever. Its combined output is left in
@@ -131,22 +158,21 @@ command_line() { local line; line="$(printf '%q ' "$@")"; printf '%s' "${line% }
 # itself, so the limit holds even if this run is killed while it waits. Once
 # the limit has passed, the call gets SIGTERM, and SIGKILL one to two seconds
 # later if it is still there. sudo only ever gets SIGTERM: killing sudo would
-# orphan what it runs as root. Both waits are read from bash's SECONDS clock,
-# which counts whole seconds, so a call gets at least CALL_TIMEOUT_SECONDS
-# and at most a second more; a slow machine, where each poll takes longer,
-# does not stretch them. The supervisor and the call keep fd 9 (the recovery lock, once
-# this run holds it) until the call has exited, so no call made under the
+# orphan what it runs as root. With monotonic deadlines, only the final
+# poll can extend a wait. If the clock is unavailable the relative sleeps
+# still have a finite budget, although a slow machine can stretch the wait.
+# The supervisor and the call keep fd 9 (the recovery lock, once this run
+# holds it) until the call has exited, so no call made under the
 # lock outlives it: if this run is killed during a launchctl bootout, the
 # bootout is stopped and reaped before the lock goes, and cannot unload an
-# agent the app confirms after taking the lock. Every call but sudo is gone
-# within three seconds of the limit. A sudo that ignores SIGTERM keeps the
+# agent the app confirms after taking the lock. A sudo that ignores SIGTERM keeps the
 # lock until it ends, as backstop.sh does with sudo pmset.
 # Each call's files get a name from mktemp, so a call made inside $(...)
 # cannot reuse another's.
 BOUNDED_OUTPUT=""
 BOUNDED_PID=""
 bounded() { # command args...
-  local base supervisor rc deadline
+  local base supervisor rc deadline polls_left
   base="$("$MKTEMP" "$WORK/call.XXXXXX")"
   BOUNDED_OUTPUT=""
   BOUNDED_PID=""
@@ -155,8 +181,8 @@ bounded() { # command args...
   if [[ "$1" == "$SUDO" ]]; then
     # The supervisor's limit (at most a second over), then at least two
     # seconds for sudo to stop on SIGTERM.
-    deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS + 3 ))
-    while [[ ! -s "$base.rc" ]] && (( SECONDS <= deadline )); do
+    begin_wait "$(( CALL_TIMEOUT_SECONDS + 3 ))" 100
+    while [[ ! -s "$base.rc" ]] && within_wait; do
       "$SLEEP" 0.01
     done
     if [[ ! -s "$base.rc" ]]; then
@@ -178,21 +204,21 @@ bounded() { # command args...
 # skips a job it has already reaped: a reused pid is never signalled. The
 # status file is written once the call has been reaped.
 supervise() { # base command args...
-  local base="$1" cpid rc=0 deadline
+  local base="$1" cpid rc=0 deadline polls_left
   shift
   "$@" </dev/null >"$base.out" 2>&1 &
   cpid=$!
   echo "$cpid" > "$base.pid"
-  deadline=$(( SECONDS + CALL_TIMEOUT_SECONDS ))
-  while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
+  begin_wait "$CALL_TIMEOUT_SECONDS" 100
+  while kill -0 "$cpid" 2>/dev/null && within_wait; do
     "$SLEEP" 0.01
   done
   # Past the limit, and the shell has not reaped the call: it is still there.
-  if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
+  if [[ -n "$(jobs -rp)" ]]; then
     kill -TERM %1 2>/dev/null || true
     if [[ "$1" != "$SUDO" ]]; then
-      deadline=$(( SECONDS + 1 ))
-      while [[ -n "$(jobs -rp)" ]] && (( SECONDS <= deadline )); do
+      begin_wait 1 100
+      while [[ -n "$(jobs -rp)" ]] && within_wait; do
         "$SLEEP" 0.01
       done
       if [[ -n "$(jobs -rp)" ]]; then kill -KILL %1 2>/dev/null || true; fi
@@ -208,16 +234,16 @@ supervise() { # base command args...
 # Give the step a ceiling without SIGKILL: backstop.sh's supervisors hold
 # fd 9 until their own commands end, so killing one could lose the lock.
 recovery_supervise() { # base command args...
-  local base="$1" cpid rc=0 deadline
+  local base="$1" cpid rc=0 deadline polls_left
   shift
   "$@" </dev/null >"$base.out" 2>&1 &
   cpid=$!
   echo "$cpid" > "$base.pid"
-  deadline=$(( SECONDS + TOTAL_RECOVERY_TIMEOUT_SECONDS ))
-  while kill -0 "$cpid" 2>/dev/null && (( SECONDS <= deadline )); do
+  begin_wait "$TOTAL_RECOVERY_TIMEOUT_SECONDS" 100
+  while kill -0 "$cpid" 2>/dev/null && within_wait; do
     "$SLEEP" 0.01
   done
-  if (( SECONDS > deadline )) && [[ -n "$(jobs -rp)" ]]; then
+  if [[ -n "$(jobs -rp)" ]]; then
     kill -TERM %1 2>/dev/null || true
     echo 124 > "$base.rc"
     return

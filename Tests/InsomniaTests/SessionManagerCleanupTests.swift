@@ -175,6 +175,28 @@ final class SessionManagerCleanupTests: XCTestCase {
         XCTAssertEqual(saved.frozenProcesses, [stale], "only one entry per reported failure stays")
     }
 
+    func testMixedDuplicatePidResultsRetainIdentityOrderAndMultiplicity() {
+        let unknown = FrozenProcess(pid: 77, identity: nil)
+        let gone = FrozenProcess(pid: 77, startedAt: 50)
+        let first = FrozenProcess(pid: 77, startedAt: 100)
+        let second = FrozenProcess(pid: 77, startedAt: 200)
+        let report = ResumeReport(failedEntries: [second], unverifiableEntries: [unknown],
+                                  unobservedEntries: [first], gone: [77, 77])
+        XCTAssertEqual(report.retainedEntries(from: [first, gone, second, unknown, unknown]),
+                       [first, second, unknown])
+    }
+
+    func testDuplicatePidSecondFailureKeepsTheCurrentIdentity() async throws {
+        let control = SelectiveResumeControl(failureIndex: 1)
+        let m = makeManager(h: h, processControl: control)
+        let current = FrozenProcess(pid: 77, startedAt: 1000)
+        var st = RuntimeState.clean
+        st.frozenProcesses = [FrozenProcess(pid: 77, startedAt: 99), current]
+        try h.store.saveState(st)
+        await m.reconcile()
+        XCTAssertEqual(try h.store.loadState()?.frozenProcesses, [current])
+    }
+
     private func makeManager(h: Harness, processControl: any ProcessSignaling) -> SessionManager {
         let c = h.clock
         let lid = h.clamshell
@@ -194,7 +216,6 @@ final class SessionManagerCleanupTests: XCTestCase {
             closedLidSleep: h.lidSleep,
             closedLidWatcher: h.lidWatcher,
             workdayLidWatcher: h.workdayLidWatcher,
-            lidAtDesk: { lid.closed == true && lid.atDesk },
             externalDisplay: { lid.externalDisplay },
             clock: { c.now },
             workdayTimeZone: { .autoupdatingCurrent },
@@ -209,7 +230,8 @@ final class SessionManagerCleanupTests: XCTestCase {
         private let lock = NSLock()
         private var _resumed: [[FrozenProcess]] = []
         var resumed: [[FrozenProcess]] { lock.withLock { _resumed } }
-        let failedPid: Int32 = 77
+        let failureIndex: Int
+        init(failureIndex: Int = 0) { self.failureIndex = failureIndex }
 
         func suspend(_ processes: [FrozenProcess], expectedParents: [Int32: Int32]) -> SuspendReport {
             SuspendReport(suspended: processes.map(\.pid), skipped: [])
@@ -218,9 +240,9 @@ final class SessionManagerCleanupTests: XCTestCase {
         func resume(_ processes: [FrozenProcess]) -> ResumeReport {
             lock.withLock { _resumed.append(processes) }
             var report = ResumeReport()
-            for p in processes {
-                if p.pid == failedPid, report.failed.isEmpty {
-                    report.failed.append(p.pid)
+            for (index, p) in processes.enumerated() {
+                if index == failureIndex {
+                    report.failedEntries.append(p)
                 } else {
                     report.resumed.append(p.pid)
                 }

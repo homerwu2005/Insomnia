@@ -1658,8 +1658,8 @@ final class RecoveryScriptTests: XCTestCase {
     }
     /// The backstop leaves an output device entry alone and exits 0, but
     /// removing Insomnia would leave that device muted for good: uninstall
-    /// names the device and says how to get it back or let it go.
-    func testUninstallAbortsOnAnOutputDeviceStillMutedAndNamesIt() throws {
+    /// reports the count and explains how to recover without exposing device names.
+    func testUninstallAbortsOnMutedOutputsWithoutDisclosingTheirNames() throws {
         try fx.installMachinery()
         let json = #"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"savedAudioOutputs":[{"deviceUID":"usb-headset","name":"USB Headset","volume":0.3,"muted":false},{"deviceUID":"70-8C-F2:output","volume":0.5,"muted":false},{"deviceUID":"LG-HDMI","name":"LG UltraGear","volume":0,"muted":false,"noVolume":true}]}"#
         try fx.writeState(json)
@@ -1672,9 +1672,10 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.app))
         XCTAssertTrue(fx.exists(fx.home), "--purge must not run before recovery is verified")
         XCTAssertEqual(try String(contentsOf: fx.state, encoding: .utf8), json)
-        XCTAssertTrue(r.stderr.contains("USB Headset is still muted from a lid close"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("70-8C-F2:output is still muted from a lid close"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("LG UltraGear is still muted from a lid close"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("Output devices still muted from a lid close: 3"), r.stderr)
+        for privateText in ["USB Headset", "70-8C-F2:output", "LG UltraGear", "usb-headset", "LG-HDMI"] {
+            XCTAssertFalse((r.stdout + r.stderr).contains(privateText))
+        }
         XCTAssertTrue(r.stderr.contains("Stop waiting for <device>"), r.stderr)
     }
     func testUninstallAbortsOnSavedDisplayBrightnessAndExplainsReopeningTheApp() throws {
@@ -1759,7 +1760,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.config), "--purge must not run before recovery is verified")
         XCTAssertEqual((try fx.stateJSON()["appNapOverrides"] as? [Any])?.count, 1)
         XCTAssertTrue(r.stderr.contains("App Nap settings (NSAppSleepDisabled) are not put back"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("com.google.Chrome"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("com.google.Chrome"), r.stderr)
         XCTAssertTrue(r.stderr.contains("defaults write"), r.stderr)
     }
 
@@ -1785,7 +1786,7 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertTrue(fx.exists(fx.config))
         XCTAssertEqual((try fx.stateJSON()["appNapOverrides"] as? [Any])?.count, 1)
         XCTAssertTrue(r.stderr.contains("App Nap settings (NSAppSleepDisabled) are not put back"), r.stderr)
-        XCTAssertTrue(r.stderr.contains("com.google.Chrome"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("com.google.Chrome"), r.stderr)
     }
 
     /// Even an older backstop that exits 0 without touching the entries
@@ -2163,7 +2164,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     func testUninstallAbortsOnLegacyPidsAndExplainsManualResolution() throws {
         try fx.installMachinery()
-        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"frozenPids":[555]}"#)
+        try fx.writeState(#"{"sleepDisabledByUs":false,"lowPowerSetByUs":false,"frozenProcesses":[],"frozenPids":[555987]}"#)
 
         let r = try fx.run(fx.uninstall)
 
@@ -2171,7 +2172,8 @@ final class RecoveryScriptTests: XCTestCase {
         XCTAssertFalse(fx.calls().contains { $0.hasPrefix("kill") })
         XCTAssertTrue(fx.exists(fx.plist))
         XCTAssertTrue(fx.exists(fx.sudoers))
-        XCTAssertTrue(r.stderr.contains("555"), r.stderr)
+        XCTAssertTrue(r.stderr.contains("legacy frozen pids"), r.stderr)
+        XCTAssertFalse(r.stderr.contains("555987"), r.stderr)
         XCTAssertTrue(r.stderr.contains("kill -CONT"), r.stderr)
     }
 
@@ -2697,7 +2699,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     /// The same hung `codesign --verify`, with every poll the script makes
     /// a quarter second slower (see slowPollingPath). The limits are read
-    /// from bash's SECONDS clock, so the call is still stopped within three
+    /// from the monotonic clock, so the call is still stopped within three
     /// seconds of its 5 s limit: SIGTERM once the limit has passed, SIGKILL
     /// one to two seconds later. Limits counted in polls (100 a second) took
     /// minutes here, and up to 36 s on a loaded test host.
@@ -3313,6 +3315,133 @@ final class RecoveryScriptTests: XCTestCase {
             XCTAssertTrue(r.stderr.contains(problem), "\(json): \(r.stderr)")
             XCTAssertThrowsError(try Store.makeDecoder().decode(RuntimeState.self, from: Data(json.utf8)), "the app refuses \(json)")
         }
+    }
+
+    func testEveryNestedRecoveryKeyIsScopedToOneEntryInBothReaders() throws {
+        let scripts = ["backstop.sh", "uninstall.sh"]
+        var first: String?
+        for name in scripts {
+            let file = ScriptFixture.productionScripts.appendingPathComponent(name)
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let start = try XCTUnwrap(source.range(of: "\njournal_array_index() {"))
+            let end = try XCTUnwrap(source.range(of: "\n}\n", range: start.upperBound..<source.endIndex))
+            let index = String(source[start.lowerBound..<end.upperBound])
+            if let first { XCTAssertEqual(first, index) }
+            first = index
+        }
+        let probe = fx.root.appendingPathComponent("index.sh")
+        try TestScripts.write("#!/bin/bash\n" + (try XCTUnwrap(first)) + "\njournal_array_index \"$1\"\n", to: probe)
+        for (array, fields) in RecoveryJSON.entryFields {
+            for key in fields {
+                let escaped = String(format: "\\u%04x", key.utf8.first!) + key.dropFirst()
+                let duplicate = #"{"\#(array)":[{"\#(key)":1,"\#(escaped)":2}]}"#
+                let separate = #"{"\#(array)":[{"\#(key)":1},{"\#(escaped)":2}],"extra":{"pid":1,"pid":2}}"#
+                for (json, valid) in [(duplicate, false), (separate, true)] {
+                    let accepted = (try? RecoveryJSON.checkKeys(Data(json.utf8), fields: RuntimeState.recoveryFields)) != nil
+                    XCTAssertEqual(accepted, valid, key)
+                    try fx.writeState(json)
+                    let answer = try fx.run(probe, [fx.state.path])
+                    XCTAssertEqual(answer.status == 0, valid, "\(key) \(answer.stderr)")
+                }
+            }
+        }
+    }
+
+    func testNestedDuplicateBlocksUndoAndUninstallWithoutPrintingIdentity() throws {
+        try fx.installMachinery()
+        let json = #"{"sleepDisabledByUs":true,"appNapOverrides":[{"bundleId":"private.domain","previous":true,"prev\u0069ous":false}]}"#
+        try fx.writeState(json)
+        let result = try fx.run(fx.backstop)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(fx.calls().isEmpty)
+        XCTAssertTrue(fx.log().contains("duplicate recovery field"))
+        let uninstall = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertNotEqual(uninstall.status, 0)
+        XCTAssertTrue(uninstall.stderr.contains("duplicate recovery field"), uninstall.stderr)
+        XCTAssertFalse(uninstall.stderr.contains("private.domain"))
+        XCTAssertTrue(fx.exists(fx.app))
+        XCTAssertEqual(try String(contentsOf: fx.state, encoding: .utf8), json)
+    }
+
+    func testMidArrayReadFailureCannotPublishAPrefix() throws {
+        let fake = fx.bin.appendingPathComponent("unavailable-entry")
+        try TestScripts.write("""
+        #!/bin/bash
+        if [[ "$1" == -extract && "$2" == frozenProcesses.1 ]]; then exit 1; fi
+        exec /usr/bin/plutil "$@"
+        """, to: fake)
+        let json = #"{"sleepDisabledByUs":true,"frozenProcesses":[{"pid":41},{"pid":42},{"pid":43}]}"#
+        try fx.writeState(json)
+        for script in [fx.backstop, fx.uninstall] {
+            let source = try String(contentsOf: script, encoding: .utf8)
+            try ScriptFixture.patch(source, ["PLUTIL": fake.path]).write(to: script, atomically: true, encoding: .utf8)
+        }
+        let result = try fx.run(fx.backstop)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(fx.log().contains("frozenProcesses[1] could not be read"), fx.log())
+        XCTAssertTrue(fx.calls().isEmpty)
+        try fx.installMachinery()
+        let uninstall = try fx.run(fx.uninstall, ["--purge"])
+        XCTAssertNotEqual(uninstall.status, 0)
+        XCTAssertTrue(uninstall.stderr.contains("frozenProcesses[1] could not be read"), uninstall.stderr)
+        XCTAssertTrue(fx.exists(fx.app))
+        XCTAssertEqual(try String(contentsOf: fx.state, encoding: .utf8), json)
+    }
+
+    func testUnreadableAppNapPreviousCannotDeleteThePreference() throws {
+        let fake = fx.bin.appendingPathComponent("failed-read")
+        try TestScripts.write("""
+        #!/bin/bash
+        if [[ "$1" == -extract && "$2" == appNapOverrides.0.previous ]]; then exit 1; fi
+        exec /usr/bin/plutil "$@"
+        """, to: fake)
+        let original = #"{"appNapOverrides":[{"bundleId":"private.domain","previous":false}]}"#
+        try fx.writeState(original)
+        let source = try String(contentsOf: fx.backstop, encoding: .utf8)
+        try ScriptFixture.patch(source, ["PLUTIL": fake.path]).write(to: fx.backstop, atomically: true, encoding: .utf8)
+        let result = try fx.run(fx.backstop)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(fx.calls().isEmpty)
+        XCTAssertEqual(try String(contentsOf: fx.state, encoding: .utf8), original)
+        XCTAssertFalse(fx.log().contains("private.domain"))
+    }
+
+    func testSupervisorClockIgnoresWallTimeAndBoundsClockFailure() throws {
+        var reference: String?
+        for name in ["backstop.sh", "install.sh", "uninstall.sh"] {
+            let source = try String(contentsOf: ScriptFixture.productionScripts.appendingPathComponent(name), encoding: .utf8)
+            let start = try XCTUnwrap(source.range(of: "\nmonotonic_ms() {"))
+            let wait = try XCTUnwrap(source.range(of: "\nwithin_wait() {", range: start.upperBound..<source.endIndex))
+            let end = try XCTUnwrap(source.range(of: "\n}\n", range: wait.upperBound..<source.endIndex))
+            let clock = String(source[start.lowerBound..<end.upperBound])
+            if let reference { XCTAssertEqual(reference, clock) }
+            reference = clock
+            XCTAssertFalse(source.contains("SECONDS <= deadline"))
+        }
+        let probe = fx.root.appendingPathComponent("clock.sh")
+        let code = try XCTUnwrap(reference)
+        try TestScripts.write("""
+        #!/bin/bash
+        set -eu
+        \(code)
+        monotonic_ms() { echo "$tick"; }
+        tick=1000
+        begin_wait 1 10
+        SECONDS=99999
+        tick=1999
+        within_wait
+        SECONDS=0
+        tick=2001
+        if within_wait; then exit 2; fi
+        monotonic_ms() { return 1; }
+        begin_wait 1 2
+        within_wait
+        within_wait
+        if within_wait; then exit 3; fi
+        exit 0
+        """, to: probe)
+        let result = try fx.run(probe)
+        XCTAssertEqual(result.status, 0, result.stderr)
     }
 
     /// Verify the store guard as well as the underlying decoder behavior.
@@ -4292,7 +4421,7 @@ final class RecoveryScriptTests: XCTestCase {
 
     /// A binary that does not answer, with every poll the script makes a
     /// quarter second slower (see slowPollingPath). Its 4 s limit is read
-    /// from bash's SECONDS clock, so it gets SIGTERM up to a second and a
+    /// from the monotonic clock, so it gets SIGTERM up to a second and a
     /// slow poll after the limit, and the run is over long before polls
     /// counted ten a second (about 16 s here) would have sent it.
     func testAppBinaryThatDoesNotAnswerIsStoppedOnTimeWhenEveryPollIsSlow() throws {
@@ -4767,7 +4896,7 @@ final class RecoveryScriptTests: XCTestCase {
     /// A power command that ignores SIGTERM, with every poll the script and
     /// its supervisor make a quarter second slower (see slowPollingPath).
     /// The supervisor reads its 4 s limit and its 1 s grace from bash's
-    /// SECONDS clock: the command gets one SIGTERM, after its whole limit,
+    /// monotonic clock: the command gets one SIGTERM, after its whole limit,
     /// and the run reports it still running after the grace. Each wait can
     /// end up to a second and a slow poll late. Counted in polls (ten a
     /// second) the two took about 20 s here.

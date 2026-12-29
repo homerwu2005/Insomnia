@@ -13,8 +13,12 @@ has passed. It leaves a valid, unexpired session alone.
 The live name `session.json` commits a start. While holding the recovery
 lock the app arms the agent, records the sleep change in `state.json`,
 disables sleep and checks the result. It publishes the live name last,
-after checking the deadline and any cancellation. Both the CLI and older
-recovery agents understand this ordering.
+after checking the deadline and any cancellation. A new session would
+make the agent skip recovery. After arming the agent and before disabling
+sleep, the app therefore retries unfinished work under the same lock. A
+failed retry blocks the start and preserves outstanding entries. Audio
+devices confirmed disconnected and brightness settings whose private API
+is unavailable can wait across sessions.
 
 | Records under the lock | Recovery decision |
 |---|---|
@@ -50,6 +54,12 @@ minutes ahead of the local clock. Both compare whole seconds against the
 saved start. A clock correction from 10:30 to 10:10 during a session
 started at 10:00 keeps it running. A correction to 09:54 ends it.
 Changing only the time zone does not change the absolute timestamps.
+
+When the app discovers a rollback at launch, it quarantines the rejected
+session and handles the end like a timer expiry. As during a running
+session, the app restores sleep first and releases the lock before checking
+the lid and external displays. An invalid duration, a retired record or
+unreadable bytes alone cannot trigger a request to put the Mac to sleep.
 
 The app checks during startup, when resuming a saved session, on clock
 changes and display wake, and at the regular 30-second sleep check. An
@@ -138,10 +148,13 @@ and named pipes. The recovery journal still records outstanding changes.
 A missing log line alone cannot confirm whether recovery succeeded.
 
 Use UTF-8 JSON objects without a byte order mark for session and journal
-files. Repeating a top-level recovery field can give Swift and the system
-property list tool different answers. Both paths reject these duplicates,
-including escaped spellings. A rejected session supplies no sleep claim.
-An invalid journal blocks automatic undo.
+files. Swift and the system property list tool can disagree about a
+repeated field. Both paths reject duplicate recovery keys, including
+escaped spellings, at the root and within each frozen process, audio
+output or App Nap entry. Different entries can use the same keys. The
+scripts compare array lengths with the original JSON and check every
+entry before undo. If a read fails, the script preserves the journal
+for another attempt. Invalid journal data blocks automatic undo.
 
 Insomnia checks the file size before loading configuration, session and
 journal files. Each has a 1 MiB limit. An oversized journal stays in place
@@ -188,8 +201,14 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
 
 ## Recovery limits and manual attention
 
+- **Low Power Mode retries.** A failed change or a busy recovery lock
+  schedules a fresh check. The app rechecks ownership and evaluates the
+  latest battery, thermal, settings and confirmed lid inputs. An expired
+  or replaced session cannot authorize a queued change.
 - **Process ownership:** automatic resume checks the recorded process start
-  time and boot session. The app journals each pid before it sends SIGSTOP,
+  time and boot session. Each failed or unverifiable result retains the
+  original entry and its identity, even when another entry has the same
+  PID. The app journals each pid before it sends SIGSTOP,
   and sends nothing when that write fails. The identity is added only after
   the kernel confirms Insomnia's own stop, so a process somebody else had
   stopped is never resumed. If the confirming write fails, the app sends
@@ -223,6 +242,11 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   microseconds were recorded keep the one-second `ps` comparison in the
   shell. A lookup and a signal are still separate operations, one pid at a
   time.
+- **Script timeouts.** The recovery, install and uninstall scripts measure
+  command deadlines and grace periods using the system Perl
+  `Time::HiRes` monotonic clock with an empty environment. If that clock
+  cannot be read, a finite number of relative sleeps bounds the polling.
+  Slow polls can extend that fallback. Clock corrections do not reset it.
 - **Stuck power commands:** a `sudo pmset` that has not finished after 20 s
   is sent SIGTERM, never SIGKILL: killing sudo could leave a root pmset
   changing power settings after the journal has moved on. If it is still

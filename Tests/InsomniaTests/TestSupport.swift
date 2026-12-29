@@ -257,6 +257,7 @@ final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
     private var _sleepDisabled = false
     private var _lowPowerOn = false
     private var _lowPowerGate: AsyncGate?
+    private var _modeReadGate: AsyncGate?
     private var _sleepGate: AsyncGate?
     private var _restoreGate: AsyncGate?
     private var _restoreCalledAt: Date?
@@ -283,6 +284,10 @@ final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
     var lowPowerOn: Bool {
         get { lock.withLock { _lowPowerOn } }
         set { lock.withLock { _lowPowerOn = newValue } }
+    }
+    var modeReadGate: AsyncGate? {
+        get { lock.withLock { _modeReadGate } }
+        set { lock.withLock { _modeReadGate = newValue } }
     }
     /// Holds `lowpowermode 1` after the call is recorded, before it takes effect.
     var lowPowerGate: AsyncGate? {
@@ -447,6 +452,7 @@ final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
 
     func isLowPowerModeOn() async throws -> Bool {
         try record("pmset -g custom")
+        if let gate = modeReadGate { await gate.wait() }
         return lowPowerOn
     }
 }
@@ -531,9 +537,9 @@ final class FakeProcessControl: ProcessSignaling, @unchecked Sendable {
                 if !_stoppedNow.contains(p.pid) {
                     report.gone.append(p.pid) // running (perhaps with a stop still pending) or exited
                 } else if p.identity == nil {
-                    report.unverifiable.append(p.pid)
+                    report.unverifiableEntries.append(p)
                 } else {
-                    sigcont(p.pid, into: &report)
+                    sigcont(p, into: &report)
                 }
             }
             return report
@@ -546,16 +552,17 @@ final class FakeProcessControl: ProcessSignaling, @unchecked Sendable {
             _cancelled.append(processes.map(\.pid))
             var report = ResumeReport()
             for p in processes {
-                if p.identity == nil { report.unverifiable.append(p.pid) } else { sigcont(p.pid, into: &report) }
+                if p.identity == nil { report.unverifiableEntries.append(p) } else { sigcont(p, into: &report) }
             }
             return report
         }
     }
 
     /// Caller holds `lock`.
-    private func sigcont(_ pid: Int32, into report: inout ResumeReport) {
+    private func sigcont(_ process: FrozenProcess, into report: inout ResumeReport) {
+        let pid = process.pid
         if _failResume.contains(pid) {
-            report.failed.append(pid)
+            report.failedEntries.append(process)
             return
         }
         _stoppedNow.remove(pid)
@@ -1187,7 +1194,6 @@ struct Harness {
             closedLidSleep: lidSleep,
             closedLidWatcher: lidWatcher,
             workdayLidWatcher: workdayWatcher ?? workdayLidWatcher,
-            lidAtDesk: { lid.closed == true && lid.atDesk },
             externalDisplay: { lid.externalDisplay },
             clock: customClock ?? { c.now },
             workdayTimeZone: workdayTimeZone ?? { .autoupdatingCurrent },

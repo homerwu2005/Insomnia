@@ -15,6 +15,29 @@ final class RecoverySafetyTests: XCTestCase {
         try h.store.saveSession(Session(startedAt: now.addingTimeInterval(-7200), endsAt: now.addingTimeInterval(-60)))
     }
 
+    func testAgentHandoffCannotHideFailedRestoreBehindNewSession() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let entry = FrozenProcess(pid: 111, startedAt: 5)
+        var st = try XCTUnwrap(try h.store.loadState())
+        st.frozenProcesses = [entry]
+        try h.store.saveState(st)
+        h.procs.stoppedNow = [111]
+        h.procs.failResume = [111]
+        let result = await m.end(reason: .user)
+        XCTAssertEqual(result, .incomplete(agentArmed: true))
+        await m.start(duration: 3600)
+        XCTAssertNil(m.session)
+        XCTAssertNil(try h.store.loadSession())
+        XCTAssertEqual(try h.store.loadState()?.frozenProcesses, [entry])
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        h.procs.failResume = []
+        await m.start(duration: 3600)
+        XCTAssertTrue(m.isActive)
+        XCTAssertEqual(h.procs.signaled, [111])
+        XCTAssertEqual(try h.store.loadState()?.frozenProcesses, [])
+    }
+
     // MARK: Frozen process recovery
 
     func testFailedResumptionStaysJournaledAndIsReported() async throws {
@@ -351,8 +374,11 @@ final class RecoverySafetyTests: XCTestCase {
         await m.start(duration: 3600)
         let after = try XCTUnwrap(try h.store.loadState())
         XCTAssertTrue(after.sleepDisabledByUs)
-        XCTAssertTrue(after.lowPowerSetByUs, "entry written by another process was overwritten from the cached journal")
-        XCTAssertEqual(after.savedOutputVolume, 0.4)
+        XCTAssertFalse(after.lowPowerSetByUs)
+        XCTAssertNil(after.savedOutputVolume)
+        XCTAssertEqual(h.audio.applied.first?.volume, 0.4, "restore the disk journal before publishing")
+        XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("lowpowermode ") || $0 == "disablesleep 1" },
+                       ["lowpowermode 0", "disablesleep 1"])
         XCTAssertEqual(m.state, after)
 
         await m.end(reason: .user)

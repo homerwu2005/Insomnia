@@ -254,6 +254,82 @@ final class FloorRuleDriverTests: XCTestCase {
         XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
     }
 
+    func testPowerRetryReevaluatesBothDirectionsAndIgnoresSupersededInputs() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let driver = FloorRuleDriver(manager: m, notifier: h.notifier)
+        var reruns = 0
+        m.resyncAfterCommand = { replay in
+            XCTAssertFalse(replay)
+            reruns += 1
+        }
+        for charging in [false, true] {
+            h.guardFake.throwOn = [charging ? "lowpowermode 0" : "lowpowermode 1"]
+            await driver.run(battery: .percent(35), isCharging: charging, thermal: .nominal, lidClosed: false)
+            XCTAssertEqual(h.guardFake.lowPowerOn, charging)
+            h.guardFake.throwOn = []
+            await m.checkSleepHeld()
+            XCTAssertEqual(reruns, charging ? 2 : 1)
+            await driver.run(battery: .percent(35), isCharging: charging, thermal: .nominal, lidClosed: false)
+            XCTAssertEqual(h.guardFake.lowPowerOn, !charging)
+        }
+        h.guardFake.throwOn = ["pmset -g custom"]
+        await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: false)
+        h.guardFake.throwOn = []
+        await m.checkSleepHeld()
+        XCTAssertEqual(reruns, 3)
+        await driver.run(battery: .percent(35), isCharging: true, thermal: .nominal, lidClosed: false)
+        XCTAssertFalse(h.guardFake.lowPowerOn)
+        await m.checkSleepHeld()
+        XCTAssertEqual(reruns, 3)
+    }
+
+    func testPowerRetrySurvivesSessionReadFailureBetweenProbeAndWrite() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let gate = AsyncGate()
+        h.guardFake.modeReadGate = gate
+        var reevaluations = 0
+        m.resyncAfterCommand = { _ in reevaluations += 1 }
+        let attempt = Task { await m.setLowPower(true) }
+        await gate.waitUntilStarted()
+        let path = h.home.paths.sessionFile.path
+        XCTAssertEqual(chmod(path, 0o200), 0)
+        defer { _ = chmod(path, 0o600) }
+        await gate.open()
+        let changed = await attempt.value
+        XCTAssertFalse(changed)
+        XCTAssertFalse(h.guardFake.lowPowerOn)
+        XCTAssertEqual(chmod(path, 0o600), 0)
+        await m.checkSleepHeld()
+        XCTAssertEqual(reevaluations, 1)
+        XCTAssertFalse(h.guardFake.lowPowerOn, "only the current floor inputs can authorize a write")
+    }
+
+    func testBusyPowerOperationAutomaticallyRechecksAfterUnlock() async throws {
+        let m = h.makeManager(lockTimeout: 0.02, retryDelay: 0.05)
+        await m.start(duration: 3600)
+        let driver = FloorRuleDriver(manager: m, notifier: h.notifier)
+        var retry: Task<Void, Never>?
+        m.resyncAfterCommand = { replay in
+            XCTAssertFalse(replay)
+            retry = Task { @MainActor in
+                await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: false)
+            }
+        }
+        let held = try XCTUnwrap(try RecoveryLock(url: h.home.paths.recoveryLock).tryAcquire())
+        defer { held.release() }
+        await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: false)
+        XCTAssertFalse(h.guardFake.lowPowerOn)
+        held.release()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while retry == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        await retry?.value
+        XCTAssertTrue(h.guardFake.lowPowerOn)
+        XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, true)
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "lowpowermode 1" }.count, 1)
+    }
+
     func testLowPowerFailureRollsBackJournal() async throws {
         let m = h.makeManager()
         await m.start(duration: 3600)

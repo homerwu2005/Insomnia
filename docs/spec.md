@@ -346,10 +346,10 @@ recovery; newly written journals use `frozenProcesses`.
   nothing either, and the reads go on. An
   unreadable read does not replace the reading before it, so a lid closed
   at a desk whose display then goes away is still a display loss. A
-  session that starts under such a lid, or that the app finds still
-  running at launch, takes it as closed, as it takes a lid in a bag: the
-  countdown redraw stops and the lid is a Low Power Mode cause, but
-  Insomnia mutes, freezes, darkens and locks nothing for it.
+  session that starts or resumes with unknown displays keeps the prior
+  state from journaled lid actions. Without such actions the countdown
+  redraw continues and the lid alone cannot enable Low Power Mode. A later
+  confirmed close still triggers the normal actions.
 - A close darkens the display and keyboard backlight only while the
   built-in display is online. Under a lid closed at a desk, and after its
   external display is unplugged, it is offline and macOS keeps both dark,
@@ -1094,8 +1094,12 @@ command the app itself left running (below). The check stays owed when a
 later attempt is refused for an unreadable journal, although that refusal
 removes the record. If a start gets the lock first and finds a live
 session, it runs the pending launch recovery and preserves that deadline.
-If no live session remains, a new start takes over the check. An end restores the mode from the
-journal and owes no check.
+If no live session remains, the next start retries outstanding restores
+under the recovery lock after arming the agent. It can publish a session
+only after recovery succeeds, except for disconnected audio and brightness
+kept after a refusal. A rollback found on launch has the same timer-end
+sleep decision as a rollback in a running session. A failed Low Power Mode
+change schedules an ownership check and reevaluates the latest floor inputs.
 
 Backstop, independent of the app:
 
@@ -1213,8 +1217,8 @@ Backstop, independent of the app:
   free the lock while the command runs; the agent's supervising subshell
   keeps it the same way. That subshell, not the script that started it,
   enforces the limit and is the only process that signals the command. It
-  measures the limit and the grace on bash's `SECONDS` clock, so slow polls
-  on a loaded machine do not stretch them, and it sends SIGTERM by jobspec,
+  uses a monotonic clock for the limit and grace period, with a bounded
+  relative polling fallback (see [recovery](recovery.md)). It sends SIGTERM by jobspec,
   which reaches the command or, once the command has been reaped, nothing:
   never a process that reused its pid. The pid the script logs is never
   signaled. The subshell ignores SIGTERM and SIGHUP, so neither the end of
@@ -1358,7 +1362,8 @@ lock it is created mode 0600 in a 0700 directory, and a looser file from an
 older build is tightened when the app reads it:
 
 - An access error blocks edits and schedules a retry while preserving the
-  original. A corrupt file or invalid lock field sets `lockSettingNeedsReview`.
+  original. Confirmed removal during a retry permits edits with defaults.
+  That reset, a corrupt file or an invalid lock field sets `lockSettingNeedsReview`.
   The warning persists until the lock toggle changes or the user explicitly
   confirms the current setting. Missing legacy fields retain their defaults.
 - presets (the choices for **Time**, the default session length), default

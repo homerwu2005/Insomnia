@@ -158,6 +158,41 @@ final class LidObserverTests: XCTestCase {
         XCTAssertEqual(warnings, [true, false])
     }
 
+    func testUnknownDisplaysAtStartOrResumeStillDeliverUnplugAndReconnect() async throws {
+        for resume in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            h.clamshell.closed = true
+            h.clamshell.atDesk = true
+            h.clamshell.displayListFails = true
+            let m = h.makeManager()
+            if resume {
+                let now = h.clock.now
+                try h.store.saveSession(Session(startedAt: now, endsAt: now.addingTimeInterval(3600)))
+                await m.reconcile()
+            } else {
+                await m.start(duration: 3600)
+            }
+            XCTAssertTrue(m.isActive)
+            XCTAssertFalse(m.lidTakenAsClosed)
+            events = []
+            reading = .closedDisplaysUnknown
+            let observer = makeObserver()
+            defer { observer.stop() }
+            observer.seed(closed: m.lidTakenAsClosed)
+            reading = .closedAtDesk
+            observer.handleInterest()
+            XCTAssertFalse(observer.isClosed)
+            reading = .closed
+            observer.handleInterest()
+            await waitUntil("unplug") { !events.isEmpty }
+            reading = .closedAtDesk
+            observer.handleInterest()
+            await waitUntil("reconnect") { events.count >= 2 }
+            XCTAssertEqual(events, ["change true", "change false"])
+        }
+    }
+
     func testMissingStartupSamplePreservesClosedBaseline() async {
         let observer = makeObserver()
         defer { observer.stop() }

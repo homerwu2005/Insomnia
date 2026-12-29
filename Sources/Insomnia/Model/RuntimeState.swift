@@ -43,7 +43,8 @@ struct FrozenProcess: Codable, Equatable, Hashable, Sendable {
     }
 
     // Flat keys so backstop.sh can read them with plutil.
-    private enum CodingKeys: String, CodingKey {
+    static let recoveryFields = Set(CodingKeys.allCases.map(\.stringValue))
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case pid, startedAt, startedAtMicros, bootSession
     }
 
@@ -79,6 +80,9 @@ struct AppNapOverride: Codable, Equatable, Hashable, Sendable {
     let bundleId: String
     let previous: Bool?
 
+    static let recoveryFields = Set(CodingKeys.allCases.map(\.stringValue))
+    private enum CodingKeys: String, CodingKey, CaseIterable { case bundleId, previous }
+
     init(bundleId: String, previous: Bool?) {
         self.bundleId = bundleId
         self.previous = previous
@@ -113,7 +117,8 @@ struct SavedAudioOutput: Codable, Equatable, Hashable, Sendable {
         self.saveID = saveID
     }
 
-    private enum CodingKeys: String, CodingKey {
+    static let recoveryFields = Set(CodingKeys.allCases.map(\.stringValue))
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case deviceUID, name, volume, noVolume, muted, saveID
     }
 
@@ -424,8 +429,14 @@ struct RuntimeState: Codable, Equatable, Sendable {
 
 /// Shared by Store and the isolated test gate that loads this model alone.
 enum RecoveryJSON {
+    static let entryFields = [
+        "frozenProcesses": FrozenProcess.recoveryFields,
+        "appNapOverrides": AppNapOverride.recoveryFields,
+        "savedAudioOutputs": SavedAudioOutput.recoveryFields
+    ]
+
     /// JSONDecoder keeps the first occurrence, plutil keeps the last. Walk
-    /// the already decoded object once, looking only at top-level keys.
+    /// the decoded object once, with a separate key set for each journal entry.
     /// Escaped names are compared as decoded strings. Neither diagnostics
     /// nor the seen set ever contain unknown fields or user data.
     static func checkKeys(_ data: Data, fields: Set<String>) throws {
@@ -440,6 +451,8 @@ enum RecoveryJSON {
         guard bytes.first(where: { !whitespace($0) }) == UInt8(ascii: "{"),
               !bytes.contains(0) else { throw invalid() }
         var seen = Set<String>()
+        var entrySeen = Set<String>()
+        var entryKeys: Set<String>?
         var depth = 0
         var i = 0
         while i < bytes.count {
@@ -447,7 +460,9 @@ enum RecoveryJSON {
             let byte = bytes[i]
             i += 1
             switch byte {
-            case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+            case UInt8(ascii: "{"), UInt8(ascii: "["):
+                depth += 1
+                if depth == 3 { entrySeen.removeAll(keepingCapacity: true) }
             case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
             case UInt8(ascii: "\""):
                 var escaped = false
@@ -457,14 +472,19 @@ enum RecoveryJSON {
                 }
                 guard i < bytes.count else { throw invalid() }
                 i += 1
-                guard depth == 1 else { continue }
+                guard depth == 1 || (depth == 3 && entryKeys != nil) else { continue }
                 let end = i
                 while i < bytes.count && whitespace(bytes[i]) { i += 1 }
                 guard i < bytes.count, bytes[i] == UInt8(ascii: ":") else { continue }
                 let key = escaped
                     ? try JSONDecoder().decode(String.self, from: Data(bytes[start..<end]))
                     : String(decoding: bytes[(start + 1)..<(end - 1)], as: UTF8.self)
-                if fields.contains(key), !seen.insert(key).inserted { throw invalid() }
+                if depth == 1 {
+                    entryKeys = fields.contains(key) ? entryFields[key] : nil
+                    if fields.contains(key), !seen.insert(key).inserted { throw invalid() }
+                } else if entryKeys?.contains(key) == true, !entrySeen.insert(key).inserted {
+                    throw invalid()
+                }
             default: break
             }
         }

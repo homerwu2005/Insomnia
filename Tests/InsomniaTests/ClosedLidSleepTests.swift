@@ -768,6 +768,31 @@ final class ClosedLidSleepTests: XCTestCase {
         XCTAssertEqual(h.lidSleep.requests, [Self.asked])
     }
 
+    func testLaunchClockBoundaryAndMalformedSpanHaveDistinctSleepDecisions() async throws {
+        for (offset, duration, shouldAsk) in [(300.0, 3600.0, false), (301, 3600, true), (301, -1, false)] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let start = h.clock.now.addingTimeInterval(offset)
+            try h.store.saveSession(Session(startedAt: start, endsAt: start.addingTimeInterval(duration)))
+            var journal = RuntimeState.clean
+            journal.sleepDisabledByUs = true
+            try h.store.saveState(journal)
+            h.guardFake.sleepDisabled = true
+            h.clamshell.closed = true
+            let m = h.makeManager()
+            await m.reconcile()
+            XCTAssertEqual(m.isActive, offset == 300)
+            XCTAssertEqual(h.lidSleep.requests, shouldAsk ? [Self.asked] : [])
+            if offset > 300 {
+                XCTAssertFalse(h.guardFake.sleepDisabled)
+                XCTAssertNil(try h.store.loadSession())
+                h.clock.advance(400)
+                await h.makeManager().reconcile()
+                XCTAssertEqual(h.lidSleep.requests, shouldAsk ? [Self.asked] : [])
+            }
+        }
+    }
+
     /// An expired session on disk, and the lid closed, at launch: the app
     /// was not running when the timer ran out (#94 after a relaunch). The
     /// reconcile restores sleep, then asks for it once its lock is free.

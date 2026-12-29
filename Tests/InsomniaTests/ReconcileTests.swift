@@ -1136,6 +1136,20 @@ final class ReconcileTests: XCTestCase {
 }
 
 extension ReconcileTests {
+    func testUnavailableSettingsRemovedWhileRetryingBecomeEditableWithWarning() throws {
+        try h.store.saveConfig(Config())
+        let file = h.home.paths.configFile
+        XCTAssertEqual(chmod(file.path, 0o200), 0)
+        let manager = h.makeManager()
+        XCTAssertFalse(manager.refreshUnavailableSettings())
+        try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("aside"))
+        XCTAssertTrue(manager.refreshUnavailableSettings())
+        XCTAssertNotNil(manager.lockSettingWarning)
+        XCTAssertTrue(manager.updateConfig { $0.sessionSounds.toggle() })
+        XCTAssertEqual(try h.store.loadConfig()?.sessionSounds, manager.config.sessionSounds)
+        XCTAssertEqual(try h.store.loadConfig()?.lockSettingNeedsReview, true)
+    }
+
     func testTransientSettingsFailureKeepsOriginalAndRecoversLockPreference() async throws {
         var config = Config()
         config.lockScreenOnLidClose = true

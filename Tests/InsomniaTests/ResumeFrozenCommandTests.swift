@@ -244,9 +244,9 @@ final class ResumeFrozenCommandTests: XCTestCase {
         typealias A = ResumeFrozenCommand.Answer
         XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(resumed: [1]), pid: 1), A.resumed)
         XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(gone: [1]), pid: 1), A.gone)
-        XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(failed: [1]), pid: 1), A.failed)
-        XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(unobserved: [1]), pid: 1), A.unobserved)
-        XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(unverifiable: [1]), pid: 1), A.unverifiable)
+        XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(failedEntries: [FrozenProcess(pid: 1, identity: nil)]), pid: 1), A.failed)
+        XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(unobservedEntries: [FrozenProcess(pid: 1, identity: nil)]), pid: 1), A.unobserved)
+        XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(unverifiableEntries: [FrozenProcess(pid: 1, identity: nil)]), pid: 1), A.unverifiable)
         XCTAssertEqual(ResumeFrozenCommand.answer(of: ResumeReport(), pid: 1), A.unverifiable, "an empty report must not read as success")
         XCTAssertEqual([A.resumed, .gone, .failed, .unobserved, .unverifiable].map(\.settled), [true, true, false, false, false])
     }

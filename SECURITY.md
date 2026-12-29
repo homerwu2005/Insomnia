@@ -30,7 +30,10 @@ Freeze, browser, audio and App Nap logs omit configured
 app and device names. Recovery diagnostics can still include PIDs, paths,
 system error messages and timestamps. Review logs before sharing, including
 rotated copies that may contain older unredacted entries. Configuration and
-recovery records retain identifiers needed for operation.
+recovery records retain identifiers needed for operation. If recovery
+blocks uninstall, its journal summary contains category counts. The
+separate manual cleanup instructions for legacy App Nap preferences can
+still name the affected apps.
 The app also marks message bodies private in the unified log, so `log show`
 shows `<private>` unless private data logging is enabled on the Mac. The files
 Insomnia creates (logs, journal, session, config, recovery lock) are mode 0600
@@ -56,9 +59,10 @@ The recovery scripts reject links at the journal
 and lock. A linked session cannot postpone an otherwise valid recovery.
 The GUI and session command entry points reject test directory overrides.
 The application, recovery agent and uninstall checks reject duplicate
-top-level session and journal fields used for recovery, including escaped
-spellings. This prevents conflicting interpretations of a deadline or an
-ownership flag. A retirement marker can survive a failed journal read.
+recovery fields at the top level and within each process, App Nap and audio
+entry, including escaped spellings. The scripts verify array sizes against
+the original JSON before processing entries. An extraction error cannot
+authorize publication of a shortened list. A retirement marker can survive a failed journal read.
 New sessions record a UUID and a sleep claim after the power change succeeds.
 If the journal disappears, this claim permits recovery of sleep. It gives
 no authority to signal a process. See the [recovery rules](docs/recovery.md#starting-and-recovering-a-session).

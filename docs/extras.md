@@ -77,6 +77,8 @@ Configuration lives in `~/Library/Application Support/Insomnia/config.json`.
 Use Settings for the app's controls; [Config.swift](../Sources/Insomnia/Model/Config.swift)
 defines the full configuration and defaults. If the file is temporarily
 inaccessible, Insomnia preserves it, blocks edits and retries automatically.
+If a retry confirms that the file has been removed, edits become available
+with defaults. Insomnia waits for an edit before saving them.
 While the lock preference is unknown, lock the Mac manually. A malformed
 preference or a reset to defaults leaves a review warning until you
 [confirm your choice](lid-close.md#lock-the-screen).

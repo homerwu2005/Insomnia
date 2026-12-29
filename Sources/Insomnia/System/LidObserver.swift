@@ -11,6 +11,17 @@ enum LidReading: Equatable, Sendable {
     case closedAtDesk
     case closed
     case closedDisplaysUnknown
+
+    /// Startup and the observer use the same transition. At a desk only
+    /// a close caused by losing the display can be undone by its return.
+    func countsAsClosed(after previous: Bool, reopenAtDesk: @autoclosure () -> Bool = false) -> Bool {
+        switch self {
+        case .open: false
+        case .closed: true
+        case .closedAtDesk: previous && !reopenAtDesk()
+        case .closedDisplaysUnknown: previous
+        }
+    }
 }
 
 /// Spec section 3: IOKit interest notification on `IOPMrootDomain`, and
@@ -175,12 +186,7 @@ final class LidObserver {
     /// state delivered last, unless the display going away closed it, and
     /// so does a closed lid whose display list cannot be read.
     private func counts(_ reading: LidReading) -> Bool {
-        switch reading {
-        case .open: false
-        case .closed: true
-        case .closedAtDesk: lastDelivered && (!closedByDisplayLoss || brightnessJournaled())
-        case .closedDisplaysUnknown: lastDelivered
-        }
+        reading.countsAsClosed(after: lastDelivered, reopenAtDesk: closedByDisplayLoss && !brightnessJournaled())
     }
 
     /// Seed only the state already handled by the caller. Never swallow

@@ -55,9 +55,9 @@ struct Session: Codable, Equatable, Sendable {
             floor(endsAt.timeIntervalSince1970) == floor(saved.endsAt.timeIntervalSince1970)
     }
 
-    func isLive(at now: Date) -> Bool {
-        hasValidTimeRange(at: now) && !isExpired(at: now)
-    }
+    enum TimeStatus { case live, expired, clockRollback, invalidSpan }
+
+    func isLive(at now: Date) -> Bool { timeStatus(at: now) == .live }
 
     /// Seconds left until `endsAt`, never negative.
     func remaining(at now: Date) -> TimeInterval {
@@ -67,11 +67,19 @@ struct Session: Codable, Equatable, Sendable {
     /// Match the whole-second timestamps encoded by Store and compared by
     /// backstop.sh. The tolerance is relative to the saved start, not the
     /// size of the last clock correction.
-    func hasValidTimeRange(at now: Date) -> Bool {
+    func timeStatus(at now: Date) -> TimeStatus {
         let start = floor(startedAt.timeIntervalSince1970)
         let span = floor(endsAt.timeIntervalSince1970) - start
-        return span > 0 && span <= Config.maxDurationMax &&
-            start <= floor(now.timeIntervalSince1970) + 300
+        guard span > 0, span <= Config.maxDurationMax else { return .invalidSpan }
+        if start > floor(now.timeIntervalSince1970) + 300 { return .clockRollback }
+        return isExpired(at: now) ? .expired : .live
+    }
+
+    func hasValidTimeRange(at now: Date) -> Bool {
+        switch timeStatus(at: now) {
+        case .live, .expired: true
+        case .clockRollback, .invalidSpan: false
+        }
     }
 
     /// True once `now` reaches `endsAt`.

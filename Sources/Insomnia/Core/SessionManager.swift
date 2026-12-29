@@ -150,11 +150,10 @@ final class SessionManager {
     @discardableResult
     func refreshUnavailableSettings() -> Bool {
         guard settingsUnavailable else { return true }
-        guard let saved = try? store.loadConfig() else { return false }
-        settingsUnavailable = false
+        loadSettings()
+        guard !settingsUnavailable else { return false }
         configRetry?.cancel()
         configRetry = nil
-        applySavedSettings(saved)
         syncScreenAwake()
         if workdayModeEnabled {
             if config.defaultEndsWorkday { evaluateWorkdayMode() }
@@ -584,13 +583,15 @@ final class SessionManager {
     /// the window. Separate from `closedLidWatcher`, which only serves an
     /// owed closed-lid sleep.
     private let workdayLidWatcher: any LidWatching
-    /// The lid is closed at a desk (`LidReading.closedAtDesk`). A closed
-    /// lid whose display list cannot be read is not, so a session that
-    /// becomes active under it takes it as closed, as in a bag: the
-    /// countdown redraw stops and the lid is a Low Power Mode cause, but
-    /// nothing is muted, frozen, darkened or locked, since only a lid close
-    /// event runs those.
-    private let lidAtDesk: @Sendable () -> Bool
+    /// Only a confirmed display-free close or a prior journaled close
+    /// establishes a closed baseline. Unknown samples stay with the observer
+    /// for retry, so the first real close can still deliver its actions.
+    private func seedLid(physical: Bool?, keepingActions: Bool) {
+        let reading = LidObserver.reading(closed: physical, externalDisplay: physical == true ? externalDisplay() : nil)
+        lidTakenAsClosed = reading?.countsAsClosed(after: keepingActions) ?? keepingActions
+        countdownPaused = physical == true && lidTakenAsClosed
+    }
+
     /// A display other than the built-in panel is online; nil when the
     /// display list cannot be read (`LidObserver.readExternalDisplay`).
     private let externalDisplay: @Sendable () -> Bool?
@@ -830,7 +831,10 @@ final class SessionManager {
     /// A lid transaction waiting for its lock or readable records. The
     /// next admitted lid event supersedes it. End owns all remaining undo.
     @ObservationIgnored private(set) var lidEventDeferred = false
-    /// The settle pass waiting to run again after a busy lock.
+    /// Reevaluate current inputs on retry. A power, lid or settings
+    /// event may already have superseded the failed request.
+    @ObservationIgnored private var lowPowerRetryNeeded = false
+    /// One settle pass covers deferred lid work and power retries.
     @ObservationIgnored private var settleRetry: Task<Void, Never>?
     /// The launch reconcile waiting to run again after a refusal.
     @ObservationIgnored private var reconcileRetry: Task<Void, Never>?
@@ -889,7 +893,6 @@ final class SessionManager {
         closedLidWatcher: any LidWatching = NoopLidWatcher(),
         workdayLidWatcher: any LidWatching = NoopLidWatcher(),
         workdayScheduler: any WorkdayScheduling = NoopWorkdayScheduler(),
-        lidAtDesk: @escaping @Sendable () -> Bool = { LidObserver.readLid() == .closedAtDesk },
         externalDisplay: @escaping @Sendable () -> Bool? = { LidObserver.readExternalDisplay() },
         clock: @escaping @Sendable () -> Date = { Date() },
         workdayTimeZone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent },
@@ -921,7 +924,6 @@ final class SessionManager {
         self.closedLidWatcher = closedLidWatcher
         self.workdayLidWatcher = workdayLidWatcher
         self.workdayScheduler = workdayScheduler
-        self.lidAtDesk = lidAtDesk
         self.externalDisplay = externalDisplay
         self.clock = clock
         self.workdayTimeZone = workdayTimeZone
@@ -954,14 +956,40 @@ final class SessionManager {
         self.lastError = loadError
         self.journalReadWarning = loadError
         self.config = Config()
+        loadSettings()
+        if settingsUnavailable { scheduleConfigRetry() }
+        if let warning = lockSettingWarning, settingsUnavailable || configBackupPending {
+            notifier.post(title: "Insomnia", body: warning)
+        }
         do {
-            if let saved = try store.loadConfig() {
+            try audio.onDevicesChanged { [weak self] in
+                Task { @MainActor in await self?.outputDevicesChanged() }
+            }
+        } catch {
+            Log.error("\(error.localizedDescription); an output device still muted from a lid close gets its volume back at the next lid open, session end or launch instead of when it reconnects")
+        }
+    }
+
+    /// Initial load and retries distinguish absence, inaccessible bytes
+    /// and proven corruption in exactly the same way.
+    private func loadSettings() {
+        do {
+            let saved = try store.loadConfig()
+            let wasUnavailable = settingsUnavailable
+            settingsUnavailable = false
+            if let saved {
                 applySavedSettings(saved)
+            } else if wasUnavailable {
+                // A confirmed removal unblocks edits. Keep the warning
+                // until the user checks the lock preference, and avoid
+                // writing defaults over a file that might reappear.
+                config.lockSettingNeedsReview = true
             } else {
                 L10n.language = config.language
                 persistConfig(config)
             }
         } catch StoreError.corruptConfig {
+            settingsUnavailable = false
             config.lockSettingNeedsReview = true
             L10n.language = config.language
             do {
@@ -979,17 +1007,6 @@ final class SessionManager {
             // Never rename the file or allow defaults to overwrite it.
             L10n.language = config.language
             settingsUnavailable = true
-            scheduleConfigRetry()
-        }
-        if let warning = lockSettingWarning, settingsUnavailable || configBackupPending {
-            notifier.post(title: "Insomnia", body: warning)
-        }
-        do {
-            try audio.onDevicesChanged { [weak self] in
-                Task { @MainActor in await self?.outputDevicesChanged() }
-            }
-        } catch {
-            Log.error("\(error.localizedDescription); an output device still muted from a lid close gets its volume back at the next lid open, session end or launch instead of when it reconnects")
         }
     }
 
@@ -1637,7 +1654,7 @@ final class SessionManager {
             return
         case .failure(.sessionChanged): return
         case .failure(.lockUnavailable):
-            if lidEventDeferred { scheduleSettleRetry() }
+            if lidEventDeferred || lowPowerRetryNeeded { scheduleSettleRetry() }
             return
         case .failure(.commandRunning):
             // A newer command holds the lock; its holder settles when it
@@ -1648,6 +1665,7 @@ final class SessionManager {
         // runs this pass again when it exits, and the lid event stays
         // recorded until then.
         guard session != nil, pendingEnd == nil, unfinishedCommand == nil else { return }
+        lowPowerRetryNeeded = false
         let replayLid = lidEventDeferred
         lidEventDeferred = false
         resyncAfterCommand?(replayLid)
@@ -2007,7 +2025,7 @@ final class SessionManager {
                 self.fail(SessionCommand.expired)
                 return false
             }
-            return await self.performStart(duration: duration, ticket: ticket, workdayGeneration: workdayGeneration)
+            return await self.performStart(duration: duration, ticket: ticket, workdayGeneration: workdayGeneration, commandDeadline: commandDeadline)
         }
         // A start that goes through before a refused launch reconcile runs
         // again drops that reconcile, and takes over its check.
@@ -2016,7 +2034,7 @@ final class SessionManager {
         return false
     }
 
-    private func performStart(duration: TimeInterval, ticket: Int, workdayGeneration: Int?) async -> Bool {
+    private func performStart(duration: TimeInterval, ticket: Int, workdayGeneration: Int?, commandDeadline: ContinuousClock.Instant?) async -> Bool {
         guard session == nil else {
             Log.info("start ignored: session already active")
             return false
@@ -2094,6 +2112,22 @@ final class SessionManager {
             return false
         }
 
+        // A valid new session would suspend the agent's recovery of the
+        // preceding journal. Retry under this same lock before publishing.
+        // Disconnected audio and refused brightness can span sessions.
+        if journalNeedsRestore(leavingOutAudioOf: audioDevicesNotConnected) {
+            guard case .restored = await performEnd(reason: .backstop) else {
+                fail(L10n.tr("start refused: previous recovery is incomplete. Retry after recovery."))
+                return false
+            }
+            guard endTicket == ticket, !quitRequested, pendingEnd == nil else { return false }
+            guard startStillValid() else { return false }
+            if let commandDeadline, ContinuousClock.now >= commandDeadline {
+                fail(SessionCommand.expired)
+                return false
+            }
+        }
+
         do {
             // Retire an expired predecessor before claiming sleep. It must
             // not become a live deadline again if the clock moves backwards.
@@ -2153,8 +2187,7 @@ final class SessionManager {
         lastError = nil
         // A lid closed at a desk counts as open: the countdown is on the
         // external display, and nothing has been done for a close.
-        lidTakenAsClosed = clamshell() == true && !lidAtDesk()
-        countdownPaused = lidTakenAsClosed
+        seedLid(physical: clamshell(), keepingActions: false)
         foreignSleepWarning = nil
         sleepNotHeld = false
         announcedSleepNotHeld = false
@@ -2445,6 +2478,7 @@ final class SessionManager {
         stopTimers()
         countdownPaused = false
         lidTakenAsClosed = false
+        lowPowerRetryNeeded = false
         session = nil
         sleepNotHeld = false
         // The display hold goes with the session, before the restore below
@@ -2733,25 +2767,37 @@ final class SessionManager {
     @discardableResult
     func setLowPower(_ on: Bool) async -> Bool {
         let ticket = endTicket
-        if case let .success(changed) = await exclusive("low power", { await self.performSetLowPower(on, ticket: ticket) }) {
-            return changed
+        let result = await exclusive("low power") { await self.performSetLowPower(on, ticket: ticket) }
+        switch result {
+        case .success(.changed): return true
+        case .success(.unchanged), .failure(.sessionChanged), .failure(.commandRunning): return false
+        case .success(.retry), .failure:
+            // The exclusive call has released its lock. Only the next
+            // transaction may authorize new writes against the saved owner.
+            if endTicket == ticket, canApplySessionActions, unfinishedCommand == nil {
+                lowPowerRetryNeeded = true
+                scheduleSettleRetry()
+            }
+            return false
         }
-        return false
     }
 
-    private func performSetLowPower(_ on: Bool, ticket: Int) async -> Bool {
+    private enum ModeChange { case changed, unchanged, retry }
+
+    private func performSetLowPower(_ on: Bool, ticket: Int) async -> ModeChange {
         if on {
-            guard !state.lowPowerSetByUs, canBeginSessionMutation(since: ticket) else { return false }
+            guard !state.lowPowerSetByUs else { return .unchanged }
+            guard canBeginSessionMutation(since: ticket) else { return .retry }
             do {
                 if try await sleepGuard.isLowPowerModeOn() {
                     Log.info("low power mode already on; leaving it alone")
-                    return false
+                    return .unchanged
                 }
             } catch {
                 Log.error(Log.commandFailure("could not read low power mode; not enabling it", error))
-                return false
+                return .retry
             }
-            guard canBeginSessionMutation(since: ticket) else { return false }
+            guard canBeginSessionMutation(since: ticket) else { return .retry }
             willEnableLowPower?()
             if effectiveState.displayRestoredUnderLowPower != nil {
                 Log.info("display restore after low power mode dropped: a new low power mode interval starts")
@@ -2765,7 +2811,7 @@ final class SessionManager {
                 }
             } catch {
                 Log.error("could not journal low power mode: \(error.localizedDescription)")
-                return false
+                return .retry
             }
             do {
                 try await sleepGuard.setLowPowerMode(true)
@@ -2775,7 +2821,7 @@ final class SessionManager {
                 // a mode that reads off is switched off once more before
                 // the ownership is cleared (`performLowPowerCheck`).
                 stopTransaction(for: still, thenEnd: nil)
-                return false
+                return .unchanged
             } catch {
                 fail(L10n.tr("could not enable low power mode: %@", error.localizedDescription),
                      logMessage: Log.commandFailure("could not enable low power mode", error))
@@ -2793,18 +2839,18 @@ final class SessionManager {
                          logMessage: Log.commandFailure("low power mode may be on and could not be switched off", error))
                     do { try await backstop.arm() } catch { Log.error(Log.commandFailure("recovery agent could not be confirmed", error)) }
                 }
-                return false
+                return .retry
             }
             guard endTicket == ticket else {
                 // The mode is on and journaled as ours; the end queued behind
                 // this call clears it. Nothing to announce.
                 Log.info("low power mode on, but an end was requested meanwhile; journal left for it")
-                return false
+                return .retry
             }
             Log.info("low power mode on")
-            return true
+            return .changed
         } else {
-            guard state.lowPowerSetByUs else { return false }
+            guard state.lowPowerSetByUs else { return .unchanged }
             await readLowPowerClaimedBeforeRestart()
             dropDisplayWriteIfMoved()
             do {
@@ -2812,16 +2858,16 @@ final class SessionManager {
                 clearLowPowerOwnership("low power mode switched off")
                 Log.info("low power mode off")
                 settleDisplayAfterLowPower()
-                return true
+                return .changed
             } catch let still as CommandStillRunningError {
                 // Ownership stays journaled until the command has exited:
                 // cleared if it exits 0, the mode read otherwise; the
                 // floors run again either way.
                 stopTransaction(for: still, thenEnd: nil, undoes: .lowPowerOff)
-                return false
+                return .unchanged
             } catch {
                 Log.error(Log.commandFailure("could not disable low power mode", error))
-                return false
+                return .retry
             }
         }
     }
@@ -3256,25 +3302,7 @@ final class SessionManager {
             let report = processControl.resume(entries)
             // Only entries that still need a retry, or that a person has to
             // look at, stay journaled. Gone and resumed entries are done.
-            // The report names pids, so map each reported outcome back to
-            // the entries passed to resume, at most one entry per reported
-            // outcome, and filter on the whole entry (pid + start identity
-            // + boot session) rather than on the pid alone: an older entry
-            // for the same pid must not outlive its resume.
-            var keepCounts: [Int32: Int] = [:]
-            for pid in report.failed + report.unverifiable + report.unobserved {
-                keepCounts[pid, default: 0] += 1
-            }
-            var keepEntries: Set<FrozenProcess> = []
-            for entry in entries {
-                if let left = keepCounts[entry.pid], left > 0 {
-                    keepEntries.insert(entry)
-                    keepCounts[entry.pid] = left - 1
-                }
-            }
-            clearUndone("frozen processes resumed") { s in
-                s.frozenProcesses.removeAll { !keepEntries.contains($0) }
-            }
+            clearUndone("frozen processes resumed") { $0.frozenProcesses = report.retainedEntries(from: entries) }
             Log.info("resumed \(report.resumed.count) frozen pid(s); \(report.gone.count) gone, \(report.failed.count) failed, \(report.unverifiable.count) unverifiable, \(report.unobserved.count) unobserved")
             if !report.failed.isEmpty {
                 errors.append(L10n.tr("could not resume pid(s) %@; kept in the journal to retry", report.failed.map(String.init).joined(separator: ", ")))
@@ -3833,9 +3861,9 @@ final class SessionManager {
         defer { launchRecoveryPending = false }
         let now = clock()
         keptSessionFile = nil
-        var onDisk: Session?
+        let record: Store.SessionRecord
         do {
-            onDisk = try store.loadSession(validatingAt: now)
+            record = try store.sessionRecord(at: now)
         } catch StoreError.unreadable(_, let detail) {
             // The bytes were read and are not a session, so nothing in them
             // can be trusted and nothing in them is needed: the journal, not
@@ -3845,7 +3873,7 @@ final class SessionManager {
             // never gets here: exclusive() refuses the transaction first,
             // and the session file stays with it.
             moveAsideUnreadableSession(detail)
-            onDisk = nil
+            record = .missing
         } catch {
             // The file exists but could not be read at all (permissions,
             // I/O, or not a regular file, which Store never opens). Its end
@@ -3856,82 +3884,7 @@ final class SessionManager {
             // under its own name, a later launch that could read it would
             // resume the session this one treated as ended.
             moveAsideSessionThatCannotBeRead(error.localizedDescription)
-            onDisk = nil
-        }
-
-        if let s = onDisk, !s.isExpired(at: now) {
-            // Step 2: valid session. Arm first, then journal, then hold
-            // sleep. Any failure ends the session rather than holding sleep
-            // with nothing guaranteed to release it.
-            ownedSession = s
-            session = s
-            do {
-                try await backstop.arm()
-            } catch {
-                fail(L10n.tr("could not arm recovery agent for the session on disk: %@; ending it", error.localizedDescription),
-                     logMessage: Log.commandFailure("could not arm recovery agent for the session on disk", error))
-                _ = await performEnd(reason: .recoveryUnavailable)
-                return
-            }
-            if !s.isLive(at: clock()) {
-                oweClosedLidSleep()
-                _ = await performEnd(reason: .timer)
-                return
-            }
-            if !state.sleepDisabledByUs || state.sleepRestorePendingVerification {
-                do {
-                    try journal { $0.sleepDisabledByUs = true }
-                } catch {
-                    fail(L10n.tr("could not journal sleep guard: %@; ending session", error.localizedDescription))
-                    _ = await performEnd(reason: .recoveryUnavailable)
-                    return
-                }
-            }
-            do {
-                try await sleepGuard.disableSleep()
-                lastError = nil
-            } catch let still as CommandStillRunningError {
-                // Not surfaced: the session file and journal stay for the end
-                // that runs once the command has exited. A display hold that
-                // the Settings toggle took during the awaits above goes with
-                // the session.
-                session = nil
-                syncScreenAwake()
-                stopTransaction(for: still, thenEnd: .recoveryUnavailable)
-                return
-            } catch {
-                fail(L10n.tr("could not re-apply sleep guard: %@; ending session", error.localizedDescription),
-                     logMessage: Log.commandFailure("could not re-apply sleep guard", error))
-                _ = await performEnd(reason: .recoveryUnavailable)
-                return
-            }
-            if !s.isLive(at: clock()) {
-                oweClosedLidSleep()
-                _ = await performEnd(reason: .timer)
-                return
-            }
-            Log.info("reconcile: session valid until \(SessionMath.formatLocalDateTime(s.endsAt, includeSeconds: true))")
-            if !state.lowPowerSetByUs, state.displayRestoredUnderLowPower != nil {
-                dropDisplayWrite(reason: "the mode is not ours")
-            }
-            // Lid-close actions still on disk are undone only if the lid is
-            // open now. Closed (or unknown): they are already journaled and
-            // will be undone on the next lid open or at session end.
-            let lidClosed = clamshell()
-            if lidClosed == false {
-                undoLidActionsInJournal()
-            } else if state.hasLidActions {
-                Log.info("reconcile: lid \(lidClosed == nil ? "unknown" : "closed"), keeping lid-close actions")
-            }
-            // A lid closed at a desk counts as open, unless the lid-close
-            // actions kept above show the lid closed for this session.
-            lidTakenAsClosed = lidClosed.map { $0 && (!lidAtDesk() || state.hasLidActions) } ?? state.hasLidActions
-            countdownPaused = lidClosed == true && lidTakenAsClosed
-            await armDeadline(s.endsAt)
-            applyAppNapInJournal()
-            syncScreenAwake()
-            services?.start(for: self)
-            return
+            record = .missing
         }
 
         // Step 1: missing or expired -> full end. A restore stopped at a
@@ -3942,20 +3895,25 @@ final class SessionManager {
         // journal is clean. Keep the menu and CLI pending until it moves.
         let savedOutputs = Set(state.savedAudioOutputs.map(\.deviceUID))
         let owesEnd = keptSessionFile != nil || state.isDirty(leavingOutAudioOf: savedOutputs)
-        if onDisk != nil {
-            Log.info("reconcile: session expired, restoring")
+        switch record {
+        case .expired, .clockRollback:
+            if case .clockRollback = record { moveAsideUnreadableSession("invalid session time range") }
+            Log.info("reconcile: session expired or clock rolled back, restoring")
             // The timer ran out while the app was not running. Its end owes
             // the sleep as in `end`, asked once the lock is free
             // (`reconcile(ticket:)`, or the end its command's exit
             // runs again).
             oweClosedLidSleep()
             if case .privilegedCommandRunning = await performEnd(reason: .timer) { return }
-        } else if owesEnd {
+        case .missing where owesEnd:
             Log.info(keptSessionFile != nil
                 ? "reconcile: session.json kept in place, restoring the journal as for an expired session"
                 : "reconcile: no session but dirty state, restoring")
             if case .privilegedCommandRunning = await performEnd(reason: .backstop) { return }
-        } else {
+        case .live(let saved):
+            await resumeSession(saved)
+            return
+        case .missing:
             // Only output volumes are owed, from an end that found their
             // devices not connected, or a brightness kept after a refused
             // restore, which is not dirty. No session to end and nothing to
@@ -4008,6 +3966,79 @@ final class SessionManager {
         } catch {
             Log.error(Log.commandFailure("reconcile: sleep check failed", error))
         }
+    }
+
+    private func resumeSession(_ s: Session) async {
+        // Step 2: valid session. Arm first, then journal, then hold
+        // sleep. Any failure ends the session rather than holding sleep
+        // with nothing guaranteed to release it.
+        ownedSession = s
+        session = s
+        do {
+            try await backstop.arm()
+        } catch {
+            fail(L10n.tr("could not arm recovery agent for the session on disk: %@; ending it", error.localizedDescription),
+                 logMessage: Log.commandFailure("could not arm recovery agent for the session on disk", error))
+            _ = await performEnd(reason: .recoveryUnavailable)
+            return
+        }
+        if !s.isLive(at: clock()) {
+            oweClosedLidSleep()
+            _ = await performEnd(reason: .timer)
+            return
+        }
+        if !state.sleepDisabledByUs || state.sleepRestorePendingVerification {
+            do {
+                try journal { $0.sleepDisabledByUs = true }
+            } catch {
+                fail(L10n.tr("could not journal sleep guard: %@; ending session", error.localizedDescription))
+                _ = await performEnd(reason: .recoveryUnavailable)
+                return
+            }
+        }
+        do {
+            try await sleepGuard.disableSleep()
+            lastError = nil
+        } catch let still as CommandStillRunningError {
+            // Not surfaced: the session file and journal stay for the end
+            // that runs once the command has exited. A display hold that
+            // the Settings toggle took during the awaits above goes with
+            // the session.
+            session = nil
+            syncScreenAwake()
+            stopTransaction(for: still, thenEnd: .recoveryUnavailable)
+            return
+        } catch {
+            fail(L10n.tr("could not re-apply sleep guard: %@; ending session", error.localizedDescription),
+                 logMessage: Log.commandFailure("could not re-apply sleep guard", error))
+            _ = await performEnd(reason: .recoveryUnavailable)
+            return
+        }
+        if !s.isLive(at: clock()) {
+            oweClosedLidSleep()
+            _ = await performEnd(reason: .timer)
+            return
+        }
+        Log.info("reconcile: session valid until \(SessionMath.formatLocalDateTime(s.endsAt, includeSeconds: true))")
+        if !state.lowPowerSetByUs, state.displayRestoredUnderLowPower != nil {
+            dropDisplayWrite(reason: "the mode is not ours")
+        }
+        // Lid-close actions still on disk are undone only if the lid is
+        // open now. Closed (or unknown): they are already journaled and
+        // will be undone on the next lid open or at session end.
+        let lidClosed = clamshell()
+        if lidClosed == false {
+            undoLidActionsInJournal()
+        } else if state.hasLidActions {
+            Log.info("reconcile: lid \(lidClosed == nil ? "unknown" : "closed"), keeping lid-close actions")
+        }
+        // A lid closed at a desk counts as open, unless the lid-close
+        // actions kept above show the lid closed for this session.
+        seedLid(physical: lidClosed, keepingActions: state.hasLidActions)
+        await armDeadline(s.endsAt)
+        applyAppNapInJournal()
+        syncScreenAwake()
+        services?.start(for: self)
     }
 
     /// The outcome of restoring the journal is reported by the end itself,
@@ -4171,7 +4202,7 @@ final class SessionManager {
             _ = await end(reason: reason)
             return
         }
-        if lidEventDeferred, canApplySessionActions { await settleAfterCommand() }
+        if lidEventDeferred || lowPowerRetryNeeded, canApplySessionActions { await settleAfterCommand() }
         if session != nil, (try? Store.regularFileDate(paths.stateFile)) == nil {
             _ = await exclusive("repair sleep journal") {}
         }
