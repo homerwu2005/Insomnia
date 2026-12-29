@@ -60,7 +60,7 @@ final class SleepCheckTests: XCTestCase {
             await gate.open()
             await settleQueuedRequests()
             XCTAssertEqual(callsAfter(before), ["disablesleep 1", "pmset -g", "disablesleep 0"])
-            XCTAssertFalse(m.sleepNotHeld)
+            XCTAssertNotEqual(m.sleepHoldStatus, .failed)
         }
     }
 
@@ -70,6 +70,7 @@ final class SleepCheckTests: XCTestCase {
         h.guardFake.readGate = firstRead
         await m.start(duration: 3600)
         await firstRead.waitUntilStarted()
+        assertMenu(m, "Sleep prevention enabled · recheck pending", warning: false)
         h.guardFake.sleepDisabled = false
         let correction = AsyncGate()
         h.guardFake.sleepGate = correction
@@ -87,13 +88,67 @@ final class SleepCheckTests: XCTestCase {
         h.guardFake.readGate = nil
         await verification.open()
         let deadline = ContinuousClock.now + .seconds(3)
-        while !m.sleepNotHeld, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(m.sleepNotHeld)
+        while m.sleepHoldStatus != .failed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(m.sleepHoldStatus, .failed)
+        XCTAssertTrue(m.state.sleepDisabledByUs, "the journal still owes the restore")
+        assertMenu(m, "Sleep is not held — this session is not keeping the Mac awake", warning: true)
+        XCTAssertTrue(m.commandStatus.hasSuffix("sleep is not held"))
         XCTAssertEqual(h.notifier.posts.filter { $0.title == SessionManager.sleepNotHeldTitle }.count, 1)
         try await Task.sleep(for: .milliseconds(120))
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "pmset -g", "pmset -g", "disablesleep 1", "pmset -g"])
         await m.checkSleepHeld()
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertEqual(m.sleepHoldStatus, .retrying)
+        assertMenu(m, "Sleep correction awaiting verification", warning: true)
+        await m.end(reason: .user)
+    }
+
+    private func assertMenu(_ m: SessionManager, _ title: String, warning: Bool,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let items = StatusItemController.menuItems(manager: m, status: PlaceholderStatus())
+        XCTAssertTrue(items.contains(.init(title: title, kind: warning ? .warning : .info)),
+                      "\(items)", file: file, line: line)
+    }
+
+    func testMenuAndCommandFollowChecksAcrossRecoveryAndANewSession() async throws {
+        let m = await started()
+        let running = m.commandStatus
+        h.guardFake.throwOn = ["pmset -g"]
+        let before = h.guardFake.calls.count
+        await m.checkSleepHeld()
+        assertMenu(m, "Sleep status unavailable", warning: true)
+        XCTAssertTrue(m.commandStatus.hasSuffix("sleep status unavailable"))
+        XCTAssertEqual(callsAfter(before), ["pmset -g"])
+
+        h.guardFake.sleepDisabled = false
+        h.guardFake.throwOn = ["disablesleep 1"]
+        await m.checkSleepHeld()
+        h.guardFake.throwOn = ["pmset -g"]
+        await m.checkSleepHeld()
+        assertMenu(m, "Sleep is not held — this session is not keeping the Mac awake", warning: true)
+        XCTAssertEqual(try h.store.loadState()?.sleepDisabledByUs, true)
+
+        h.guardFake.throwOn = []
+        await m.checkSleepHeld()
+        XCTAssertEqual(m.sleepHoldStatus, .retrying)
+        h.guardFake.throwOn = ["pmset -g"]
+        await m.checkSleepHeld()
+        assertMenu(m, "Sleep correction awaiting verification", warning: true)
+        XCTAssertTrue(m.commandStatus.hasSuffix("sleep correction awaiting verification"))
+        h.guardFake.throwOn = []
+        await m.checkSleepHeld()
+        assertMenu(m, "Sleep prevention confirmed at last check", warning: false)
+        XCTAssertEqual(m.commandStatus, running)
+
+        h.guardFake.sleepDisabled = false
+        h.guardFake.throwOn = ["disablesleep 1"]
+        await m.checkSleepHeld()
+        XCTAssertEqual(m.sleepHoldStatus, .failed)
+        h.guardFake.throwOn = []
+        await m.end(reason: .user)
+        XCTAssertEqual(m.sleepHoldStatus, .inactive)
+        await m.start(duration: 3600)
+        assertMenu(m, "Sleep prevention enabled · recheck pending", warning: false)
+        XCTAssertEqual(m.commandStatus, running)
         await m.end(reason: .user)
     }
 
@@ -112,7 +167,7 @@ final class SleepCheckTests: XCTestCase {
         await gate.open()
         await check.value
         XCTAssertEqual(callsAfter(before), [])
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertNotEqual(m.sleepHoldStatus, .failed)
         await m.checkSleepHeld()
         XCTAssertTrue(h.guardFake.sleepDisabled, "the new session can correct its own setting")
         await m.end(reason: .user)
@@ -137,7 +192,7 @@ final class SleepCheckTests: XCTestCase {
         let before = h.guardFake.calls.count
         await m.checkSleepHeld()
         XCTAssertEqual(callsAfter(before), ["pmset -g"])
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertNotEqual(m.sleepHoldStatus, .failed)
     }
 
     /// Turned back to 0 mid-session: read again under the lock and set
@@ -150,7 +205,7 @@ final class SleepCheckTests: XCTestCase {
         XCTAssertEqual(callsAfter(before), ["pmset -g", "pmset -g", "disablesleep 1"])
         XCTAssertTrue(h.guardFake.sleepDisabled)
         XCTAssertEqual(h.guardFake.unlockedPrivilegedCalls, [])
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertNotEqual(m.sleepHoldStatus, .failed)
         XCTAssertNil(m.lastError)
         XCTAssertFalse(h.notifier.posts.map(\.title).contains(SessionManager.sleepNotHeldTitle))
     }
@@ -162,7 +217,7 @@ final class SleepCheckTests: XCTestCase {
         h.guardFake.sleepDisabled = false
         h.guardFake.throwOn = ["disablesleep 1"]
         await m.checkSleepHeld()
-        XCTAssertTrue(m.sleepNotHeld)
+        XCTAssertEqual(m.sleepHoldStatus, .failed)
         XCTAssertTrue(m.isActive, "the session goes on")
 
         await m.checkSleepHeld()
@@ -171,7 +226,9 @@ final class SleepCheckTests: XCTestCase {
         h.guardFake.throwOn = []
         await m.checkSleepHeld()
         XCTAssertTrue(h.guardFake.sleepDisabled)
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertEqual(m.sleepHoldStatus, .retrying)
+        await m.checkSleepHeld()
+        XCTAssertEqual(m.sleepHoldStatus, .held)
     }
 
     /// A read found 0 and the check could not set the bit again for
@@ -189,17 +246,17 @@ final class SleepCheckTests: XCTestCase {
             await m.checkSleepHeld()
         }
         XCTAssertEqual(callsAfter(before), ["pmset -g"], "refused before the read under the lock")
-        XCTAssertTrue(m.sleepNotHeld, "the lock busy")
+        XCTAssertEqual(m.sleepHoldStatus, .failed, "the lock busy")
         XCTAssertTrue(m.isActive, "the session goes on")
         XCTAssertEqual(h.notifier.posts.map(\.title).filter { $0 == SessionManager.sleepNotHeldTitle }.count, 1)
 
         h.guardFake.throwOn = ["pmset -g"]
         await m.checkSleepHeld()
-        XCTAssertTrue(m.sleepNotHeld, "a failed first read keeps the line")
+        XCTAssertEqual(m.sleepHoldStatus, .failed, "a failed first read keeps the line")
         h.guardFake.throwOn = []
         h.guardFake.sleepDisabled = true
         await m.checkSleepHeld()
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertNotEqual(m.sleepHoldStatus, .failed)
 
         h.guardFake.sleepDisabled = false
         h.guardFake.throwOnLockedRead = true
@@ -207,7 +264,7 @@ final class SleepCheckTests: XCTestCase {
         await m.checkSleepHeld()
         h.guardFake.throwOnLockedRead = false
         XCTAssertEqual(callsAfter(second), ["pmset -g", "pmset -g"])
-        XCTAssertTrue(m.sleepNotHeld, "the read under the lock failed")
+        XCTAssertEqual(m.sleepHoldStatus, .failed, "the read under the lock failed")
         XCTAssertEqual(h.notifier.posts.map(\.title).filter { $0 == SessionManager.sleepNotHeldTitle }.count, 1)
     }
 
@@ -217,9 +274,9 @@ final class SleepCheckTests: XCTestCase {
         h.guardFake.sleepDisabled = false
         h.guardFake.throwOn = ["disablesleep 1"]
         await m.checkSleepHeld()
-        XCTAssertTrue(m.sleepNotHeld)
+        XCTAssertEqual(m.sleepHoldStatus, .failed)
         _ = await m.end(reason: .user)
-        XCTAssertFalse(m.sleepNotHeld)
+        XCTAssertNotEqual(m.sleepHoldStatus, .failed)
     }
 
     // MARK: Only while a session holds sleep
@@ -375,7 +432,7 @@ final class SleepCheckTests: XCTestCase {
             _ = await end?.value
             h.guardFake.lockedReadGate = nil
             h.guardFake.throwOnLockedRead = false
-            XCTAssertFalse(m.sleepNotHeld, cause)
+            XCTAssertNotEqual(m.sleepHoldStatus, .failed, cause)
             XCTAssertEqual(h.notifier.posts.dropFirst(posts).filter { $0.title == SessionManager.sleepNotHeldTitle }.count, 0, cause)
             XCTAssertFalse(callsAfter(before).contains("disablesleep 1"), "\(cause): \(callsAfter(before))")
             if m.isActive { _ = await m.end(reason: .user) }
@@ -406,7 +463,7 @@ final class SleepCheckTests: XCTestCase {
             _ = await end?.value
             h.guardFake.sleepGate = nil
             h.guardFake.throwAfterEffect = []
-            XCTAssertFalse(m.sleepNotHeld, cause)
+            XCTAssertNotEqual(m.sleepHoldStatus, .failed, cause)
             XCTAssertEqual(h.notifier.posts.dropFirst(posts).filter { $0.title == SessionManager.sleepNotHeldTitle }.count, 0, cause)
             if m.isActive { _ = await m.end(reason: .user) }
         }
@@ -507,7 +564,7 @@ final class SleepCheckTests: XCTestCase {
         let before = h.guardFake.calls.count
         await m.checkSleepHeld()
         XCTAssertFalse(callsAfter(before).contains("disablesleep 1"))
-        XCTAssertTrue(m.sleepNotHeld)
+        XCTAssertEqual(m.sleepHoldStatus, .failed)
     }
 
     // MARK: In-flight coalescing

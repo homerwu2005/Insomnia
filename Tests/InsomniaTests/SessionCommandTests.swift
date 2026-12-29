@@ -249,6 +249,31 @@ final class SessionCommandTests: XCTestCase {
         XCTAssertTrue(h.guardFake.calls.isEmpty)
     }
 
+    func testStatusReplyAndMenuReportFailedHoldUntilVerifiedWithoutExtraPowerCommands() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let summary = m.commandStatus
+        h.guardFake.sleepDisabled = false
+        h.guardFake.throwOn = ["disablesleep 1"]
+        await m.checkSleepHeld()
+        let before = h.guardFake.calls
+        await m.serve(SessionRequest(command: .status, id: "8-1"))
+        XCTAssertEqual(try reply("8-1"), SessionCommandReply(error: nil, status: summary + " · sleep is not held"))
+        withLanguage(.chinese) {
+            let items = StatusItemController.menuItems(manager: m, status: PlaceholderStatus())
+            XCTAssertTrue(items.contains(.init(title: "防休眠未生效，此会话无法让 Mac 保持唤醒", kind: .warning)))
+        }
+        XCTAssertEqual(h.guardFake.calls, before)
+        h.guardFake.throwOn = []
+        await m.checkSleepHeld()
+        await m.serve(SessionRequest(command: .status, id: "8-2"))
+        XCTAssertEqual(try reply("8-2")?.status, summary + " · sleep correction awaiting verification")
+        await m.checkSleepHeld()
+        await m.serve(SessionRequest(command: .status, id: "8-3"))
+        XCTAssertEqual(try reply("8-3")?.status, summary)
+        await m.end(reason: .user)
+    }
+
     func testServeAnswersInTheRequestsReplyFile() async throws {
         let m = h.makeManager()
         await m.serve(SessionRequest(command: .start(seconds: 60), id: "7-7"))

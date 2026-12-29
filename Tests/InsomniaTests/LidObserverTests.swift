@@ -72,7 +72,7 @@ final class LidObserverTests: XCTestCase {
         reading = .closed
         await waitUntil("close") { events == ["change true"] }
         reading = nil
-        XCTAssertTrue(observer.isShut)
+        XCTAssertFalse(observer.isPhysicallyOpen)
         observer.handleInterest()
         reading = .open
         await waitUntil("open") { events == ["change true", "change false"] }
@@ -287,7 +287,7 @@ final class LidObserverTests: XCTestCase {
         await pastTheDebounce()
         XCTAssertEqual(events, [])
         XCTAssertFalse(observer.isClosed)
-        XCTAssertTrue(observer.isShut)
+        XCTAssertFalse(observer.isPhysicallyOpen)
 
         reading = .closed
         observer.handleInterest()
@@ -361,7 +361,7 @@ final class LidObserverTests: XCTestCase {
         observer.handleInterest()
         await waitUntil("the open was never delivered") { events.count >= 2 }
         XCTAssertEqual(events, ["change true", "change false"])
-        XCTAssertFalse(observer.isShut)
+        XCTAssertTrue(observer.isPhysicallyOpen)
     }
 
     /// A display that comes back within the debounce leaves the lid open.
@@ -455,7 +455,7 @@ final class LidObserverTests: XCTestCase {
 
         XCTAssertEqual(events, [])
         XCTAssertFalse(observer.isClosed)
-        XCTAssertTrue(observer.isShut)
+        XCTAssertFalse(observer.isPhysicallyOpen)
     }
 
     /// A close waiting out the debounce is dropped when the display list

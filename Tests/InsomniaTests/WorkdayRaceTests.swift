@@ -50,6 +50,7 @@ final class WorkdayRaceTests: XCTestCase {
     private func makeManager(
         h: Harness,
         scheduler: RecordingWorkdayScheduler,
+        watcher: (any LidWatching)? = nil,
         zone: @escaping @Sendable () -> TimeZone = { WorkdayRaceTests.workdayZone }
     ) -> SessionManager {
         let c = h.clock
@@ -69,7 +70,7 @@ final class WorkdayRaceTests: XCTestCase {
             clamshell: { lid.closed },
             closedLidSleep: h.lidSleep,
             closedLidWatcher: h.lidWatcher,
-            workdayLidWatcher: h.workdayLidWatcher,
+            workdayLidWatcher: watcher ?? h.workdayLidWatcher,
             workdayScheduler: scheduler,
             externalDisplay: { lid.externalDisplay },
             clock: { c.now },
@@ -370,6 +371,73 @@ extension WorkdayRaceTests {
         }
     }
 
+    func testSevenAMDuringAFlapStartsTodayWithoutADeliveredOpen() async throws {
+        let opening = Self.monday(7)
+        let h = Harness(now: opening.addingTimeInterval(-60))
+        defer { h.home.destroy() }
+        let scheduler = RecordingWorkdayScheduler()
+        let watcher = LidObserver(read: { h.clamshell.closed == true ? .closed : .open },
+                                  register: { true }, physicalOnly: true)
+        let m = makeManager(h: h, scheduler: scheduler, watcher: watcher)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        defer { m.stopWorkdayMode() }
+        XCTAssertEqual(scheduler.scheduledDates, [opening])
+        h.clock.now = opening
+        h.clamshell.closed = true
+        watcher.handleInterest()
+        XCTAssertTrue(scheduler.fireFirst())
+        let confirmation = opening.addingTimeInterval(LidObserver.debounce)
+        XCTAssertEqual(m.workdayCheck, .confirmClose(confirmation))
+        XCTAssertEqual(m.commandStatus, "workday waiting")
+        withLanguage(.english) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: opening), "Workday waiting")
+        }
+        withLanguage(.chinese) {
+            XCTAssertEqual(StatusItemController.workdayStatus(manager: m, now: opening), "工作日等待中")
+        }
+        h.clock.advance(1)
+        m.systemDidWake()
+        XCTAssertEqual(scheduler.scheduledDates, [confirmation], "a wake cannot postpone confirmation")
+        h.clamshell.closed = false
+        watcher.handleInterest() // drops a short close, so no onChange(false)
+        XCTAssertFalse(m.isActive)
+        h.clock.now = confirmation
+        XCTAssertTrue(scheduler.fireFirst())
+        let active = await waitUntil { m.sessionPhase == .running && scheduler.isScheduled }
+        XCTAssertTrue(active)
+        XCTAssertEqual(m.session?.endsAt, Self.monday(19))
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 1" }.count, 1)
+        await m.end(reason: .user)
+    }
+
+    func testCloseConfirmationAfterAbortedStartCannotStartAReplacementWorkday() async throws {
+        let h = Harness(now: Self.monday(10))
+        defer { h.home.destroy() }
+        let scheduler = RecordingWorkdayScheduler()
+        let m = makeManager(h: h, scheduler: scheduler)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        let gate = AsyncGate()
+        h.backstop.armGate = gate
+        m.startWorkdayMode()
+        await gate.waitUntilStarted()
+        h.clamshell.closed = true
+        await gate.open()
+        let check = SessionManager.WorkdayCheck.confirmClose(h.clock.now.addingTimeInterval(LidObserver.debounce))
+        let settled = await waitUntil { m.workdayCheck == check }
+        XCTAssertTrue(settled)
+        let old = try XCTUnwrap(scheduler.scheduled.first?.body)
+        m.stopWorkdayMode()
+        m.startWorkdayMode()
+        XCTAssertEqual(m.workdayCheck, check)
+        h.clamshell.closed = false
+        old()
+        XCTAssertEqual(m.workdayCheck, check)
+        XCTAssertFalse(m.isActive)
+        XCTAssertEqual(m.commandStatus, "workday waiting")
+        m.stopWorkdayMode()
+    }
+
     func testAutomaticStartRechecksLidBeforeAndAfterChangingSleep() async throws {
         for changingSleep in [false, true] {
             let h = Harness()
@@ -541,7 +609,11 @@ extension WorkdayRaceTests {
             h.clock.now = retry
             h.clamshell.closed = true
             XCTAssertTrue(scheduler.fireFirst())
-            XCTAssertEqual(scheduler.scheduledDates, [SessionMath.nextWorkdayStart(after: retry, timeZone: Self.workdayZone)])
+            let confirmation = retry.addingTimeInterval(LidObserver.debounce)
+            XCTAssertEqual(scheduler.scheduledDates, [confirmation])
+            h.clock.now = confirmation
+            XCTAssertTrue(scheduler.fireFirst())
+            XCTAssertEqual(scheduler.scheduledDates, [SessionMath.nextWorkdayStart(after: confirmation, timeZone: Self.workdayZone)])
             m.stopWorkdayMode()
         }
     }

@@ -274,11 +274,23 @@ final class SessionManager {
     /// visible beside it. Cleared by a session start, or by
     /// `recheckForeignSleep()` once the bit reads 0 again.
     private(set) var foreignSleepWarning: String?
-    /// The live check found SleepDisabled 0 during this session and could
-    /// not set it again (`checkSleepHeld()`): closing the lid would sleep
-    /// this Mac. Cleared by a check that finds it held again, a start, or
-    /// an end.
-    private(set) var sleepNotHeld = false
+    /// A journal claim authorizes recovery. Only a power check can confirm a hold.
+    enum SleepHoldStatus {
+        case inactive, unrestored, restoring
+        case checking, held, unavailable, failed, retrying
+    }
+
+    private var lastSleepCheck: SleepHoldStatus = .checking
+    var sleepHoldStatus: SleepHoldStatus {
+        if state.sleepRestorePendingVerification { return .restoring }
+        guard isActive else { return state.sleepDisabledByUs ? .unrestored : .inactive }
+        return state.sleepDisabledByUs ? lastSleepCheck : .failed
+    }
+
+    private var sleepWarningActive: Bool {
+        lastSleepCheck == .failed || lastSleepCheck == .retrying
+    }
+
     /// The sudo pmset left running (`unfinishedCommand`), what it holds up
     /// and the pid to stop it by hand. Kept apart from `lastError` so the
     /// command's exit removes it without touching a newer failure: the task
@@ -586,11 +598,20 @@ final class SessionManager {
     /// owed closed-lid sleep.
     private let workdayLidWatcher: any LidWatching
 
-    /// Capture the baseline before waiting for the lifecycle queue or
-    /// recovery lock. A later closed sample may itself be the first event.
-    private func initialLidReading() -> LidReading? {
+    /// Keep each request's hinge baseline and trusted brightness together
+    /// across the lifecycle queue and recovery lock wait.
+    private struct StartObservation: Sendable {
+        let lid: LidReading?
+        let brightness: BrightnessSample?
+    }
+
+    private func observeStart(resuming: Bool = false) -> StartObservation {
         let closed = clamshell()
-        return LidObserver.reading(closed: closed, externalDisplay: closed == true ? externalDisplay() : nil)
+        let lid = LidObserver.reading(closed: closed, externalDisplay: closed == true ? externalDisplay() : nil)
+        // An idle launch needs no access to the brightness frameworks.
+        // The actual adoption decision still uses the locked session record.
+        let sample = lid == .open && (!resuming || (try? Store.regularFileDate(paths.sessionFile)) != nil)
+        return StartObservation(lid: lid, brightness: sample ? services?.brightnessAtRequest() : nil)
     }
 
     /// Only a confirmed display-free close or a prior journaled close
@@ -639,7 +660,11 @@ final class SessionManager {
     private var reassertGeneration = 0
     /// What the pending re-assert will write, per device, so a new
     /// schedule for one device does not drop the other's second write.
-    private var pendingReassert: (display: Float?, keyboard: Float?) = (nil, nil)
+    private struct BrightnessWrite {
+        let level: Float
+        let uptime = ProcessInfo.processInfo.systemUptime
+    }
+    private var pendingReassert: (display: BrightnessWrite?, keyboard: BrightnessWrite?) = (nil, nil)
     /// How often, and how many times, a brightness kept after a refused
     /// restore is read again while macOS holds the device down, and how
     /// often after that (see scheduleKeptRecheck).
@@ -707,6 +732,7 @@ final class SessionManager {
         case start(Date)
         case retry(Date)
         case lidRetry(Date)
+        case confirmClose(Date)
     }
     private(set) var workdayCheck: WorkdayCheck?
 
@@ -864,7 +890,7 @@ final class SessionManager {
     /// bit Insomnia did not set (reconcile step 3), so a bit that stays set
     /// is announced once, not on every reconcile.
     @ObservationIgnored private var announcedForeignSleep = false
-    /// `sleepNotHeld` has been posted as a notification this session.
+    /// A sleep failure notification was already posted this session.
     @ObservationIgnored private var announcedSleepNotHeld = false
     /// Set by reconcile when session.json could not be read, or was not a
     /// session, and could not be moved aside either. The file is evidence,
@@ -1823,7 +1849,14 @@ final class SessionManager {
         case .recoveryPending: return "recovery pending"
         case .ending: return "session ending"
         case .starting: return "session starting"
-        case .running: return SessionCommandLine.describe(session, now: now, timeZone: zone)
+        case .running:
+            let summary = SessionCommandLine.describe(session, now: now, timeZone: zone)
+            switch sleepHoldStatus {
+            case .failed: return summary + " · sleep is not held"
+            case .unavailable: return summary + " · sleep status unavailable"
+            case .retrying: return summary + " · sleep correction awaiting verification"
+            default: return summary
+            }
         case .idle: break
         }
         switch workdayStatus(at: now) {
@@ -1888,7 +1921,7 @@ final class SessionManager {
     }
 
     private enum WorkdayEligibility {
-        case wait, unknownLid, ready(TimeInterval)
+        case wait, closed, unknownLid, ready(TimeInterval)
     }
 
     private func workdayEligibility(at now: Date) -> WorkdayEligibility {
@@ -1896,7 +1929,7 @@ final class SessionManager {
             now: now, endHour: config.workdayEndHour, timeZone: workdayTimeZone()
         ), remaining >= SessionMath.minimumDuration else { return .wait }
         guard let closed = clamshell() else { return .unknownLid }
-        return closed ? .wait : .ready(remaining)
+        return closed ? .closed : .ready(remaining)
     }
 
     /// Do not publish a stale deadline after waiting on launchd or pmset.
@@ -1913,13 +1946,17 @@ final class SessionManager {
     }
 
     /// Re-check the window after settings change, lid open, wake or timer.
-    func evaluateWorkdayMode() {
+    func evaluateWorkdayMode(confirmingClose: Bool = false) {
         guard workdayModeEnabled, config.defaultEndsWorkday, !quitRequested else { return }
         guard session == nil, pendingEnd == nil, !isEnding, !workdayStartPending else { return }
         let now = clock()
         let remaining: TimeInterval
         switch workdayEligibility(at: now) {
         case .ready(let duration): remaining = duration
+        case .closed:
+            if confirmingClose { scheduleNextWorkdayStart(after: now) }
+            else { confirmWorkdayClose(after: now) }
+            return
         case .unknownLid:
             scheduleWorkdayStartRetry(after: now, unknownLid: true)
             return
@@ -1946,11 +1983,31 @@ final class SessionManager {
             case .wait:
                 self.workdayRetryCount = 0
                 self.scheduleNextWorkdayStart(after: after)
+            case .closed:
+                self.confirmWorkdayClose(after: after)
             case .unknownLid:
                 self.scheduleWorkdayStartRetry(after: after, unknownLid: true)
             case .ready:
                 self.scheduleWorkdayStartRetry(after: after, unknownLid: false)
             }
+        }
+    }
+
+    /// An in-window check can catch a hinge change too short to generate
+    /// a confirmed open. Re-evaluate once after the debounce. A stable close
+    /// then waits for a physical open or the next workday, without polling.
+    private func confirmWorkdayClose(after now: Date) {
+        let due = now.addingTimeInterval(LidObserver.debounce)
+        if case let .confirmClose(date) = workdayCheck, date > now, date <= due { return }
+        workdayLidWatcher.handleInterest()
+        workdayScheduler.cancel()
+        let generation = workdayGeneration
+        workdayCheck = .confirmClose(due)
+        workdayScheduler.schedule(at: due) { [weak self] in
+            guard let self, self.workdayGeneration == generation,
+                  self.workdayCheck == .confirmClose(due) else { return }
+            self.workdayCheck = nil
+            self.evaluateWorkdayMode(confirmingClose: true)
         }
     }
 
@@ -2028,7 +2085,7 @@ final class SessionManager {
             return false
         }
         let ticket = endTicket
-        let initialLid = initialLidReading()
+        let initial = observeStart()
         // Include queue and lock waits. An end invalidates the whole batch,
         // so an old completion must never decrement a newer batch.
         if workdayGeneration == nil { manualStarts += 1 }
@@ -2041,7 +2098,7 @@ final class SessionManager {
                 self.fail(SessionCommand.expired)
                 return false
             }
-            return await self.performStart(duration: duration, ticket: ticket, initialLid: initialLid,
+            return await self.performStart(duration: duration, ticket: ticket, initial: initial,
                                            workdayGeneration: workdayGeneration, commandDeadline: commandDeadline)
         }
         // A start that goes through before a refused launch reconcile runs
@@ -2051,7 +2108,7 @@ final class SessionManager {
         return false
     }
 
-    private func performStart(duration: TimeInterval, ticket: Int, initialLid: LidReading?,
+    private func performStart(duration: TimeInterval, ticket: Int, initial: StartObservation,
                               workdayGeneration: Int?, commandDeadline: ContinuousClock.Instant?) async -> Bool {
         guard session == nil else {
             Log.info("start ignored: session already active")
@@ -2101,15 +2158,16 @@ final class SessionManager {
                 // The refused launch recovery can run now under this lock.
                 reconcileRetry?.cancel()
                 reconcileRetry = nil
-                await performReconcile(initialLid: initialLid)
+                await performReconcile(initial: initial)
             } else {
                 fail(L10n.tr("Another session is on disk. Relaunch Insomnia to resume it."))
             }
             return false
         }
-        let watchForClose = initialLid != .closed
-        if watchForClose { services?.prepareLid(initial: initialLid) }
-        defer { services?.discardPendingLid() }
+        let watchForClose = initial.lid != .closed
+        services?.prepareSession(for: self, brightness: initial.brightness)
+        if watchForClose { services?.prepareLid(initial: initial.lid) }
+        defer { services?.discardPendingSession() }
         // The agent is confirmed loaded before sleep is disabled, so a crash
         // at any later point already has launchd polling the deadline.
         do {
@@ -2213,7 +2271,7 @@ final class SessionManager {
         // action. The observer owns any transition since the request.
         seedLid(physical: watchForClose ? false : clamshell(), previous: .open)
         foreignSleepWarning = nil
-        sleepNotHeld = false
+        lastSleepCheck = .checking
         announcedSleepNotHeld = false
         Log.info("session started until \(SessionMath.formatLocalDateTime(new.endsAt, includeSeconds: true)) (\(Int(requested))s requested)")
         await armDeadline(new.endsAt)
@@ -2507,7 +2565,7 @@ final class SessionManager {
         lidPosition = .open
         lowPowerRetryNeeded = false
         session = nil
-        sleepNotHeld = false
+        lastSleepCheck = .checking
         // The display hold goes with the session, before the restore below
         // waits on any command. A reconcile or a failed start ends here
         // without `end()`, which releases it first otherwise.
@@ -3743,8 +3801,8 @@ final class SessionManager {
     /// moment earlier), and nothing new leaves a pending write alone.
     private func scheduleReassert(display: Float?, keyboard: Float?) {
         guard display != nil || keyboard != nil else { return }
-        let restoredDisplay = display ?? pendingReassert.display
-        let restoredKeyboard = keyboard ?? pendingReassert.keyboard
+        let restoredDisplay = display.map { BrightnessWrite(level: $0) } ?? pendingReassert.display
+        let restoredKeyboard = keyboard.map { BrightnessWrite(level: $0) } ?? pendingReassert.keyboard
         reassertTask?.cancel()
         reassertGeneration &+= 1
         pendingReassert = (restoredDisplay, restoredKeyboard)
@@ -3770,9 +3828,19 @@ final class SessionManager {
         // With the owed edits applied: a restore whose clear the
         // journal has not taken yet is done all the same.
         let journaled = effectiveState
-        if let value = restoredDisplay {
+        if let write = restoredDisplay {
+            let value = write.level
             if journaled.savedDisplayBrightness != nil {
                 Log.info("display restore re-assert skipped: darkened again")
+            } else if services?.hadInput(since: write.uptime) == true, clamshell() == false,
+                      display.builtInIsOnline, !display.isAsleep(),
+                      let level = try? display.readBrightness(),
+                      abs(level - value) > Self.untouchedDisplayTolerance {
+                // Preserve the adjustment on the next close and when Low
+                // Power Mode ends. Its rescaled reading cannot seed a sample.
+                dropDisplayWrite(reason: "display adjusted since the restore")
+                if !state.lowPowerSetByUs { didSettleBrightness?(level, nil) }
+                Log.info("display restore re-assert skipped after input and a brightness change")
             } else {
                 do {
                     try display.setBrightness(value)
@@ -3782,9 +3850,15 @@ final class SessionManager {
                 }
             }
         }
-        if let value = restoredKeyboard {
+        if let write = restoredKeyboard {
+            let value = write.level
             if journaled.savedKeyboardBrightness != nil {
                 Log.info("keyboard restore re-assert skipped: darkened again")
+            } else if services?.hadInput(since: write.uptime) == true, clamshell() == false,
+                      !keyboard.isSuppressedOrDimmed(), let level = try? keyboard.readBrightness(),
+                      abs(level - value) > Self.untouchedDisplayTolerance {
+                didSettleBrightness?(nil, level)
+                Log.info("keyboard restore re-assert skipped after input and a brightness change")
             } else {
                 do {
                     try keyboard.setBrightness(value)
@@ -3826,7 +3900,7 @@ final class SessionManager {
         guard !checkingLaunch else { return }
         checkingLaunch = true
         defer { checkingLaunch = false }
-        let initialLid = initialLidReading()
+        let initial = observeStart(resuming: true)
         // This process removes the record of its own command when that
         // command exits, so a record on disk now was left by an earlier run.
         if store.loadUnfinishedCommand() != nil { earlierCommandCheckOwed = true }
@@ -3835,7 +3909,7 @@ final class SessionManager {
                 self.launchRecoveryPending = false
                 return false
             }
-            await self.performReconcile(initialLid: initialLid)
+            await self.performReconcile(initial: initial)
             return true
         }
         switch result {
@@ -3908,7 +3982,7 @@ final class SessionManager {
         updateConfig { $0.lidCloseDefaultsNotice = nil }
     }
 
-    private func performReconcile(initialLid: LidReading?) async {
+    private func performReconcile(initial: StartObservation) async {
         defer { launchRecoveryPending = false }
         let now = clock()
         keptSessionFile = nil
@@ -3962,7 +4036,7 @@ final class SessionManager {
                 : "reconcile: no session but dirty state, restoring")
             if case .privilegedCommandRunning = await performEnd(reason: .backstop) { return }
         case .live(let saved):
-            await resumeSession(saved, initialLid: initialLid)
+            await resumeSession(saved, initial: initial)
             return
         case .missing:
             // Only output volumes are owed, from an end that found their
@@ -4019,16 +4093,19 @@ final class SessionManager {
         }
     }
 
-    private func resumeSession(_ s: Session, initialLid: LidReading?) async {
+    private func resumeSession(_ s: Session, initial: StartObservation) async {
         // Step 2: valid session. Arm first, then journal, then hold
         // sleep. Any failure ends the session rather than holding sleep
         // with nothing guaranteed to release it.
         ownedSession = s
         session = s
+        lastSleepCheck = .checking
+        announcedSleepNotHeld = false
         let previous = state.lidPosition(for: s.id)
-        let watchForClose = previous == .open && initialLid != .closed
-        if watchForClose { services?.prepareLid(initial: initialLid) }
-        defer { services?.discardPendingLid() }
+        let watchForClose = previous == .open && initial.lid != .closed
+        services?.prepareSession(for: self, brightness: initial.brightness)
+        if watchForClose { services?.prepareLid(initial: initial.lid) }
+        defer { services?.discardPendingSession() }
         do {
             try await backstop.arm()
         } catch {
@@ -4227,7 +4304,7 @@ final class SessionManager {
     /// start or an end. Missing recovery data is repaired separately.
     /// A 0 takes the transaction, which reads again
     /// under the lock and sets the bit again. A set that holds is logged
-    /// and says nothing else; one that fails puts up `sleepNotHeld` and
+    /// and says nothing else. A failure sets the warning and
     /// posts once per session, and the next check tries again.
     ///
     /// Nothing is read or set unless a session holds sleep and nothing is
@@ -4253,8 +4330,8 @@ final class SessionManager {
     /// or a read under the lock that fails. No failure warns when an end,
     /// a quit or the deadline came meanwhile, a failed set included, since
     /// sleep goes back on then.
-    /// A failed first read knows nothing new and changes nothing; only a
-    /// read of 1 or a set that holds takes the warning down.
+    /// A failed first read can report uncertainty but cannot clear a warning.
+    /// A later successful check takes the warning down.
     func checkSleepHeld() async {
         // The 30 s tick in AppServices can arrive while a check waits on the
         // recovery lock. Coalesce all requests during that wait into one
@@ -4305,6 +4382,8 @@ final class SessionManager {
                 return
             }
         } catch {
+            guard !Task.isCancelled, self.session == session, endTicket == ticket, mayHoldSleepAgain else { return }
+            if !sleepWarningActive { lastSleepCheck = .unavailable }
             Log.error(Log.commandFailure("sleep check failed", error))
             return
         }
@@ -4336,7 +4415,9 @@ final class SessionManager {
             do {
                 try await self.sleepGuard.disableSleep()
                 Log.info("sleep check: SleepDisabled set again")
-                self.markSleepHeld()
+                // Keep a previous warning visible until an independent read
+                // confirms that the corrective write held.
+                self.lastSleepCheck = self.sleepWarningActive ? .retrying : .checking
                 self.scheduleSleepRecheck(afterCorrection: true)
             } catch let still as CommandStillRunningError {
                 // The session goes on; the command's exit settles the rest.
@@ -4435,13 +4516,12 @@ final class SessionManager {
     }
 
     private func markSleepHeld() {
-        guard sleepNotHeld else { return }
-        sleepNotHeld = false
-        Log.info("sleep check: SleepDisabled reads 1 again")
+        if sleepWarningActive { Log.info("sleep check: SleepDisabled reads 1 again") }
+        lastSleepCheck = .held
     }
 
     private func reportSleepNotHeld(_ detail: String) {
-        sleepNotHeld = true
+        lastSleepCheck = .failed
         Log.error("sleep check: could not set SleepDisabled again: \(detail)")
         guard !announcedSleepNotHeld else { return }
         announcedSleepNotHeld = true
@@ -4523,7 +4603,11 @@ final class SessionManager {
             // The end time has no redraw to restart.
             if countdownTimer != nil { Log.info("display awake: countdown redraw restarted") }
         }
-        if !asleep { revalidateSessionAndWorkday() }
+        if !asleep { systemDidWake() }
+    }
+
+    func systemDidWake() {
+        revalidateSessionAndWorkday(checkLid: true)
     }
 
     /// Clock, calendar, locale or time-zone change arrived from the system.
@@ -4537,7 +4621,7 @@ final class SessionManager {
         revalidateSessionAndWorkday()
     }
 
-    private func revalidateSessionAndWorkday() {
+    private func revalidateSessionAndWorkday(checkLid: Bool = false) {
         if let reason = invalidSessionEndReason(), let current = session {
             let ticket = endTicket
             Task { @MainActor [weak self] in
@@ -4547,6 +4631,7 @@ final class SessionManager {
             }
             return
         }
+        if checkLid { services?.recheckLid() }
         evaluateWorkdayMode()
     }
 

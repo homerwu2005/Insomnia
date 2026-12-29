@@ -59,12 +59,8 @@ final class LidObserver {
         read().map(counts) ?? lastDelivered
     }
 
-    /// The lid is down, whether it counts as closed or not, and whether its
-    /// display list reads or not: the built-in panel and keyboard are under
-    /// it.
-    var isShut: Bool {
-        read().map { $0 != .open } ?? (displaysUnknown || pending == true || lastDelivered || lastReading == .closedAtDesk)
-    }
+    /// An unknown reading cannot authorize a brightness sample.
+    var isPhysicallyOpen: Bool { read() == .open }
 
     private let read: () -> LidReading?
     private let debounce: TimeInterval
@@ -518,6 +514,7 @@ protocol LidWatching: AnyObject {
     /// `closed`: whether a lid closed at a desk counts as closed to start
     /// with (`LidObserver.seed`).
     func start(closed: Bool)
+    func handleInterest()
     func stop()
 }
 
@@ -528,5 +525,6 @@ extension LidObserver: LidWatching {}
 final class NoopLidWatcher: LidWatching {
     var onChange: ((Bool) -> Void)?
     func start(closed: Bool) {}
+    func handleInterest() {}
     func stop() {}
 }

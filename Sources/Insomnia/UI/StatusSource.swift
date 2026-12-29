@@ -186,42 +186,30 @@ enum StatusLines {
     }
 }
 
-/// The line about sleep, read from the journal
-/// (`RuntimeState.sleepDisabledByUs`) rather than inferred from the presence
-/// of a session. The journal records what Insomnia asked pmset to do; it is
-/// not live proof, so the line never promises the lid is safe to close.
-/// The right-click menu shows `line`; the popover shows only `warning`: a
-/// session that is not holding sleep, or a hold with no session. A session
-/// holding sleep as it should gets no popover row, since the header above
-/// already says the Mac is being kept awake.
-/// Pure so it can be tested.
+/// The menu reports the last observation without making a synchronous power query.
 enum SleepHeldLine {
     struct Line: Equatable {
         let text: String
         let isWarning: Bool
     }
 
-    static func line(sessionActive: Bool, sleepHeld: Bool) -> Line? {
-        switch (sessionActive, sleepHeld) {
-        case (true, true):
-            Line(text: L10n.tr("Sleep held per journal — not verified live"), isWarning: false)
-        case (true, false):
-            Line(text: L10n.tr("Sleep is not held — this session is not keeping the Mac awake"), isWarning: true)
-        case (false, true):
+    static func line(_ status: SessionManager.SleepHoldStatus) -> Line? {
+        switch status {
+        case .inactive: nil
+        case .unrestored:
             Line(text: L10n.tr("Sleep still held with no session"), isWarning: true)
-        case (false, false):
-            nil
-        }
-    }
-
-    static func warning(sessionActive: Bool, sleepHeld: Bool) -> String? {
-        switch (sessionActive, sleepHeld) {
-        case (true, false):
-            L10n.tr("Sleep is not held, so this session is not keeping the Mac awake")
-        case (false, true):
-            L10n.tr("Sleep still held with no session")
-        case (true, true), (false, false):
-            nil
+        case .restoring:
+            Line(text: L10n.tr("Sleep restoration awaiting verification"), isWarning: true)
+        case .checking:
+            Line(text: L10n.tr("Sleep prevention enabled · recheck pending"), isWarning: false)
+        case .held:
+            Line(text: L10n.tr("Sleep prevention confirmed at last check"), isWarning: false)
+        case .unavailable:
+            Line(text: L10n.tr("Sleep status unavailable"), isWarning: true)
+        case .failed:
+            Line(text: L10n.tr("Sleep is not held — this session is not keeping the Mac awake"), isWarning: true)
+        case .retrying:
+            Line(text: L10n.tr("Sleep correction awaiting verification"), isWarning: true)
         }
     }
 }

@@ -97,8 +97,10 @@ file and explains how upgrades replace them.
    OS time zone. It stays on until you stop it or quit;
    automatic starts require a physically open lid. Opening it during the
    window can start a session for the remaining time, even with an
-   external display connected. Insomnia rechecks
-   the lid and schedule while starting. If macOS cannot report the lid
+   external display connected. If a scheduled check catches a brief close,
+   Insomnia checks again after two seconds so a quick reopen can still
+   start today's session. It rechecks the lid and schedule while starting.
+   If macOS cannot report the lid
    state, Insomnia waits 30 seconds before checking again. It only starts
    once the lid is confirmed open. A manual start waiting for the recovery
    lock shows **Session starting**. Use **End session** or double-click
@@ -147,7 +149,9 @@ file and explains how upgrades replace them.
    before retrying. A change already in progress can finish after timeout.
 
    `status` prints one line. A running session shows its deadline and time
-   remaining. Between sessions, Workday mode reports `workday waiting` and
+   remaining. The running app adds a warning if sleep prevention fails,
+   a correction needs verification or the setting cannot be read.
+   Between sessions, Workday mode reports `workday waiting` and
    includes the next scheduled check when available, for example
    `workday waiting until 2026-12-21 07:00`. While an automatic start is
    in progress the CLI reports `workday starting` and the menu shows
@@ -214,11 +218,15 @@ to undo them. The timer keeps counting down while the lid is closed.
 If you close the lid while a manual start is in progress, Insomnia checks
 that it is still closed before acting. The session must start successfully
 and the lid change must pass the two-second confirmation. If you reopen
-and close it again while an earlier restore is waiting, that restore is
-skipped. For immediate protection, lock the screen before closing the lid.
+and close it again, a confirmed close cancels a queued restore.
+Insomnia also checks the lid on wake and on its regular 30-second check
+during a session. These checks can catch a missed notification after a
+delay. For immediate protection, lock the screen before closing the lid.
 
 - **Display and keyboard light go off.** Insomnia saves their brightness
-  first. With sleep turned off, macOS no longer does this by itself.
+  first. Each start takes its own open-lid brightness sample when possible.
+  A recent adjustment can cancel the second brightness write after opening.
+  With sleep turned off, macOS no longer does this by itself.
 - **Apps on the freeze list are frozen.** Freezing sends an app's processes
   `SIGSTOP`, which pauses them until `SIGCONT` on lid open. The list starts
   with Slack, WhatsApp and Discord. Edit Apps in Settings sets each app to
@@ -267,7 +275,10 @@ one-time settings change on upgrade, and how to test lid actions without closing
 Insomnia checks the sleep setting immediately when starting or resuming a
 session. It checks again in the background after five seconds, then every
 30 seconds. If another tool turns sleep back on, Insomnia tries to restore
-the setting. Check the menu for **Sleep is not held** if the problem persists.
+the setting. The menu shows whether a follow-up check is pending, the last
+check succeeded or the setting could not be read. **Sleep is not held**
+means the session is still running but sleep prevention failed. A warning
+stays visible during a corrective retry until a check confirms recovery.
 
 Insomnia writes each change to a **recovery journal**, a file on disk, before
 it makes the change. It saves a resumable session only after the immediate

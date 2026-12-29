@@ -1020,6 +1020,7 @@ final class FakeLidWatcher: LidWatching {
         starts += 1
     }
 
+    func handleInterest() {}
     func stop() { running = false }
 
     func deliver(closed: Bool) {

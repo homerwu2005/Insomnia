@@ -21,6 +21,12 @@ starts. A confirmed close that still applies runs once, including the
 optional screen lock. A failed or cancelled start discards the pending
 event. A resumed session keeps any earlier close recorded for that session.
 
+A system wake, a display wake and the existing 30-second session timer
+also sample the lid. If macOS missed a notification or returned the old
+position, the new reading follows the same two-second confirmation as a
+hinge event. Repeated checks of an unchanged position do nothing. A check
+queued by an earlier session cannot run actions in the next one.
+
 If you reopen and quickly close the lid again, the newer confirmed change
 supersedes any queued restore. Insomnia checks again after acquiring the
 recovery lock, before waking the display, changing audio, resuming apps
@@ -54,7 +60,11 @@ close.
 
 Workday mode checks the physical hinge independently. A physical open
 during the workday can start a waiting session even if the external
-display has stayed connected throughout.
+display has stayed connected throughout. If a check inside the window
+finds the lid closed, Insomnia checks once more after two seconds. This
+covers a close and reopen too short to deliver a separate open event.
+A lid still closed then waits for a physical open or the next scheduled
+start. An unreadable hinge keeps the existing 30-second retry policy.
 
 If the lid state is unknown when a session resumes, the app preserves
 pending lid actions. The first confirmed open triggers their undo even
@@ -97,12 +107,18 @@ set by hand, also after a relaunch or a restart. It cannot tell that zero
 from one auto-brightness left under a closing lid, so the saved level stays
 undecided, with nothing written, until you raise the display above zero. If Insomnia cannot record that it saw the display lit, or that the
 saved level is settled, Quit waits until it can.
-The display comes back to the brightness sampled while the lid was open, not
-the reading at the moment of closing (auto-brightness has already dimmed the
-panel under the closing lid by then, and Low Power Mode rescales it), and if
-Insomnia's own Low Power Mode was on while the lid was closed the value is
-written once more when the mode ends. If Insomnia is not running when you open
-the lid, press the brightness-up key.
+The display returns to its last trusted open-lid brightness. Each start or
+resume takes a fresh sample when possible, before waiting for the recovery
+lock. An ended session or failed start cannot supply that sample. A saved
+restore still takes priority. If Insomnia enabled Low Power Mode, the panel
+may need another write when that mode ends.
+
+After opening, macOS can override the first restore, so Insomnia normally
+repeats it after two seconds. It checks each light separately. Recent input
+after the restore and a substantial change on an awake, open device suggest
+a manual adjustment. Insomnia then skips that device's second write. This
+uses elapsed idle time only and cannot tell exactly which control you used.
+If Insomnia is not running when you open the lid, press the brightness-up key.
 
 ## Lock the screen
 

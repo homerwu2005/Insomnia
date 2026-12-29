@@ -23,6 +23,25 @@ final class BrightnessSamplerTests: XCTestCase {
         return BrightnessSampler(display: display, keyboard: keyboard, idleSeconds: { idle.value }, clock: { t0 })
     }
 
+    func testRequestSampleStaysLocalAndRespectsHoldsDiscoveredUnderTheLock() {
+        let s = make()
+        s.record(display: 0.9, keyboard: 0.8)
+        let request = s.readTrusted()
+        XCTAssertEqual(s.last?.display, 0.9)
+        XCTAssertEqual(s.last?.keyboard, 0.8)
+        s.displayHeld = { true }
+        s.reset(initial: request)
+        XCTAssertNil(s.last?.display)
+        XCTAssertEqual(s.last?.keyboard, 0.5)
+        s.displayHeld = { false }
+        s.keyboardHeld = { true }
+        s.reset(initial: request)
+        XCTAssertEqual(s.last?.display, 0.7)
+        XCTAssertNil(s.last?.keyboard)
+        s.reset()
+        XCTAssertNil(s.last)
+    }
+
     func testRecentInputAwakeAndUnsuppressedIsTrusted() {
         let s = make()
         XCTAssertTrue(s.displayReadIsTrusted)

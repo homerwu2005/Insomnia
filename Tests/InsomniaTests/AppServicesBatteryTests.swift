@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Insomnia
 
@@ -20,7 +21,9 @@ final class AppServicesBatteryTests: XCTestCase {
         reads: Reads,
         lid: LidObserver = LidObserver(read: { .open }, register: { true }),
         locker: FakeScreenLocker = FakeScreenLocker(),
-        waits: HeldLockWaits = HeldLockWaits()
+        waits: HeldLockWaits = HeldLockWaits(),
+        idle: @escaping @Sendable () -> Double = { 0 },
+        reassertDelay: Duration = .seconds(3600)
     ) -> (AppServices, PowerMonitor, SessionManager) {
         let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .seconds(3600), makeSource: { _ in nil })
         let freezer = FakeFreezer(
@@ -35,7 +38,7 @@ final class AppServicesBatteryTests: XCTestCase {
             display: h.display,
             keyboard: h.keyboard,
             browser: BrowserThrottle(readArgs: { _ in "" }, processes: FakeBrowserProcesses(pids: [])),
-            idleSeconds: { 0 },
+            idleSeconds: idle,
             lid: lid,
             screenLock: locker,
             freezer: freezer,
@@ -43,7 +46,8 @@ final class AppServicesBatteryTests: XCTestCase {
             lidSimulationEnabled: false,
             powerMonitor: monitor
         )
-        let manager = h.makeManager(lockTimeout: 0.05, acquireRecoveryLock: { try await waits.acquire($0, timeout: $1) })
+        let manager = h.makeManager(lockTimeout: 0.05, acquireRecoveryLock: { try await waits.acquire($0, timeout: $1) },
+                                    reassertDelay: reassertDelay)
         return (services, monitor, manager)
     }
 
@@ -62,6 +66,98 @@ final class AppServicesBatteryTests: XCTestCase {
         manager.config.lockScreenOnLidClose = true
         manager.config.muteOnLidClose = true
         manager.config.freezeList = ["com.example.chat"]
+    }
+
+    func testMissedEventsUseTheSameDebounceOnPeriodicCheckAndWake() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let locker = FakeScreenLocker()
+        let lid = LidObserver(read: { h.clamshell.closed == true ? .closed : .open },
+                              debounce: 0.04, register: { true })
+        let (services, _, m) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker)
+        configureLid(m, services: services)
+        defer { services.stop() }
+        let center = NotificationCenter()
+        let observer = DisplaySleepObserver(center: center, asleepNow: { false }, onSystemWake: {
+            m.systemDidWake()
+        }) { m.displaysAsleepChanged($0) }
+        defer { withExtendedLifetime(observer) {} }
+        await m.reconcile()
+        XCTAssertEqual(h.display.reads, 0, "an idle launch needs no brightness sampling")
+        await m.start(duration: 3600)
+        let session = try XCTUnwrap(m.session)
+        h.clamshell.closed = true
+        services.refreshInstant()
+        XCTAssertTrue(services.status.lidClosed)
+        XCTAssertEqual(locker.calls, 0, "a menu reading cannot substitute for a confirmed change")
+        await services.periodicCheck(for: session)
+        XCTAssertEqual(locker.calls, 0)
+        h.clamshell.closed = false
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(85))
+        XCTAssertEqual(locker.calls, 0, "a wake during the flap cancels the candidate")
+
+        // The earlier closed menu snapshot must not suppress open-lid sampling.
+        h.display.brightness = 0.4
+        await services.periodicCheck(for: session)
+        h.clamshell.closed = true
+        h.display.brightness = 0.1
+        await services.periodicCheck(for: session)
+        await waitUntil("missed close") { m.lidTakenAsClosed }
+        XCTAssertEqual(m.state.savedDisplayBrightness, 0.4)
+        XCTAssertEqual(locker.calls, 1)
+        XCTAssertTrue(h.audio.muted)
+        XCTAssertEqual(h.procs.stoppedNow, [100])
+        await services.periodicCheck(for: session)
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        h.clamshell.closed = false
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        await waitUntil("system wake without a display wake must undo the close") { !m.lidTakenAsClosed }
+        XCTAssertTrue(m.displaysAsleep)
+        XCTAssertFalse(h.audio.muted)
+        XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+        XCTAssertEqual(locker.calls, 1)
+        await m.end(reason: .user)
+
+        await m.start(duration: 3600)
+        h.clamshell.closed = true
+        let calls = h.guardFake.calls
+        await services.periodicCheck(for: session)
+        try await Task.sleep(for: .milliseconds(85))
+        XCTAssertEqual(h.guardFake.calls, calls)
+        XCTAssertFalse(m.lidTakenAsClosed)
+        XCTAssertEqual(locker.calls, 1, "a queued tick belongs to the old session")
+        await m.end(reason: .user)
+    }
+
+    func testPeriodicCorrectionKeepsDisplayLossHistoryAcrossUnknownSamples() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        h.clamshell.closed = true
+        h.clamshell.atDesk = true
+        h.display.builtInIsOnline = false
+        let locker = FakeScreenLocker()
+        let lid = LidObserver(read: {
+            LidObserver.reading(closed: h.clamshell.closed, externalDisplay: h.clamshell.externalDisplay)
+        }, debounce: 0.02, register: { true })
+        let (services, _, m) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, locker: locker)
+        configureLid(m, services: services)
+        defer { services.stop() }
+        await m.start(duration: 3600)
+        let session = try XCTUnwrap(m.session)
+        h.clamshell.atDesk = false
+        h.clamshell.displayListFails = true
+        await services.periodicCheck(for: session)
+        XCTAssertEqual(locker.calls, 0)
+        h.clamshell.displayListFails = false
+        await waitUntil("unknown display list must retry") { m.lidPosition == .displayLoss }
+        XCTAssertEqual(locker.calls, 1)
+        h.clamshell.atDesk = true
+        await services.periodicCheck(for: session)
+        await waitUntil("display return should reopen at desk") { m.lidPosition == .open }
+        XCTAssertFalse(h.audio.muted)
+        XCTAssertEqual(locker.calls, 1)
+        await m.end(reason: .user)
     }
 
     func testCloseDuringStartOrResumeIsDeliveredOnceAfterCommit() async throws {
@@ -112,6 +208,100 @@ final class AppServicesBatteryTests: XCTestCase {
             XCTAssertTrue(h.procs.stoppedNow.isEmpty)
             XCTAssertEqual(locker.calls, 1)
             await manager.end(reason: .user)
+        }
+    }
+
+    func testCloseWhileWaitingForLockUsesOnlyThisRequestsBrightness() async throws {
+        for trusted in [true, false] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let waits = HeldLockWaits()
+            let lid = LidObserver(read: { h.clamshell.closed == true ? .closed : .open },
+                                  debounce: 0.01, register: { true })
+            let (services, _, m) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid, waits: waits)
+            configureLid(m, services: services)
+            defer { services.stop() }
+            h.display.brightness = 0.8
+            h.keyboard.brightness = 0.7
+            await m.start(duration: 3600)
+            await m.end(reason: .user)
+
+            // A failed attempt must not supply either device's next level.
+            h.display.brightness = 0.6
+            h.keyboard.brightness = 0.6
+            h.guardFake.throwOn = ["disablesleep 1"]
+            await m.start(duration: 3600)
+            XCTAssertFalse(m.isActive)
+            h.guardFake.throwOn = []
+
+            h.display.asleep = !trusted
+            h.keyboard.suppressedOrDimmed = !trusted
+            h.display.brightness = 0.3
+            h.keyboard.brightness = 0.4
+            let gate = AsyncGate()
+            waits.holdNext(until: gate, then: .take)
+            let start = Task { await m.start(duration: 3600) }
+            await gate.waitUntilStarted()
+            h.clamshell.closed = true
+            h.display.brightness = 0.12
+            h.keyboard.brightness = 0.15
+            h.keyboard.suppressedOrDimmed = true
+            await gate.open()
+            await start.value
+            await waitUntil("new session did not close") { m.lidTakenAsClosed }
+            let journal = try XCTUnwrap(try h.store.loadState())
+            XCTAssertEqual(journal.savedDisplayBrightness, trusted ? 0.3 : 0.12)
+            XCTAssertEqual(journal.savedKeyboardBrightness, trusted ? 0.4 : nil,
+                           "a suppressed keyboard without a fresh sample is left alone")
+            h.clamshell.closed = false
+            h.display.asleep = false
+            h.keyboard.suppressedOrDimmed = false
+            lid.handleInterest()
+            await waitUntil("new session did not restore") { !m.lidTakenAsClosed }
+            XCTAssertEqual(h.display.brightness, trusted ? 0.3 : 0.12)
+            XCTAssertEqual(h.keyboard.brightness, trusted ? 0.4 : 0.15)
+            await m.end(reason: .user)
+        }
+    }
+
+    func testDelayedWriteProtectsOnlyTheAdjustedDeviceAndSeedsTheNextClose() async throws {
+        for device in ["display", "keyboard", "powerd", "drift"] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let lid = LidObserver(read: { h.clamshell.closed == true ? .closed : .open },
+                                  debounce: 0.01, register: { true })
+            let idle = Locked<Double>(5)
+            let (services, _, m) = makeServices(h: h, reads: Reads((.percent(80), false)), lid: lid,
+                                               idle: { idle.value }, reassertDelay: .milliseconds(150))
+            configureLid(m, services: services)
+            defer { services.stop() }
+            await m.start(duration: 3600)
+            h.clamshell.closed = true
+            lid.handleInterest()
+            await waitUntil("close") { m.lidTakenAsClosed }
+            h.clamshell.closed = false
+            lid.handleInterest()
+            await waitUntil("open") { !m.lidTakenAsClosed }
+            XCTAssertEqual(h.display.sets, [0, 0.7])
+            XCTAssertEqual(h.keyboard.sets, [0, 0.5])
+            idle.value = device == "powerd" ? 60 : 0
+            h.display.brightness = device == "keyboard" ? 0.7 : (device == "drift" ? 0.68 : 0.3)
+            h.keyboard.brightness = device == "keyboard" ? 0.2 : 0.5
+            await waitUntil("second write for unchanged device") {
+                device == "keyboard" ? h.display.sets.count == 3 : h.keyboard.sets.count == 3
+            }
+            XCTAssertEqual(h.display.brightness, device == "display" ? 0.3 : 0.7, device)
+            XCTAssertEqual(h.keyboard.brightness, device == "keyboard" ? 0.2 : 0.5, device)
+
+            h.clamshell.closed = true
+            h.display.brightness = 0.1
+            h.keyboard.suppressedOrDimmed = true
+            h.keyboard.brightness = 0.1
+            lid.handleInterest()
+            await waitUntil("second close") { m.lidTakenAsClosed }
+            XCTAssertEqual(m.state.savedDisplayBrightness, device == "display" ? 0.3 : 0.7, device)
+            XCTAssertEqual(m.state.savedKeyboardBrightness, device == "keyboard" ? 0.2 : 0.5, device)
+            await m.end(reason: .user)
         }
     }
 

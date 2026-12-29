@@ -52,18 +52,18 @@ final class UIStatusTests: XCTestCase {
 
     func testSleepHeldLine() {
         XCTAssertEqual(
-            SleepHeldLine.line(sessionActive: true, sleepHeld: true),
-            SleepHeldLine.Line(text: "Sleep held per journal \u{2014} not verified live", isWarning: false)
+            SleepHeldLine.line(.held),
+            SleepHeldLine.Line(text: "Sleep prevention confirmed at last check", isWarning: false)
         )
         XCTAssertEqual(
-            SleepHeldLine.line(sessionActive: true, sleepHeld: false),
+            SleepHeldLine.line(.failed),
             SleepHeldLine.Line(text: "Sleep is not held \u{2014} this session is not keeping the Mac awake", isWarning: true)
         )
         XCTAssertEqual(
-            SleepHeldLine.line(sessionActive: false, sleepHeld: true),
+            SleepHeldLine.line(.unrestored),
             SleepHeldLine.Line(text: "Sleep still held with no session", isWarning: true)
         )
-        XCTAssertNil(SleepHeldLine.line(sessionActive: false, sleepHeld: false))
+        XCTAssertNil(SleepHeldLine.line(.inactive))
     }
 
     func testMachineAndNetworkLines() {
@@ -97,7 +97,7 @@ final class UIStatusTests: XCTestCase {
     func testThrottleWarning() {
         func line(_ names: [String]) -> String? {
             let browsers = names.map { ThrottledBrowser(bundleId: "test.\($0)", name: $0) }
-            return StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil,
+            return StatusMenu.items(phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil,
                                     throttledBrowsers: browsers, error: nil)
                 .first { $0.kind == .warning }?.title
         }
@@ -108,7 +108,7 @@ final class UIStatusTests: XCTestCase {
     }
 
     func testIdleMenuIsJustStartSettingsAndQuitWithNoLeadingSeparator() {
-        let items = StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil,
+        let items = StatusMenu.items(phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil,
                                      throttledBrowsers: [], error: "")
         XCTAssertEqual(items, [
             StatusMenu.Item(title: StatusMenu.startSessionTitle, kind: .startSession),
@@ -120,13 +120,13 @@ final class UIStatusTests: XCTestCase {
     func testRunningMenuCarriesCountdownThenStatusThenActions() {
         let chrome = ThrottledBrowser(bundleId: "com.google.Chrome", name: "Chrome")
         let items = StatusMenu.items(
-            phase: .running, sleepHeld: true, machine: "Lid: closed · 82%",
+            phase: .running, sleepStatus: .held, machine: "Lid: closed · 82%",
             network: "Network available", actions: "3 apps frozen",
             throttledBrowsers: [chrome], error: nil, remaining: "2h 14m"
         )
         XCTAssertEqual(items, [
             StatusMenu.Item(title: StatusMenu.countdownLine("2h 14m"), kind: .info),
-            StatusMenu.Item(title: "Sleep held per journal \u{2014} not verified live", kind: .info),
+            StatusMenu.Item(title: "Sleep prevention confirmed at last check", kind: .info),
             StatusMenu.Item(title: "Lid: closed · 82%", kind: .info),
             StatusMenu.Item(title: "Network available", kind: .info),
             StatusMenu.Item(title: "3 apps frozen", kind: .info),
@@ -142,7 +142,7 @@ final class UIStatusTests: XCTestCase {
     func testCountdownLineIsTheOnlyTimeLineInTheMenu() {
         XCTAssertEqual(StatusMenu.countdownLine("2h 14m"), "Countdown: 2h 14m")
         let items = StatusMenu.items(
-            phase: .idle, sleepHeld: false, machine: nil, actions: nil,
+            phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil,
             throttledBrowsers: [], error: nil, remaining: "2h 14m"
         )
         XCTAssertFalse(items.contains { $0.title.hasPrefix("Countdown:") })

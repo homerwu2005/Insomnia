@@ -366,10 +366,9 @@ final class StatusItemController: NSObject {
         let phase = manager.sessionPhase
         return StatusMenu.items(
             phase: phase,
-            verifyingSleep: manager.state.sleepRestorePendingVerification,
             workdayModeEnabled: manager.workdayModeEnabled,
             workdayStatus: phase == .idle || phase == .running ? Self.workdayStatus(manager: manager, now: now) : nil,
-            sleepHeld: manager.state.sleepDisabledByUs,
+            sleepStatus: manager.sleepHoldStatus,
             machine: StatusLines.machine(
                 lidClosed: status.lidClosed,
                 watts: status.instantWatts(),

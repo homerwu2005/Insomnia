@@ -136,6 +136,23 @@ final class AppServices {
         status.refresher = { [weak self] in await self?.refreshOnDemand() }
     }
 
+    func hadInput(since uptime: TimeInterval) -> Bool {
+        sampler.hadInput(since: uptime)
+    }
+
+    func brightnessAtRequest() -> BrightnessSample? {
+        guard !running else { return nil }
+        return sampler.readTrusted()
+    }
+
+    /// Start with this request's readings only. Follow restoration before
+    /// activation so an undo during recovery supersedes the initial sample.
+    func prepareSession(for manager: SessionManager, brightness: BrightnessSample?) {
+        guard !running else { return }
+        sampler.follow(manager)
+        sampler.reset(initial: brightness)
+    }
+
     /// Only the hinge observer runs before publication. No lock, mute,
     /// freeze or power action is dispatched until start(for:) takes over.
     func prepareLid(initial: LidReading?) {
@@ -143,8 +160,10 @@ final class AppServices {
         lid.prepareForSession(initial: initial)
     }
 
-    func discardPendingLid() {
-        if !running { lid.stop() }
+    func discardPendingSession() {
+        guard !running else { return }
+        lid.stop()
+        sampler.reset()
     }
 
     /// Called by SessionManager once a session is active.
@@ -181,11 +200,10 @@ final class AppServices {
         sampleBrightnessIfLidOpen()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + Self.sampleInterval, repeating: Self.sampleInterval, leeway: Self.sampleLeeway)
-        // The same tick checks that sleep is still off (`checkSleepHeld`).
+        let session = manager.session
         timer.setEventHandler { [weak self] in
             Task { @MainActor in
-                self?.sampleBrightnessIfLidOpen()
-                await self?.manager?.checkSleepHeld()
+                if let session { await self?.periodicCheck(for: session) }
             }
         }
         sampleTimer = timer
@@ -206,9 +224,26 @@ final class AppServices {
         syncState()
     }
 
+    /// A queued tick can outlive its timer. Never let it sample a new session.
+    func periodicCheck(for session: Session) async {
+        guard running, let manager, manager.session == session else { return }
+        recheckLid()
+        sampleBrightnessIfLidOpen()
+        await manager.checkSleepHeld()
+    }
+
+    /// Repair a missing notification through the original observer. Its
+    /// debounce, display history and delivery rules apply to every source.
+    func recheckLid() {
+        guard running, manager?.canApplySessionActions == true, !simulatedLidEvent else { return }
+        lid.handleInterest()
+    }
+
     func stop() {
         guard running else { return }
         running = false
+        sampler.reset()
+        manager?.didSettleBrightness = nil
         lid.stop()
         lid.onChange = nil
         lastLidEvent = false
@@ -473,7 +508,7 @@ final class AppServices {
     /// lid closed at a desk that counts as open. The sampler itself skips
     /// anything not trustworthy at that moment.
     private func sampleBrightnessIfLidOpen() {
-        guard running, !status.lidClosed, !lid.isShut else { return }
+        guard running, !lastLidEvent, lid.isPhysicallyOpen else { return }
         sampler.sample()
     }
 

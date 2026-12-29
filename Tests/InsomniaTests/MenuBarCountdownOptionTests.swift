@@ -16,7 +16,7 @@ final class MenuBarCountdownOptionTests: XCTestCase {
     func testTheMenuNamesTheCountdownLine() {
         let items = StatusMenu.items(
             phase: .running,
-            sleepHeld: true,
+            sleepStatus: .held,
             machine: "Lid: open · 82%",
             actions: nil,
             throttledBrowsers: [],

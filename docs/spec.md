@@ -128,6 +128,11 @@ recovery; newly written journals use `frozenProcesses`.
   An end invalidates queued starts and callbacks from the old session.
   A one-shot Workday check clears its scheduled date before evaluating
   the window so a clock step can rearm the same 07:00.
+  A closed hinge during the window schedules one confirmation after the
+  two-second debounce. It covers a brief close that yields no open event,
+  including a close that cancelled an automatic start. The menu and CLI
+  show Workday waiting in the meantime. This check does not consume a
+  retry attempt and stopping Workday invalidates the callback.
   An unreadable lid state during the window schedules another check.
   Failed starts and unknown lid readings share up to 20 short retries
   spaced 30 seconds apart. After exhaustion the next timed check is the
@@ -181,9 +186,11 @@ recovery; newly written journals use `frozenProcesses`.
   and shows "Sleep is not held" in the status menu; the next check
   tries again. So does a read of 0 that the check cannot follow with a
   set, because the session lock is busy or the read under it fails. Only
-  a read of 1 or a set that holds takes the row down. The right-click
-  menu's sleep line still comes from the journal and says it is not
-  verified live.
+  a successful independent read of 1 clears an existing warning.
+  The menu distinguishes a pending check, last confirmed hold, unavailable
+  reading, failed hold and correction awaiting confirmation. The running
+  app appends the corresponding warnings to CLI status. The journal's
+  sleep claim remains available for undo regardless of verification.
 - Session end (timer, End session, Quit, battery floor, thermal critical):
   `sudo pmset -a disablesleep 0`, undo every RuntimeState entry, delete
   session, notify. Clear the sleep claim only after `pmset -g` reports
@@ -320,6 +327,9 @@ recovery; newly written journals use `frozenProcesses`.
 - IOKit interest notification on `IOPMrootDomain` for `AppleClamshellState`.
   Register before checking the caller’s initial state. On registration
   failure warn once, continue sampling and retry every two seconds.
+  During a session, system wake, display wake and the 30-second power
+  check also feed the same observer so a missed change can be recovered.
+  A stale timer callback is ignored after the session changes.
 - Debounce for two seconds. A missing lid sample at startup, on an event
   or at confirmation preserves the last delivered state and any pending
   candidate. Retry without waiting for another event. Once a hinge is
@@ -561,7 +571,7 @@ above. A launch or
 re-read with no session whose write fails is ended as for a dirty journal,
 so the agent is armed for it, or the app keeps it while the flag is still
 owed. A write whose clear is owed is done all the same: the second write
-2 s later still goes out, and a display written under Insomnia's Low Power
+2 s later is still scheduled, and a display written under Insomnia's Low Power
 Mode still owes its write after the mode, as the clear would have
 journaled. A lid close that can read the device clears the flag too: it
 keeps the earlier saved value while the device reads 0, and saves the new
@@ -722,6 +732,10 @@ reads the idle-dim value) or the keyboard backlight is neither suppressed by
 display sleep (it reads 0) nor idle-dimmed, and the app keeps the last trusted
 reading of each, sampled every 30 s with the lid open, at start, 3 s after
 each lid open, and just before Insomnia switches Low Power Mode on itself.
+The request for a start or resume carries its own open-lid sample through
+the recovery lock wait. Check each device against the loaded journal before
+accepting that sample. Keep any restore performed during startup. Discard
+the sample on failure or end. An unknown hinge cannot authorize a sample.
 The display at the close event is never the user's value when it can be
 avoided: the lid coming down covers the ambient light sensor and
 auto-brightness has already pulled the panel down by the time the close is
@@ -778,8 +792,13 @@ more 2 s later, because powerd re-applies its own remembered brightness
 asynchronously after the wake and can override the first write; that second
 write is canceled if another current lid close starts in the meantime, even
 when an already-zero keyboard creates no new journal entry, and superseded
-by any newer restore. A display restore
-written while Insomnia's own Low Power Mode was on is journaled as
+by any newer restore. Each device keeps its own write time on the uptime
+clock. Skip its second write when the physical lid is open, the device is
+awake and readable, the level moved by more than 0.05 and there has been
+input since the write within the last 30 s. This is a heuristic. With no
+new input, a change by powerd still gets the corrective write. An accepted
+adjustment updates the sample except for a panel under Low Power Mode.
+A display restore written while Insomnia's own Low Power Mode was on is journaled as
 `displayRestoredUnderLowPower` and written once more, then re-asserted the
 same way, right after Insomnia switches the mode off (lid open, charger,
 thermal recovery or session end), because the mode's end rescales the panel
@@ -1555,7 +1574,7 @@ short crossfades. Rendering uses the system font and no custom images.
 
 | input | mechanism | cost between events |
 |---|---|---|
-| lid | IOKit interest notification | none during normal operation, with retries for unavailable samples or registration |
+| lid | IOKit, display changes, system and display wake, shared session timer | one check per 30 s during a session, plus retries for unavailable samples or registration |
 | battery % | IOPS run loop source | none |
 | battery unreadable or subscription unavailable | re-read and restore the subscription as needed | one wake per 30 s while active and affected |
 | thermal | `ProcessInfo` notification | none |

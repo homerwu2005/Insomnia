@@ -18,10 +18,15 @@ final class DisplaySleepObserver {
     init(
         center: NotificationCenter = NSWorkspace.shared.notificationCenter,
         asleepNow: () -> Bool = DisplaySleepObserver.displaysAsleepNow,
+        onSystemWake: @escaping @MainActor () -> Void = {},
         onChange: @escaping @MainActor (_ asleep: Bool) -> Void
     ) {
         self.center = center
         onChange(asleepNow())
+        // A system wake need not light the displays.
+        tokens.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { onSystemWake() }
+        })
         for (name, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
             tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { onChange(asleep) }

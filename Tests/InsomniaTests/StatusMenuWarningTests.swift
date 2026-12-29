@@ -16,7 +16,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testForeignSleepLineIsShownBesideTheLastError() {
         let items = StatusMenu.items(
             phase: .idle,
-            sleepHeld: false,
+            sleepStatus: .inactive,
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
@@ -31,7 +31,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testLidWarningsSurviveJournalErrorsAndDoNotRepeat() {
         for error in ["lock failed", "journal failed"] {
             let items = StatusMenu.items(
-                phase: .idle, sleepHeld: false, machine: nil, actions: nil,
+                phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil,
                 throttledBrowsers: [], error: error,
                 lidWarnings: ["lock failed", "monitor unavailable"])
             let warnings = items.filter { $0.kind == .warning }
@@ -68,7 +68,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testForeignSleepLineAloneIsAWarning() {
         let items = StatusMenu.items(
             phase: .idle,
-            sleepHeld: false,
+            sleepStatus: .inactive,
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
@@ -82,7 +82,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testErrorAndForeignSleepLinesKeepTheirOrder() {
         let items = StatusMenu.items(
             phase: .idle,
-            sleepHeld: false,
+            sleepStatus: .inactive,
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
@@ -99,7 +99,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testBlankForeignSleepLineIsDropped() {
         let items = StatusMenu.items(
             phase: .idle,
-            sleepHeld: false,
+            sleepStatus: .inactive,
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
@@ -115,7 +115,7 @@ final class StatusMenuWarningTests: XCTestCase {
         let command = "`/usr/bin/sudo -n /usr/bin/pmset lowpowermode 1` (pid 4242) did not stop on SIGTERM; Insomnia holds the recovery lock and will not quit until it exits (sudo kill 4242 to stop it by hand)"
         let items = StatusMenu.items(
             phase: .idle,
-            sleepHeld: false,
+            sleepStatus: .inactive,
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
@@ -128,7 +128,7 @@ final class StatusMenuWarningTests: XCTestCase {
 
         let afterExit = StatusMenu.items(
             phase: .idle,
-            sleepHeld: false,
+            sleepStatus: .inactive,
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
@@ -144,7 +144,7 @@ final class StatusMenuWarningTests: XCTestCase {
     /// NSMenu only; nothing is shown.
     func testTheRelaunchEntryCarriesTheBundleIDAndName() {
         let arc = ThrottledBrowser(bundleId: "company.thebrowser.Browser", name: "Arc")
-        let items = StatusMenu.items(phase: .running, sleepHeld: true, machine: nil, actions: nil, throttledBrowsers: [arc], error: nil)
+        let items = StatusMenu.items(phase: .running, sleepStatus: .held, machine: nil, actions: nil, throttledBrowsers: [arc], error: nil)
         let menu = StatusMenu.menu(
             items,
             target: nil,
@@ -166,7 +166,7 @@ final class StatusMenuWarningTests: XCTestCase {
     func testEachWaitingOutputHasALineAndAStopWaitingItem() {
         let headset = SavedAudioOutput(deviceUID: "usb-headset", name: "USB Headset", volume: 0.3, muted: false, saveID: "save-2")
         let unnamed = SavedAudioOutput(deviceUID: "70-8C-F2:output", name: nil, volume: 0.5, muted: false, saveID: nil)
-        let items = StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], error: nil, outputsWaiting: [headset, unnamed])
+        let items = StatusMenu.items(phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil, throttledBrowsers: [], error: nil, outputsWaiting: [headset, unnamed])
         XCTAssertEqual(Array(items.prefix(4)), [
             StatusMenu.Item(title: "\u{26A0} USB Headset is still muted from a lid close; Insomnia restores it when it reconnects", kind: .warning),
             StatusMenu.Item(title: "Stop waiting for USB Headset", kind: .stopWaitingForOutput(headset)),
@@ -196,7 +196,7 @@ final class StatusMenuWarningTests: XCTestCase {
         let arc = ThrottledBrowser(bundleId: "company.thebrowser.Browser", name: "Arc")
         let problem = "Arc did not quit within 10 s, so nothing was relaunched."
         let other = "Chrome quit but could not be relaunched. Open it yourself."
-        let items = StatusMenu.items(phase: .running, sleepHeld: true, machine: nil, actions: nil, throttledBrowsers: [arc], relaunchProblems: [problem, other], error: "restore failed")
+        let items = StatusMenu.items(phase: .running, sleepStatus: .held, machine: nil, actions: nil, throttledBrowsers: [arc], relaunchProblems: [problem, other], error: "restore failed")
         let throttle = try XCTUnwrap(StatusLines.throttleWarning(["Arc"]))
         XCTAssertEqual(items.map(\.title).filter { $0.contains("Arc") || $0.contains("Chrome") || $0.contains("restore") }, [
             "\u{26A0} \(throttle)",
@@ -206,19 +206,19 @@ final class StatusMenuWarningTests: XCTestCase {
             "\u{26A0} restore failed",
         ])
 
-        let closed = StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], relaunchProblems: [problem], error: nil)
+        let closed = StatusMenu.items(phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil, throttledBrowsers: [], relaunchProblems: [problem], error: nil)
         XCTAssertEqual(closed.filter { $0.kind == .warning }.map(\.title), ["\u{26A0} \(problem)"])
     }
 
     func testTheMenuShowsTheCountdownWhileASessionIsActive() {
-        let items = StatusMenu.items(phase: .running, sleepHeld: true, machine: nil, actions: nil, throttledBrowsers: [], error: nil, remaining: "2h 14m")
+        let items = StatusMenu.items(phase: .running, sleepStatus: .held, machine: nil, actions: nil, throttledBrowsers: [], error: nil, remaining: "2h 14m")
         XCTAssertEqual(items.map(\.kind), [.info, .info, .separator, .endSession, .settings, .quit])
         XCTAssertEqual(items[0].title, "Countdown: 2h 14m")
-        XCTAssertEqual(items[1].title, "Sleep held per journal \u{2014} not verified live")
+        XCTAssertEqual(items[1].title, "Sleep prevention confirmed at last check")
     }
 
     func testTheMenuHasNoCountdownLineWithoutASession() {
-        let items = StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], error: nil, remaining: "2h 14m")
+        let items = StatusMenu.items(phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil, throttledBrowsers: [], error: nil, remaining: "2h 14m")
         XCTAssertEqual(items.map(\.kind), [.startSession, .settings, .quit])
         XCTAssertFalse(items.contains { $0.title.hasPrefix("Countdown:") })
     }
@@ -226,7 +226,7 @@ final class StatusMenuWarningTests: XCTestCase {
     /// The idle menu's Start and the running menu's End are both live
     /// actions, wired to the selectors the controller passes in.
     func testTheMenuWiresStartAndEndActions() {
-        let idle = StatusMenu.items(phase: .idle, sleepHeld: false, machine: nil, actions: nil,
+        let idle = StatusMenu.items(phase: .idle, sleepStatus: .inactive, machine: nil, actions: nil,
                                     throttledBrowsers: [], error: nil)
         let idleMenu = StatusMenu.menu(
             idle, target: nil,
@@ -240,7 +240,7 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(start?.action, NSSelectorFromString("testAction"))
         XCTAssertEqual(start?.isEnabled, true)
 
-        let running = StatusMenu.items(phase: .running, sleepHeld: false, machine: nil, actions: nil,
+        let running = StatusMenu.items(phase: .running, sleepStatus: .failed, machine: nil, actions: nil,
                                        throttledBrowsers: [], error: nil)
         let runningMenu = StatusMenu.menu(
             running, target: nil,

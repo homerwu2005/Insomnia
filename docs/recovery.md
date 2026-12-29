@@ -36,6 +36,17 @@ shows **Sleep is not held** and Insomnia requests a notification once per
 session. Regular 30-second checks continue. A failed background read alone
 cannot authorize a write or clear a warning.
 
+The journal records which setting Insomnia owes the user on exit. The
+running app keeps the verification result separately for each session.
+The menu distinguishes an enabled setting awaiting its first recheck
+from a hold confirmed at the last check. Opening the menu does not run a
+power command. A failed first read shows **Sleep status unavailable** unless
+a known failure already takes precedence. After an earlier failure, an
+immediate successful correction changes the warning to **Sleep correction
+awaiting verification**. The next successful independent check clears it.
+The running app also includes these warnings in the single-line CLI status.
+A CLI reading only the saved session has no live verification result.
+
 | Records under the lock | Recovery decision |
 |---|---|
 | No session, no pending entries | Idle |

@@ -65,6 +65,13 @@ final class BrightnessSampler {
         self.maxIdle = maxIdle
     }
 
+    /// Only the elapsed idle time is used. Uptime keeps a clock correction
+    /// from making input before the restore look like a later adjustment.
+    func hadInput(since uptime: TimeInterval) -> Bool {
+        let idle = idleSeconds()
+        return idle >= 0 && idle < maxIdle && idle < ProcessInfo.processInfo.systemUptime - uptime
+    }
+
     /// True when a display reading taken now is the user's value: recent
     /// input and the panel is awake.
     var displayReadIsTrusted: Bool {
@@ -84,6 +91,14 @@ final class BrightnessSampler {
     /// was taken now; nil when nothing was.
     @discardableResult
     func sample() -> BrightnessSample? {
+        guard let taken = readTrusted() else { return nil }
+        merge(taken)
+        return taken
+    }
+
+    /// A start request may still fail or lose the race to another start.
+    /// Keep its readings on the request until the journal is loaded.
+    func readTrusted() -> BrightnessSample? {
         var taken = BrightnessSample(display: nil, keyboard: nil, takenAt: clock())
         if !displayHeld(), displayReadIsTrusted, let value = try? display.readBrightness() {
             taken.display = value
@@ -91,9 +106,17 @@ final class BrightnessSampler {
         if !keyboardHeld(), keyboardReadIsTrusted, let value = (try? keyboard.readBrightness()) ?? nil {
             taken.keyboard = value
         }
-        guard taken.display != nil || taken.keyboard != nil else { return nil }
-        merge(taken)
-        return taken
+        return taken.display != nil || taken.keyboard != nil ? taken : nil
+    }
+
+    /// Apply the holds again under the recovery lock. A pending restore
+    /// can make a perfectly awake panel read zero.
+    func reset(initial: BrightnessSample? = nil) {
+        last = nil
+        guard var initial else { return }
+        if displayHeld() { initial.display = nil }
+        if keyboardHeld() { initial.keyboard = nil }
+        if initial.display != nil || initial.keyboard != nil { last = initial }
     }
 
     /// A level known to be the user's without a reading of its own: one

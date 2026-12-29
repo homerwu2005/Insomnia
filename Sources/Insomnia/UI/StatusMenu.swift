@@ -105,10 +105,9 @@ enum StatusMenu {
     /// the row is named for what it holds, not for one countdown style.
     static func items(
         phase: SessionManager.SessionPhase,
-        verifyingSleep: Bool = false,
         workdayModeEnabled: Bool = false,
         workdayStatus: String? = nil,
-        sleepHeld: Bool,
+        sleepStatus: SessionManager.SleepHoldStatus,
         machine: String?,
         network: String? = nil,
         actions: String?,
@@ -132,10 +131,8 @@ enum StatusMenu {
         case .recoveryPending: out.append(Item(title: L10n.tr("Recovery pending"), kind: .warning))
         case .idle, .running: break
         }
-        if verifyingSleep {
-            out.append(Item(title: L10n.tr("Sleep restoration awaiting verification"), kind: .warning))
-        } else if (phase == .idle || phase == .running),
-                  let held = SleepHeldLine.line(sessionActive: phase == .running, sleepHeld: sleepHeld) {
+        if (phase == .idle || phase == .running || sleepStatus == .restoring),
+           let held = SleepHeldLine.line(sleepStatus) {
             out.append(Item(title: held.text, kind: held.isWarning ? .warning : .info))
         }
         if let workdayStatus = present(workdayStatus) {
