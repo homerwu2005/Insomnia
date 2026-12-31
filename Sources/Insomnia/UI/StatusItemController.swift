@@ -50,6 +50,12 @@ final class StatusItemController: NSObject {
     private let statusItem: NSStatusItem
     /// Stable identity across the app's life.
     var nativeStatusItem: NSStatusItem { statusItem }
+    /// Template frames for `button.image`, cached per waiting/reduce-motion
+    /// combination. AppKit handles appearance and per-display focus dimming.
+    private var eyeFrameSets: [EyeMarkImage.FrameKey: EyeMarkImage.FrameSet] = [:]
+    private var eyeFrame = 0
+    private var eyeFrameKey = EyeMarkImage.FrameKey(waiting: false, reduceMotion: false)
+    private var eyeAnimTimer: Timer?
     private var hostingView: StatusHostingView?
     /// Time of the first plain left click, for a tap-based double-click.
     private let clickClock: () -> ContinuousClock.Instant
@@ -141,12 +147,57 @@ final class StatusItemController: NSObject {
         host.frame = NSRect(x: 0, y: 0, width: StatusRootView.width, height: button.bounds.height)
         button.addSubview(host)
         button.title = ""
-        button.image = nil
         // SwiftUI handles the clicks; the cell must not paint a highlight.
         (button.cell as? NSButtonCell)?.highlightsBy = []
         hostingView = host
         host.frame.size.width = max(widthTarget, host.fittingSize.width.rounded(.up), 24)
         widthChanged(host.fittingSize.width)
+        syncEye(animated: false)
+    }
+
+    /// Renders the eye into `button.image` so AppKit applies the menu bar's
+    /// appearance and per-display focus dimming to every screen's copy.
+    private func syncEye(animated: Bool = true) {
+        let running = manager.sessionPhase == .running
+        let waiting = !running && StatusRootView.workdayWaiting(
+            workdayModeEnabled: manager.workdayModeEnabled, isActive: running
+        )
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let key = EyeMarkImage.FrameKey(waiting: waiting, reduceMotion: reduceMotion)
+        let target = running ? EyeMarkImage.frameCount - 1 : 0
+        eyeFrameKey = key
+        eyeAnimTimer?.invalidate()
+        eyeAnimTimer = nil
+        guard animated, eyeFrame != target else {
+            setEyeFrame(target)
+            return
+        }
+        let from = CGFloat(eyeFrame) / CGFloat(EyeMarkImage.frameCount - 1)
+        let to = CGFloat(target) / CGFloat(EyeMarkImage.frameCount - 1)
+        let duration: TimeInterval = reduceMotion ? Motion.reducedBlinkDuration : 0.55
+        let start = Date()
+        eyeAnimTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 45.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let t = min(Date().timeIntervalSince(start) / duration, 1)
+                let eased = reduceMotion ? t : t * t * (3 - 2 * t)
+                self.setEyeFrame(EyeMarkImage.frameIndex(for: from + (to - from) * eased))
+                if t >= 1 {
+                    self.eyeAnimTimer?.invalidate()
+                    self.eyeAnimTimer = nil
+                }
+            }
+        }
+    }
+
+    private func setEyeFrame(_ frame: Int) {
+        eyeFrame = frame
+        if eyeFrameSets[eyeFrameKey] == nil {
+            eyeFrameSets[eyeFrameKey] = EyeMarkImage.FrameSet(
+                waiting: eyeFrameKey.waiting, reduceMotion: eyeFrameKey.reduceMotion
+            )
+        }
+        statusItem.button?.image = eyeFrameSets[eyeFrameKey]?.image(at: frame)
     }
 
     /// Centralizes the AppKit/SwiftUI boundary so its sizing contract can be
@@ -179,10 +230,13 @@ final class StatusItemController: NSObject {
         withObservationTracking {
             reminder.sync(endsAt: manager.reminderCandidate?.endsAt)
             if !manager.config.doubleClickToggles { lastPlainIconTap = nil }
+            _ = manager.sessionPhase
+            _ = manager.workdayModeEnabled
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.observeManager()
+                self.syncEye()
             }
         }
     }
@@ -781,5 +835,70 @@ final class StatusHostingView: NSHostingView<StatusRootView> {
     override func rightMouseDown(with event: NSEvent) {
         releasedKeys = nil
         onRightMouseDown?(event)
+    }
+}
+
+/// Renders `EyeMarkView` into template images for `NSStatusBarButton.image`.
+///
+/// On multi-display Macs macOS clones a status item's custom view into every
+/// menu bar, sharing a single drawing across all of them. Only `button.image`
+/// is drawn per menu bar with that display's own focus state and appearance,
+/// so the eye must be an image to dim exactly when the system icons do.
+@MainActor
+enum EyeMarkImage {
+    /// Discrete closed-to-open frames: enough for a smooth 17 pt blink
+    /// without running `ImageRenderer` on every animation tick.
+    static let frameCount = 13
+
+    struct FrameKey: Hashable {
+        let waiting: Bool
+        let reduceMotion: Bool
+    }
+
+    static func progress(for frame: Int) -> CGFloat {
+        CGFloat(min(max(frame, 0), frameCount - 1)) / CGFloat(frameCount - 1)
+    }
+
+    static func frameIndex(for progress: CGFloat) -> Int {
+        min(max(Int((progress * CGFloat(frameCount - 1)).rounded()), 0), frameCount - 1)
+    }
+
+    /// A template image uses only its alpha channel: AppKit supplies the
+    /// label colour for light/dark bars and the dimmed level for non-focused
+    /// displays, matching the system's own status icons.
+    static func image(progress: CGFloat, waiting: Bool, reduceMotion: Bool,
+                      size: CGFloat = StatusRootView.eyeSize, scale: CGFloat = 2) -> NSImage? {
+        let view = EyeMarkView(progress: progress, reduceMotion: reduceMotion, size: size, waiting: waiting)
+            .environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        guard let cg = renderer.cgImage else { return nil }
+        let image = NSImage(cgImage: cg, size: NSSize(width: size, height: size))
+        image.isTemplate = true
+        return image
+    }
+
+    /// Lazily rendered frames for one waiting/reduce-motion combination.
+    @MainActor
+    final class FrameSet {
+        let waiting: Bool
+        let reduceMotion: Bool
+        private var images: [NSImage?] = Array(repeating: nil, count: EyeMarkImage.frameCount)
+
+        init(waiting: Bool, reduceMotion: Bool) {
+            self.waiting = waiting
+            self.reduceMotion = reduceMotion
+        }
+
+        func image(at frame: Int) -> NSImage? {
+            let index = min(max(frame, 0), EyeMarkImage.frameCount - 1)
+            if images[index] == nil {
+                images[index] = EyeMarkImage.image(
+                    progress: EyeMarkImage.progress(for: index),
+                    waiting: waiting, reduceMotion: reduceMotion
+                )
+            }
+            return images[index]
+        }
     }
 }

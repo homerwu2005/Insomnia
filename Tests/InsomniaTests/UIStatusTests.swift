@@ -235,6 +235,30 @@ final class UIStatusTests: XCTestCase {
         XCTAssertEqual(RelaunchPrompt.confirmTitle, "Quit and relaunch")
         XCTAssertEqual(RelaunchPrompt.cancelTitle, "Cancel")
     }
+
+    /// The eye is rendered into a template `NSImage` for `NSStatusBarButton`,
+    /// which is the only way macOS dims each display's menu bar independently.
+    @MainActor
+    func testEyeMarkImageIsATemplateImageInEveryState() {
+        XCTAssertEqual(EyeMarkImage.progress(for: 0), 0)
+        XCTAssertEqual(EyeMarkImage.progress(for: EyeMarkImage.frameCount - 1), 1)
+        XCTAssertEqual(EyeMarkImage.frameIndex(for: 0), 0)
+        XCTAssertEqual(EyeMarkImage.frameIndex(for: 1), EyeMarkImage.frameCount - 1)
+        XCTAssertEqual(EyeMarkImage.frameIndex(for: 0.5), EyeMarkImage.frameCount / 2)
+
+        for waiting in [false, true] {
+            for reduceMotion in [false, true] {
+                let frames = EyeMarkImage.FrameSet(waiting: waiting, reduceMotion: reduceMotion)
+                for index in [0, EyeMarkImage.frameCount / 2, EyeMarkImage.frameCount - 1] {
+                    let image = frames.image(at: index)
+                    XCTAssertNotNil(image, "frame \(index) waiting=\(waiting) reduceMotion=\(reduceMotion)")
+                    XCTAssertTrue(image?.isTemplate == true, "the eye must be a template image")
+                    XCTAssertEqual(image?.size, NSSize(width: StatusRootView.eyeSize, height: StatusRootView.eyeSize))
+                }
+                XCTAssertIdentical(frames.image(at: 0), frames.image(at: 0), "frames are cached")
+            }
+        }
+    }
 }
 
 /// A status source that records relaunch requests and reports nothing else.

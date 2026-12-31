@@ -172,4 +172,14 @@ final class MenuClickEventTests: XCTestCase {
         XCTAssertFalse(rig.manager.isActive)
         rig.tearDown()
     }
+
+    /// The eye lives in `button.image` as a template so macOS dims each
+    /// display's menu bar by its own focus state, not a shared custom view.
+    func testStatusItemInstallsATemplateEyeImage() async {
+        let rig = await makeRig()
+        let image = rig.controller.nativeStatusItem.button?.image
+        XCTAssertNotNil(image)
+        XCTAssertEqual(image?.isTemplate, true)
+        rig.tearDown()
+    }
 }
