@@ -188,7 +188,8 @@ final class PowerMonitorTests: XCTestCase {
     /// readable again it stops re-reading.
     func testUnreadableBatteryIsRecheckedWhileStarted() async {
         let reads = Reads()
-        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(50))
+        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(50),
+                                   makeSource: { _ in silentPowerSource() })
         var changes = 0
         monitor.onChange = { changes += 1 }
 
@@ -212,7 +213,6 @@ final class PowerMonitorTests: XCTestCase {
         XCTAssertEqual(reads.count, after, "still re-reading a readable battery")
     }
 
-    /// Misses before a stop are not consecutive with the next start.
     func testUnavailableNotificationSourceRechecksBatteryUntilRegistered() async {
         let reads = Reads()
         reads.next = (.percent(75), true)
@@ -220,9 +220,7 @@ final class PowerMonitorTests: XCTestCase {
         let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(40), makeSource: { _ in
             registrations += 1
             guard registrations >= 3 else { return nil }
-            var context = CFRunLoopSourceContext()
-            context.perform = { _ in }
-            return CFRunLoopSourceCreate(nil, 0, &context)
+            return silentPowerSource()
         })
         var changes: [BatteryStatus] = []
         monitor.onChange = { [weak monitor] in changes.append(monitor?.battery ?? .none) }
@@ -252,6 +250,7 @@ final class PowerMonitorTests: XCTestCase {
         await waitUntil("battery did not recover") { monitor.battery == .percent(75) }
     }
 
+    /// Misses before a stop are not consecutive with the next start.
     func testStartBeginsAFreshCount() async {
         let reads = Reads()
         let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .milliseconds(50))
@@ -276,6 +275,44 @@ final class PowerMonitorTests: XCTestCase {
         let again = reads.count
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(reads.count, again)
+    }
+
+    func testSessionRecheckPublishesOneSnapshotAndDeduplicatesLateNotifications() async {
+        let reads = Reads()
+        reads.next = (.percent(80), true)
+        var thermal = ProcessInfo.ThermalState.nominal
+        var thermalReads = 0
+        let monitor = PowerMonitor(reader: { reads.read() }, thermalReader: {
+            thermalReads += 1
+            return thermal
+        }, makeSource: { _ in silentPowerSource() })
+        var changes: [ProcessInfo.ThermalState] = []
+        monitor.onChange = { [weak monitor] in
+            guard let monitor else { return }
+            XCTAssertEqual(monitor.battery, .percent(35))
+            XCTAssertFalse(monitor.isCharging)
+            changes.append(monitor.thermalState)
+        }
+        monitor.start()
+        defer { monitor.stop() }
+
+        reads.next = (.percent(35), false)
+        thermal = .serious
+        XCTAssertTrue(monitor.refreshBatteryNotifyingIfChanged(includingThermal: true))
+        XCTAssertEqual(changes, [.serious])
+        XCTAssertFalse(monitor.refreshBatteryNotifyingIfChanged(includingThermal: true))
+        monitor.handleBattery()
+        let before = thermalReads
+        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        await waitUntil("late notification did not reach the monitor") { thermalReads > before }
+        XCTAssertEqual(changes, [.serious])
+
+        // A new notification still takes effect immediately, before any tick.
+        thermal = .critical
+        NotificationCenter.default.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        await waitUntil("missed thermal notification") { monitor.thermalState == .critical }
+        XCTAssertFalse(monitor.refreshBatteryNotifyingIfChanged(includingThermal: true))
+        XCTAssertEqual(changes, [.serious, .critical])
     }
 
     /// The menu's change-aware read reports a battery or charger move once,

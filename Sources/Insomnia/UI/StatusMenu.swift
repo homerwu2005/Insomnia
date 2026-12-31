@@ -186,12 +186,15 @@ enum StatusMenu {
         if !out.isEmpty {
             out.append(Item(title: "", kind: .separator))
         }
-        if phase == .recoveryPending {
+        if phase == .recoveryPending || (phase == .idle && (sleepStatus == .unrestored || sleepStatus == .restoring)) {
             out.append(Item(title: L10n.tr("Retry recovery"), kind: .retryRecovery))
-        } else if workdayModeEnabled || phase != .idle {
-            out.append(Item(title: endSessionTitle, kind: .endSession))
-        } else {
-            out.append(Item(title: startSessionTitle, kind: .startSession))
+        }
+        if phase != .recoveryPending {
+            if workdayModeEnabled || phase != .idle {
+                out.append(Item(title: endSessionTitle, kind: .endSession))
+            } else {
+                out.append(Item(title: startSessionTitle, kind: .startSession))
+            }
         }
         out.append(Item(title: settingsTitle, kind: .settings))
         out.append(Item(title: quitTitle, kind: .quit))

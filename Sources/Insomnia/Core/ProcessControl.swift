@@ -21,15 +21,15 @@ protocol ProcessSignaling: Sendable {
     /// SIGCONT each journaled process that is still stopped and still the
     /// same process. The report says what needs to stay journaled.
     func resume(_ processes: [FrozenProcess]) -> ResumeReport
-    /// Undo SIGSTOPs this run sent moments ago: SIGCONT each process that is
+    /// Undo SIGSTOPs this run sent but has not seen take effect, or whose
+    /// confirmation write failed. SIGCONT each process that is
     /// still the same process (identity to the microsecond, boot session),
     /// whether or not it shows as stopped yet. A stop signal can still be
     /// pending when the target is looked up, so it may look running; POSIX
     /// discards a pending stop when SIGCONT is generated, so the SIGCONT
     /// cancels it either way. Never signals an entry without identity, a
-    /// different process, or a pid that is gone. Only for stops this
-    /// process just sent; a journaled entry from an earlier run goes
-    /// through `resume`, which signals only a stopped process.
+    /// different process, or a pid that is gone. An earlier run's entries
+    /// go through `resume`, which signals only a stopped process.
     func cancelStops(_ processes: [FrozenProcess]) -> ResumeReport
 }
 
@@ -37,6 +37,9 @@ struct SuspendReport: Sendable, Equatable {
     /// SIGSTOP sent; these are ours to resume. The stop may still be
     /// pending when this returns, so the target can still look running.
     var suspended: [Int32] = []
+    /// Subset of successful sends whose stop was not observed on readback.
+    /// Only this run has this evidence. Never infer it from a journal entry.
+    var pending: Set<FrozenProcess> = []
     /// Already stopped, exited, reparented, reused, or the signal failed:
     /// not ours, must not stay journaled.
     var skipped: [Int32] = []
@@ -125,13 +128,19 @@ struct SignalProcessControl: ProcessSignaling {
                 // once: if the pid was reused inside that window, SIGCONT
                 // the replacement rather than leaving a foreign process
                 // stopped, and do not claim ownership in the journal.
-                if case let .present(after) = stateLookup(p.pid),
-                   after.identity.bootSession.isEmpty == false,
-                   after.identity != p.identity {
-                    _ = send(p.pid, SIGCONT)
-                    Log.error("SIGSTOP \(p.pid) rolled back: the pid changed identity before the stop was confirmed")
-                    report.skipped.append(p.pid)
-                    continue
+                switch stateLookup(p.pid) {
+                case let .present(after):
+                    if !after.identity.bootSession.isEmpty, after.identity != p.identity {
+                        _ = send(p.pid, SIGCONT)
+                        Log.error("SIGSTOP \(p.pid) rolled back: the pid changed identity before the stop was confirmed")
+                        report.skipped.append(p.pid)
+                        continue
+                    }
+                    if !after.stopped || after.identity != p.identity { report.pending.insert(p) }
+                case .unreadable:
+                    report.pending.insert(p)
+                case .absent:
+                    break
                 }
                 report.suspended.append(p.pid)
             } else {

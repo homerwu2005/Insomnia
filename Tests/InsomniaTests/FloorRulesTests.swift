@@ -251,7 +251,7 @@ final class FloorRuleDriverTests: XCTestCase {
         await driver.run(battery: .percent(35), isCharging: true, thermal: .nominal, lidClosed: false)
         XCTAssertEqual(h.guardFake.calls.last, "lowpowermode 0")
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, false)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off for battery use")
     }
 
     func testPowerRetryReevaluatesBothDirectionsAndIgnoresSupersededInputs() async throws {
@@ -489,7 +489,13 @@ final class FloorRuleDriverTests: XCTestCase {
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "pmset -g custom", "lowpowermode 1"])
         XCTAssertTrue(h.guardFake.lowPowerOn)
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, true)
-        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on" })
+        XCTAssertTrue(h.notifier.posts.isEmpty)
+        let source = PlaceholderStatus()
+        source.isCharging = true
+        withLanguage(.chinese) {
+            let items = StatusItemController.menuItems(manager: m, status: source)
+            XCTAssertTrue(items.contains { $0.title == "Insomnia 已开启电池供电时的低电量模式" })
+        }
 
         await m.end(reason: .user)
         XCTAssertFalse(h.guardFake.lowPowerOn, "lid-caused Low Power Mode left on after the session ended")
@@ -532,7 +538,7 @@ final class FloorRuleDriverTests: XCTestCase {
         XCTAssertTrue(h.notifier.posts.last?.body.contains("35%") ?? false)
 
         await driver.run(battery: .percent(35), isCharging: true, thermal: .nominal, lidClosed: false)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off for battery use")
         XCTAssertEqual(h.notifier.posts.last?.body, "Charger connected.")
     }
 
@@ -596,7 +602,7 @@ final class FloorRuleDriverTests: XCTestCase {
         XCTAssertFalse(h.guardFake.lowPowerOn)
         XCTAssertEqual(h.guardFake.calls.last, "lowpowermode 0")
         XCTAssertEqual(h.notifier.posts.count, 1)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off for battery use")
         XCTAssertEqual(h.notifier.posts.last?.body, "Charger connected.")
     }
 
@@ -644,7 +650,7 @@ final class FloorRuleDriverTests: XCTestCase {
 
         await driver.run(battery: .percent(80), isCharging: true, thermal: .nominal, lidClosed: false)
         XCTAssertFalse(h.guardFake.lowPowerOn)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off for battery use")
         XCTAssertEqual(h.notifier.posts.last?.body, "Thermal state is back to nominal.")
     }
 
@@ -658,8 +664,8 @@ final class FloorRuleDriverTests: XCTestCase {
         let driver = FloorRuleDriver(manager: m, notifier: h.notifier)
         await driver.run(battery: .percent(80), isCharging: true, thermal: .serious, lidClosed: false)
         XCTAssertTrue(h.guardFake.lowPowerOn)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on")
-        XCTAssertEqual(h.notifier.posts.last?.body, "Thermal state is serious. Low Power Mode stays on until it is back to nominal.")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on for battery use")
+        XCTAssertEqual(h.notifier.posts.last?.body, "Thermal state is serious. The battery setting stays on until the thermal state returns to nominal.")
 
         for thermal in [ProcessInfo.ThermalState.fair, .serious, .fair] {
             await driver.run(battery: .percent(80), isCharging: true, thermal: thermal, lidClosed: false)
@@ -677,6 +683,22 @@ final class FloorRuleDriverTests: XCTestCase {
         XCTAssertFalse(h.guardFake.lowPowerOn, "fair with no serious since nominal switched the mode on")
     }
 
+    func testThermalNotificationsNameTheBatterySettingWhilePluggedIn() async {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        let driver = FloorRuleDriver(manager: m, notifier: h.notifier)
+        let previous = L10n.language
+        defer { L10n.language = previous }
+        L10n.language = .chinese
+        await driver.run(battery: .percent(80), isCharging: true, thermal: .serious, lidClosed: false)
+        XCTAssertEqual(h.notifier.posts.last?.title, "已开启电池供电时的低电量模式")
+        XCTAssertTrue(h.notifier.posts.last?.body.contains("电池供电时") == true)
+        await driver.run(battery: .percent(80), isCharging: true, thermal: .nominal, lidClosed: false)
+        XCTAssertEqual(h.notifier.posts.last?.title, "已关闭电池供电时的低电量模式")
+        XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("lowpowermode") }, ["lowpowermode 1", "lowpowermode 0"])
+        await m.end(reason: .user)
+    }
+
     /// Thermal rules turned off while the mode is on for heat: the next run
     /// (Settings queues one) switches it off and says why.
     func testTurningTheThermalRulesOffReleasesHeatLowPowerAndSaysWhy() async throws {
@@ -689,7 +711,7 @@ final class FloorRuleDriverTests: XCTestCase {
         m.config.thermalRules = false
         await driver.run(battery: .percent(80), isCharging: false, thermal: .serious, lidClosed: false)
         XCTAssertFalse(h.guardFake.lowPowerOn)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off for battery use")
         XCTAssertEqual(h.notifier.posts.last?.body, "Thermal rules are off.")
         XCTAssertTrue(m.isActive)
     }
@@ -710,12 +732,12 @@ final class FloorRuleDriverTests: XCTestCase {
         await driver.run(battery: .percent(80), isCharging: true, thermal: .fair, lidClosed: false)
         XCTAssertFalse(h.guardFake.lowPowerOn)
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, false)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode off for battery use")
         XCTAssertEqual(h.notifier.posts.last?.body, "Thermal state is back to fair.")
 
         await driver.run(battery: .percent(80), isCharging: true, thermal: .serious, lidClosed: false)
         XCTAssertTrue(h.guardFake.lowPowerOn)
-        XCTAssertEqual(h.notifier.posts.last?.body, "Thermal state is serious. Low Power Mode is on until it cools down.")
+        XCTAssertEqual(h.notifier.posts.last?.body, "Thermal state is serious. The battery setting stays on until the Mac cools down.")
         await driver.run(battery: .percent(80), isCharging: true, thermal: .fair, lidClosed: false)
         XCTAssertFalse(h.guardFake.lowPowerOn, "the mode stayed on at fair with the hold off")
         XCTAssertTrue(m.isActive)

@@ -227,16 +227,17 @@ final class AppServices {
     /// A queued tick can outlive its timer. Never let it sample a new session.
     func periodicCheck(for session: Session) async {
         guard running, let manager, manager.session == session else { return }
-        recheckLid()
+        recheckSessionInputs()
         sampleBrightnessIfLidOpen()
         await manager.checkSleepHeld()
     }
 
-    /// Repair a missing notification through the original observer. Its
-    /// debounce, display history and delivery rules apply to every source.
-    func recheckLid() {
-        guard running, manager?.canApplySessionActions == true, !simulatedLidEvent else { return }
-        lid.handleInterest()
+    /// Catch silent battery, thermal and lid observers on the shared session
+    /// tick and on wake. Adjacent checks preserve the battery miss count.
+    func recheckSessionInputs() {
+        guard running, manager?.canApplySessionActions == true else { return }
+        power.refreshBatteryNotifyingIfChanged(includingThermal: true)
+        if !simulatedLidEvent { lid.handleInterest() }
     }
 
     func stop() {
@@ -304,9 +305,8 @@ final class AppServices {
             power.refreshBattery()
         }
         syncPower()
-        // Read here, not through the monitor: its copy moves only with the
-        // notification, so the floors see every change, and it is not
-        // kept current outside a session.
+        // A menu-only thermal reading must leave the monitor's last
+        // reported state intact for the next notification, tick or wake.
         status.thermalState = ProcessInfo.processInfo.thermalState
         if running {
             status.lidClosed = lid.isClosed

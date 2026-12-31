@@ -448,6 +448,7 @@ final class LidActions {
                 s.frozenProcesses.removeAll { candidatePids.contains($0.pid) }
                 s.frozenProcesses.append(contentsOf: confirmed)
             }
+            manager.recordPendingStops(report.pending.intersection(confirmed))
         } catch {
             // Nothing on disk can resume these stops, but this run still
             // knows they are Insomnia's: undo them now. cancelStops checks

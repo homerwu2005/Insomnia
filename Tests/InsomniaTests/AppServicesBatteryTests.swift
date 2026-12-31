@@ -19,13 +19,17 @@ final class AppServicesBatteryTests: XCTestCase {
     private func makeServices(
         h: Harness,
         reads: Reads,
+        silentSubscription: Bool = false,
+        thermalReader: @escaping () -> ProcessInfo.ThermalState = { .nominal },
         lid: LidObserver = LidObserver(read: { .open }, register: { true }),
         locker: FakeScreenLocker = FakeScreenLocker(),
         waits: HeldLockWaits = HeldLockWaits(),
         idle: @escaping @Sendable () -> Double = { 0 },
         reassertDelay: Duration = .seconds(3600)
     ) -> (AppServices, PowerMonitor, SessionManager) {
-        let monitor = PowerMonitor(reader: { reads.read() }, recheckDelay: .seconds(3600), makeSource: { _ in nil })
+        let monitor = PowerMonitor(reader: { reads.read() }, thermalReader: thermalReader, recheckDelay: .seconds(3600), makeSource: { _ in
+            silentSubscription ? silentPowerSource() : nil
+        })
         let freezer = FakeFreezer(
             apps: [RunningApp(pid: 100, bundleId: "com.example.chat", name: "Chat")],
             processes: [ProcessEntry(pid: 100, ppid: 1, startedAt: 1000)], control: h.procs
@@ -614,6 +618,142 @@ final class AppServicesBatteryTests: XCTestCase {
         services.refreshInstant()
         await waitUntil("battery end never ran") { !manager.isActive && !manager.isEnding }
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "disablesleep 0"])
+    }
+
+    func testSilentBatterySubscriptionCannotHideTheEndFloorFromTickOrWake() async throws {
+        for wake in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            let reads = Reads((.percent(80), false))
+            let (services, monitor, m) = makeServices(h: h, reads: reads, silentSubscription: true)
+            configureLid(m, services: services)
+            defer { services.stop() }
+            await m.start(duration: 3600)
+            let session = try XCTUnwrap(m.session)
+            reads.next = (.percent(6), false)
+            if wake { m.systemDidWake() } else { await services.periodicCheck(for: session) }
+            XCTAssertEqual(services.status.batteryPercent, 6)
+            await waitUntil("missed end floor, wake=\(wake)") { !m.isActive && !m.isEnding }
+            XCTAssertEqual(m.lastEndReason, .batteryFloor)
+            XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 0" }.count, 1)
+
+            reads.next = (.percent(80), false)
+            await m.start(duration: 3600)
+            reads.next = (.percent(6), false)
+            await services.periodicCheck(for: session)
+            XCTAssertEqual(monitor.percent, 80, "a tick for the previous session must not sample this one")
+            await m.end(reason: .user)
+        }
+    }
+
+    func testSilentCriticalHeatEndsSessionOnTickOrWake() async throws {
+        for wake in [false, true] {
+            let h = Harness()
+            defer { h.home.destroy() }
+            var thermal = ProcessInfo.ThermalState.nominal
+            // Exercise a plugged-in tick and a wake on battery power.
+            let reads = Reads((.percent(80), !wake))
+            let (services, monitor, m) = makeServices(h: h, reads: reads, silentSubscription: true,
+                                                      thermalReader: { thermal })
+            m.services = services
+            defer { services.stop() }
+            await m.start(duration: 3600)
+            let session = try XCTUnwrap(m.session)
+            thermal = .critical
+            if wake { m.systemDidWake() } else { await services.periodicCheck(for: session) }
+            XCTAssertEqual(monitor.thermalState, .critical)
+            XCTAssertEqual(services.status.thermalState, .critical)
+            await waitUntil("missed critical heat, wake=\(wake)") { !m.isActive && !m.isEnding }
+            XCTAssertEqual(m.lastEndReason, .thermalCritical)
+            XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("disablesleep") }, ["disablesleep 1", "disablesleep 0"])
+            XCTAssertFalse(h.guardFake.sleepDisabled)
+            XCTAssertNil(try h.store.loadSession())
+            XCTAssertEqual(try h.store.loadState(), .clean)
+        }
+    }
+
+    func testSilentThermalChangesRespectTheHoldAndRestoreLowPowerOnce() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        var thermal = ProcessInfo.ThermalState.nominal
+        let (services, _, m) = makeServices(h: h, reads: Reads((.percent(80), false)), thermalReader: { thermal })
+        m.services = services
+        defer { services.stop() }
+        await m.start(duration: 3600)
+        let session = try XCTUnwrap(m.session)
+
+        thermal = .serious
+        await services.periodicCheck(for: session)
+        m.systemDidWake()
+        await waitUntil("missed serious heat") { h.guardFake.lowPowerOn }
+        thermal = .fair
+        m.systemDidWake()
+        XCTAssertEqual(services.status.thermalState, .fair)
+        await settleQueuedRequests()
+        XCTAssertTrue(h.guardFake.lowPowerOn)
+        thermal = .nominal
+        await services.periodicCheck(for: session)
+        await waitUntil("missed cooldown") { !h.guardFake.lowPowerOn && !m.state.lowPowerSetByUs }
+        XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("lowpowermode") }, ["lowpowermode 1", "lowpowermode 0"])
+        XCTAssertTrue(m.isActive)
+        await m.end(reason: .user)
+    }
+
+    func testThermalRecheckRespectsDisabledRulesAndIgnoresOldSessionTicks() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        var thermal = ProcessInfo.ThermalState.nominal
+        let reads = Reads((.percent(80), false))
+        let (services, monitor, m) = makeServices(h: h, reads: reads, thermalReader: { thermal })
+        m.services = services
+        defer { services.stop() }
+        await m.start(duration: 3600)
+        let old = try XCTUnwrap(m.session)
+        await m.end(reason: .user)
+        m.config.thermalRules = false
+        await m.start(duration: 3600)
+        thermal = .critical
+        await services.periodicCheck(for: old)
+        XCTAssertEqual(monitor.thermalState, .nominal)
+
+        reads.next = (.percent(35), false)
+        m.systemDidWake()
+        await waitUntil("battery rule did not run") { h.guardFake.lowPowerOn }
+        XCTAssertTrue(m.isActive)
+        XCTAssertEqual(monitor.thermalState, .critical)
+        m.config.thermalRules = true
+        await waitUntil("re-enabling protection missed the latest reading") { !m.isActive && !m.isEnding }
+        XCTAssertEqual(m.lastEndReason, .thermalCritical)
+    }
+
+    func testSilentChargerChangesAreAppliedOnceAndWakeDoesNotDoubleCountAMiss() async throws {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let reads = Reads((.percent(35), true))
+        let (services, monitor, m) = makeServices(h: h, reads: reads, silentSubscription: true)
+        configureLid(m, services: services)
+        defer { services.stop() }
+        await m.start(duration: 3600)
+        let session = try XCTUnwrap(m.session)
+        reads.next = (.percent(35), false)
+        await services.periodicCheck(for: session)
+        monitor.handleBattery()
+        await waitUntil("missed unplug") { h.guardFake.lowPowerOn }
+        reads.next = (.percent(35), true)
+        m.systemDidWake()
+        monitor.handleBattery()
+        await waitUntil("missed charger") { !h.guardFake.lowPowerOn }
+        XCTAssertEqual(h.guardFake.calls.filter { $0.hasPrefix("lowpowermode") }, ["lowpowermode 1", "lowpowermode 0"])
+        XCTAssertTrue(services.status.isCharging)
+
+        reads.next = (.unreadable(misses: 1), false)
+        await services.periodicCheck(for: session)
+        m.systemDidWake()
+        XCTAssertEqual(monitor.battery, .unreadable(misses: 1))
+        XCTAssertTrue(m.isActive)
+        monitor.handleBattery()
+        await waitUntil("second miss did not end the session") { !m.isActive && !m.isEnding }
+        XCTAssertEqual(m.lastEndReason, .batteryUnreadable)
     }
 
     /// The menu opens and sees the battery cross the low power floor before

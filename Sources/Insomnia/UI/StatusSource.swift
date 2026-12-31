@@ -92,14 +92,14 @@ enum StatusLines {
         return L10n.tr(available ? "Network available" : "Network unavailable")
     }
 
-    /// "Low Power Mode set by Insomnia · 3 apps frozen",
+    /// "Insomnia set Low Power Mode for battery use · 3 apps frozen",
     /// or nil when nothing is held. `lowPower` is the journal's
     /// `lowPowerSetByUs`: the mode Insomnia switched on and switches off
     /// again.
     static func actions(frozenCount: Int, lastGap: TimeInterval?, lowPower: Bool = false) -> String? {
         var parts: [String] = []
         if lowPower {
-            parts.append(L10n.tr("Low Power Mode set by Insomnia"))
+            parts.append(L10n.tr("Insomnia set Low Power Mode for battery use"))
         }
         if frozenCount > 0 {
             parts.append(frozenCount == 1 ? L10n.tr("1 app frozen") : L10n.tr("%d apps frozen", frozenCount))

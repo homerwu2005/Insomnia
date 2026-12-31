@@ -45,7 +45,11 @@ a known failure already takes precedence. After an earlier failure, an
 immediate successful correction changes the warning to **Sleep correction
 awaiting verification**. The next successful independent check clears it.
 The running app also includes these warnings in the single-line CLI status.
-A CLI reading only the saved session has no live verification result.
+An offline CLI has no live verification result. When no session is live,
+it also reads the journal. Both paths report `sleep not restored` or
+`sleep restoration awaiting verification` alongside the idle status.
+**Retry recovery** remains available after the session ends. A pending
+verification repeats only the sleep check and leaves Workday enabled.
 
 | Records under the lock | Recovery decision |
 |---|---|
@@ -241,8 +245,12 @@ and installation checks are listed in [Contributing](../CONTRIBUTING.md).
   original entry and its identity, even when another entry has the same
   PID. The app journals each pid before it sends SIGSTOP,
   and sends nothing when that write fails. The identity is added only after
-  the kernel confirms Insomnia's own stop, so a process somebody else had
-  stopped is never resumed. If the confirming write fails, the app sends
+  the kernel accepts Insomnia's own stop. If the stop was not yet visible,
+  this run remembers that exact identity. On lid open or session end it
+  checks the identity again and cancels the stop even if the target still
+  looks running. A failed cancellation remains journaled for retry. After a
+  restart, automatic recovery requires a matching, stopped process.
+  If the confirming write fails, the app sends
   SIGCONT at once to each pid it just stopped whose identity still matches,
   even one that does not show as stopped yet: SIGCONT also cancels a stop
   that is still pending. It then drops those entries from the journal,

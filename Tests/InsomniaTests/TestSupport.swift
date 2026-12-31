@@ -250,6 +250,16 @@ final class TempHome {
     }
 }
 
+/// A successful subscription with no event delivery, independent of whether
+/// the current machine has a battery or permits IOKit registration.
+func silentPowerSource() -> CFRunLoopSource? {
+    var context = CFRunLoopSourceContext()
+    context.perform = { _ in }
+    let source = CFRunLoopSourceCreate(nil, 0, &context)
+    XCTAssertNotNil(source)
+    return source
+}
+
 /// Records every call; can be told to throw.
 final class FakeSleepGuard: SleepGuarding, @unchecked Sendable {
     private let lock = NSLock()
@@ -580,12 +590,18 @@ final class FakeProcessControl: ProcessSignaling, @unchecked Sendable {
         onSuspend?(pids)
         return lock.withLock {
             var report = SuspendReport()
-            for pid in pids {
+            for process in processes {
+                let pid = process.pid
                 if pid <= 0 || pid == getpid() || _refuseSuspend.contains(pid) {
                     report.skipped.append(pid)
                 } else {
                     report.suspended.append(pid)
-                    if _delayedStops.contains(pid) { _pendingStops.insert(pid) } else { _stoppedNow.insert(pid) }
+                    if _delayedStops.contains(pid) {
+                        _pendingStops.insert(pid)
+                        report.pending.insert(process)
+                    } else {
+                        _stoppedNow.insert(pid)
+                    }
                 }
             }
             return report

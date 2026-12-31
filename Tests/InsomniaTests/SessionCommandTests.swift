@@ -274,6 +274,98 @@ final class SessionCommandTests: XCTestCase {
         await m.end(reason: .user)
     }
 
+    func testIdleSleepFailureHasLiveAndOfflineStatusAndAnIndependentRetry() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        h.guardFake.throwOn = ["disablesleep 0"]
+        let outcome = await m.end(reason: .timer)
+        XCTAssertEqual(outcome, .incomplete(agentArmed: true))
+        XCTAssertEqual(m.sessionPhase, .idle)
+        let before = h.guardFake.calls
+        let expected = "no session is running · sleep not restored"
+        await m.serve(SessionRequest(command: .status, id: "8-4"))
+        XCTAssertEqual(try reply("8-4")?.status, expected)
+        XCTAssertEqual(commandLine(["status"]), .init(lines: [expected], status: 0))
+        var items: [StatusMenu.Item] { StatusItemController.menuItems(manager: m, status: PlaceholderStatus()) }
+        withLanguage(.chinese) {
+            XCTAssertTrue(items.contains(.init(title: "重试恢复", kind: .retryRecovery)))
+            XCTAssertTrue(items.contains { $0.kind == .startSession })
+        }
+        XCTAssertEqual(h.guardFake.calls, before)
+
+        h.guardFake.throwOn = []
+        let retried = await m.retryRecovery()
+        XCTAssertEqual(retried, .restored)
+        XCTAssertFalse(h.guardFake.sleepDisabled)
+        XCTAssertEqual(m.commandStatus, "no session is running")
+        XCTAssertFalse(items.contains { $0.kind == .retryRecovery })
+        await m.start(duration: 3600)
+        let stale = await m.retryRecovery()
+        XCTAssertNil(stale)
+        XCTAssertTrue(m.isActive)
+        await m.end(reason: .user)
+    }
+
+    func testIdleVerificationRetryPreservesWorkdayAndNeverRepeatsTheWrite() async throws {
+        h.clock.now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-19T12:00:00Z"))
+        let m = h.makeManager(workdayTimeZone: { TimeZone(identifier: "UTC")! })
+        await m.start(duration: 3600)
+        h.guardFake.restoreUnconfirmed = true
+        await m.end(reason: .timer)
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        let waiting = "workday waiting until 2026-12-21 07:00"
+        let warning = " · sleep restoration awaiting verification"
+        XCTAssertEqual(m.commandStatus, waiting + warning)
+        XCTAssertEqual(commandLine(["status"])?.lines, ["no session is running" + warning])
+        let items = StatusItemController.menuItems(manager: m, status: PlaceholderStatus())
+        XCTAssertEqual(items.filter { $0.kind == .retryRecovery }.count, 1)
+        XCTAssertTrue(items.contains { $0.kind == .endSession })
+        let failed = await m.retryRecovery()
+        XCTAssertEqual(failed, .incomplete(agentArmed: true))
+        XCTAssertTrue(try XCTUnwrap(h.store.loadState()).sleepRestorePendingVerification)
+        h.guardFake.restoreUnconfirmed = false
+        let verified = await m.retryRecovery()
+        XCTAssertEqual(verified, .restored)
+        XCTAssertEqual(m.commandStatus, waiting)
+        XCTAssertEqual(h.guardFake.calls.filter { $0 == "disablesleep 0" }.count, 1)
+        m.stopWorkdayMode()
+    }
+
+    func testIdleRecoveryKeepsThePendingWorkdayLidRetry() async throws {
+        h.clock.now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T10:00:00Z"))
+        let m = h.makeManager(workdayTimeZone: { TimeZone(identifier: "UTC")! })
+        await m.start(duration: 3600)
+        h.guardFake.throwOn = ["disablesleep 0"]
+        await m.end(reason: .timer)
+        h.clamshell.closed = nil
+        m.updateConfig { $0.defaultEndsWorkday = true }
+        m.startWorkdayMode()
+        let check = SessionManager.WorkdayCheck.lidRetry(h.clock.now.addingTimeInterval(SessionManager.workdayStartRetryDelay))
+        XCTAssertEqual(m.workdayCheck, check)
+        h.guardFake.throwOn = []
+        let outcome = await m.retryRecovery()
+        XCTAssertEqual(outcome, .restored)
+        XCTAssertEqual(m.workdayCheck, check)
+        m.stopWorkdayMode()
+    }
+
+    func testStatusNoticesAnAgentRestoreWithoutOpeningTheMenu() async throws {
+        let m = h.makeManager()
+        await m.start(duration: 3600)
+        h.guardFake.throwOn = ["disablesleep 0"]
+        await m.end(reason: .timer)
+        XCTAssertEqual(m.sleepHoldStatus, .unrestored)
+        try h.store.saveState(.clean)
+        let before = h.guardFake.calls
+        await m.serve(SessionRequest(command: .status, id: "8-5"))
+        XCTAssertEqual(try reply("8-5")?.status, "no session is running")
+        XCTAssertEqual(m.sleepHoldStatus, .inactive)
+        let stale = await m.retryRecovery()
+        XCTAssertNil(stale)
+        XCTAssertEqual(h.guardFake.calls, before)
+    }
+
     func testServeAnswersInTheRequestsReplyFile() async throws {
         let m = h.makeManager()
         await m.serve(SessionRequest(command: .start(seconds: 60), id: "7-7"))

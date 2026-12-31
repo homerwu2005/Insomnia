@@ -2528,6 +2528,55 @@ final class LidActionsTests: XCTestCase {
         XCTAssertEqual(m.effectiveState, disk)
     }
 
+    func testEndCancelsOnlyUnobservedStopsAfterASuccessfulConfirmationWrite() async throws {
+        let (m, actions) = await make()
+        h.procs.delayedStops = [102]
+        await m.start(duration: 3600)
+        await actions.onClose()
+        let saved = try XCTUnwrap(h.store.loadState())
+        XCTAssertEqual(saved.frozenPids, [100, 101, 102])
+        XCTAssertTrue(saved.frozenProcesses.allSatisfy { $0.identity != nil })
+        XCTAssertEqual(h.procs.pendingStops, [102])
+        // A confirmed stop that someone already resumed needs no signal.
+        h.procs.stoppedNow.remove(101)
+        let result = await m.end(reason: .user)
+        XCTAssertEqual(result, .restored)
+        XCTAssertEqual(h.procs.cancelled, [[102]])
+        XCTAssertEqual(Set(h.procs.signaled), [100, 102])
+        h.procs.deliverPendingStops()
+        XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+        XCTAssertEqual(try h.store.loadState()?.frozenPids, [])
+    }
+
+    func testFailedPendingCancellationOnOpenKeepsItsIdentityForEnd() async throws {
+        let (m, actions) = await make()
+        h.procs.delayedStops = [101]
+        await m.start(duration: 3600)
+        await actions.onClose()
+        let saved = try XCTUnwrap(h.store.loadState()?.frozenProcesses.first { $0.pid == 101 })
+        h.procs.failResume = [101]
+        await actions.onOpen()
+        XCTAssertEqual(try h.store.loadState()?.frozenProcesses, [saved])
+        XCTAssertEqual(h.procs.pendingStops, [101])
+        h.procs.failResume = []
+        await m.end(reason: .timer)
+        XCTAssertEqual(h.procs.cancelled, [[101], [101]])
+        h.procs.deliverPendingStops()
+        XCTAssertTrue(h.procs.stoppedNow.isEmpty)
+        XCTAssertEqual(try h.store.loadState()?.frozenPids, [])
+    }
+
+    func testEarlierRunsRunningEntryDoesNotAuthorizeCancellation() async throws {
+        var saved = RuntimeState.clean
+        saved.frozenProcesses = [FrozenProcess(pid: 102, startedAt: 1002)]
+        try h.store.saveState(saved)
+        let m = h.makeManager()
+        await m.reconcile()
+        XCTAssertTrue(h.procs.cancelled.isEmpty)
+        XCTAssertTrue(h.procs.signaled.isEmpty)
+        XCTAssertEqual(try h.store.loadState()?.frozenPids, [])
+    }
+
     /// The kernel can still hold a SIGSTOP when the confirming write fails,
     /// so that target still looks running at the rollback. The rollback
     /// sends it SIGCONT anyway, which discards the pending stop. A rollback

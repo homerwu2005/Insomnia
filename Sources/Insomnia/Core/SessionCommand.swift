@@ -84,7 +84,10 @@ extension SessionManager {
         let fails = failCount
         var reason: String? { failCount == fails ? nil : lastError }
         switch command {
-        case .status: return nil
+        case .status:
+            // The recovery agent can settle a failed restore between requests.
+            if sessionPhase == .idle { recheckUnclearedEntry() }
+            return nil
         case let .start(seconds):
             // Decided in the queue, not here: an end queued earlier may be
             // about to stop the session this start would be refused for.
@@ -247,7 +250,7 @@ final class SessionCommandWatcher {
 /// battery and thermal floors. It writes its own request file
 /// (`Paths.sessionCommandRequest`) for the app's `SessionCommandWatcher`,
 /// then waits for the app's `SessionCommandReply`. `status` falls back to
-/// session.json when a compatible app is not running.
+/// session.json and, when idle, state.json if no compatible app is running.
 ///
 /// Prints one line. Exits 0 on success, 1 when the app refused the command,
 /// did not take it within `claimTimeout`, or did not answer within
@@ -304,7 +307,9 @@ enum SessionCommandLine {
         let store = Store(paths: paths)
         if words == ["status"], runningApp() != .current {
             do {
-                return Output(lines: [describe(try store.loadSession(validatingAt: now()), now: now(), timeZone: timeZone)], status: 0)
+                let date = now()
+                let session = try store.loadSession(validatingAt: date)
+                return Output(lines: [try savedStatus(session, store: store, now: date, timeZone: timeZone)], status: 0)
             } catch {
                 return failure(error.localizedDescription)
             }
@@ -367,9 +372,10 @@ enum SessionCommandLine {
                 // Older apps acknowledged start/end without a status snapshot.
                 let unconfirmed = "The command succeeded, but Insomnia could not confirm the session status"
                 do {
-                    let session = try store.loadSession(validatingAt: now())
+                    let date = now()
+                    let session = try store.loadSession(validatingAt: date)
                     if case .start = command, session == nil { return failure(unconfirmed) }
-                    return Output(lines: [describe(session, now: now(), timeZone: timeZone)], status: 0)
+                    return Output(lines: [try savedStatus(session, store: store, now: date, timeZone: timeZone)], status: 0)
                 } catch {
                     return failure(unconfirmed)
                 }
@@ -380,6 +386,19 @@ enum SessionCommandLine {
             wait(pollInterval)
             waited += pollInterval
         }
+    }
+
+    private static func savedStatus(_ session: Session?, store: Store, now: Date, timeZone: TimeZone) throws -> String {
+        let summary = describe(session, now: now, timeZone: timeZone)
+        if let session, !session.isExpired(at: now) { return summary }
+        return idleStatus(summary, state: try store.loadState())
+    }
+
+    static func idleStatus(_ summary: String, state: RuntimeState?) -> String {
+        guard let state, state.sleepDisabledByUs else { return summary }
+        return summary + (state.sleepRestorePendingVerification
+            ? " · sleep restoration awaiting verification"
+            : " · sleep not restored")
     }
 
     /// `running until <yyyy-MM-dd HH:mm> (<remaining> left)` or

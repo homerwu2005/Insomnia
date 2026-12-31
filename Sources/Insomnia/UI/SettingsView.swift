@@ -135,7 +135,10 @@ struct SettingsView: View {
             }
             // A floor input: the manager applies a change at once
             // (`SessionManager.floorInputsChanged`).
-            Toggle(L10n.tr("Turn on Low Power Mode").l10n, isOn: manager.binding(\.lowPowerOnLidClose))
+            Toggle(isOn: manager.binding(\.lowPowerOnLidClose)) {
+                Text(L10n.tr("Turn on Low Power Mode"))
+                Text(L10n.tr("Only the battery setting changes. The power adapter setting stays the same."))
+            }
         }
     }
 
@@ -171,11 +174,11 @@ struct SettingsView: View {
             }
             Toggle(isOn: manager.binding(\.thermalRules)) {
                 Text(L10n.tr("Protect against overheating"))
-                Text(L10n.tr("Turns on Low Power Mode when the Mac runs hot, and ends the session if it gets critically hot."))
+                Text(L10n.tr("When the Mac runs hot, Insomnia enables Low Power Mode for battery use. Critical heat ends the session on either power source."))
             }
             Toggle(isOn: manager.binding(\.thermalHoldUntilNominal)) {
                 Text(L10n.tr("Keep Low Power Mode on until the Mac fully cools"))
-                Text(L10n.tr("On: Low Power Mode turned on for heat stays on until the thermal state is back to nominal. Off: it goes off once the state drops below serious, so full speed comes back sooner, but the mode can switch on and off again as the Mac heats up."))
+                Text(L10n.tr("When enabled, the battery setting stays on until the thermal state returns to nominal. Otherwise it turns off below serious and may switch on again as the Mac heats up."))
             }
             .disabled(!manager.config.thermalRules)
         }

@@ -202,17 +202,18 @@ The defaults are worth knowing:
 - **Display and keyboard backlight:** on ("Turn off the display and keyboard
   backlight" in Settings). Both values are saved to the journal before they
   are changed.
-- **Low Power Mode while the lid is closed:** on ("Turn on Low Power Mode" in
-  Settings). With sleep disabled a closed
-  Mac otherwise keeps running at full speed; the mode is switched off again
-  when the lid opens, unless a battery or thermal rule still wants it.
+- **Low Power Mode while the lid is closed** is on by default. Lid and heat
+  rules change the battery profile (`pmset -b`) even while plugged in.
+  They leave the adapter profile unchanged. Opening the lid releases the
+  battery setting unless a battery or thermal rule still needs it.
 - **Battery rules:** below 40% on battery, request Low Power Mode; below 10%,
   end the session. A battery that is present but cannot be read on two
   consecutive reads while on battery also ends the session, with a
   notification saying why: the floor cannot be applied to a level nobody can
   read. One failed read is tolerated, and the level is re-read every 30 s
-  until it is readable again. If battery notifications are unavailable,
-  Insomnia also samples every 30 seconds and retries registration. A
+  until it is readable again. Insomnia checks battery and charger changes
+  every 30 seconds and on wake even with an active subscription. It retries
+  registration if the subscription failed. A
   previously detected battery that disappears counts as unreadable.
   A desktop has no battery floor. These rules require the app to be running.
   Setting the end floor to Never turns the battery end off. Otherwise the

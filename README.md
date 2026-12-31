@@ -171,8 +171,13 @@ file and explains how upgrades replace them.
    file is temporarily inaccessible. An end request cancels the reminder. Retrying an
    automatic end keeps Workday enabled. An explicit `--session end`
    also turns Workday off.
-   When idle with Workday off it reports `no session is running`. When no compatible app is running, the command
-   reads the saved session only. Workday mode ends when the app quits.
+   When idle with Workday off it reports `no session is running`. If sleep
+   recovery is still pending, the idle or Workday line adds `sleep not restored`
+   or `sleep restoration awaiting verification`. Choose **Retry recovery**
+   in the menu. When verification is pending, the app checks the setting
+   again without repeating the sleep command. With no compatible app running,
+   `status` reads the saved session and checks the recovery journal if there
+   is no live session. Workday mode ends when the app quits.
 
    Scripts can check `InsomniaSessionCommandVersion` in the bundle's
    `Info.plist` for version 2 before invoking these commands. Builds
@@ -198,8 +203,11 @@ session finds it unlocked, unless a lid close locked it.
 
 On battery power, Insomnia turns on Low Power Mode below 40% and ends the
 session below 10%. Those are the defaults. You can change both in Settings,
-and an end floor of 0 turns the battery end off. The heat rules turn on Low Power
-Mode when the Mac gets seriously hot and end the session at critical heat.
+and an end floor of 0 turns the battery end off. During a session, Insomnia
+rechecks the battery, charger and thermal state every 30 seconds and on wake,
+even if notifications stop.
+The heat rules enable Low Power Mode for battery use at serious heat and end
+the session at critical heat on either power source.
 They are on by default, and Settings can turn them off. All of these rules
 only work while the app runs.
 
@@ -256,7 +264,9 @@ delay. For immediate protection, lock the screen before closing the lid.
   warns you and retries. Lock manually when you need immediate protection.
 - **Audio is muted.** Lid open unmutes each output Insomnia muted, even if you
   switched to another one.
-- **Low Power Mode turns on.** It turns off when the lid opens, unless a
+- **Low Power Mode is enabled for battery use.** Even when plugged in,
+  Insomnia changes only the battery setting. The power adapter setting
+  stays unchanged. Opening the lid releases the battery setting unless a
   battery or heat rule still needs it.
 
 On Mac laptops with Apple silicon or a T2 chip, closing the lid disconnects

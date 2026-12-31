@@ -256,8 +256,13 @@ recovery; newly written journals use `frozenProcesses`.
   distinct CLI status of `workday lid state unknown; retry at …`.
   Retry timestamps use the same short local format (`yyyy-MM-dd HH:mm`) as
   the rest of the UI, and are shown only while no session runs and the retry
-  is still in the future. Without a compatible running app it reads only
-  session.json. Workday mode is never persisted.
+  is still in the future. If an armed agent is retrying sleep recovery after
+  the end, idle and Workday status include `sleep not restored` or `sleep
+  restoration awaiting verification`. **Retry recovery** keeps the usual
+  Workday controls and respects the verification checkpoint. Without a
+  compatible running app the CLI reads session.json and checks state.json
+  for outstanding sleep recovery when no session is live. Workday mode is
+  never persisted.
   Requests are limited to 4 KiB and JSON replies to 1 MiB. The app checks
   for a regular file owned by the current user with one link before
   opening it, verifies the opened file and bounds the actual read.
@@ -697,6 +702,12 @@ Freeze scope rules:
   carries it. If the app dies before the confirming write, the stopped
   pids stay journaled without identity and are reported for a person to
   check.
+- A successful SIGSTOP may still be pending on readback. After the
+  confirming write, the sending app keeps those exact identities in memory.
+  On undo it rechecks each identity and sends SIGCONT even if the stop is
+  still pending. It forgets each successful cancellation immediately.
+  A failed or unreadable cancellation retains its journal entry for retry.
+  Recovery from disk alone still requires a matching stopped process.
 - Only pids Insomnia stopped are resumed. An app launched while the lid is
   closed is left alone.
 - Electron apps are stopped as a whole process tree (main + helpers), found
@@ -825,9 +836,10 @@ opens, the brightness-up key restores the panel. Bluetooth settings are unchange
 
 Low Power Mode on lid close is decided by the same rule as the battery and
 thermal floors (section 6), so the three causes never fight over the mode: it
-stays on while any of them holds and is switched off when none does. It applies
-whether or not the charger is connected, because with sleep disabled a closed
-Mac otherwise runs at full speed and heats up. A lid-caused change is logged
+stays on while any of them holds and is switched off when none does. All
+three rules change only the battery profile (`pmset -b`). The lid and heat
+rules can set this profile while plugged in. The adapter profile remains
+unchanged. A lid-caused change is logged
 but not announced: switching the mode off is announced only when the cause that
 last held while it was on was the battery or thermal floor, not the lid.
 
@@ -934,15 +946,21 @@ IOKit sends no event for a read that keeps failing.
 | battery below `lowPowerFloor` (default 40%) | `pmset -b lowpowermode 1` | charger connected, or session end |
 | battery below `endFloor` (default 10%; 0 turns the end off) | end session, notify, sleep a closed lid | — |
 | battery present but unreadable on two consecutive reads, on battery, `endFloor` above 0 | end session, notify, sleep a closed lid | — |
-| thermal state `serious`, or `fair` with no `nominal` since a `serious` (the second only with `thermalHoldUntilNominal`, on by default) | `lowpowermode 1` | thermal back to `nominal` (back to `fair` with the hold off), or session end |
+| thermal state `serious`, or `fair` with no `nominal` since a `serious` (the second only with `thermalHoldUntilNominal`, on by default) | `pmset -b lowpowermode 1` | thermal back to `nominal` (back to `fair` with the hold off), or session end |
 | thermal state `critical` | end session, notify, sleep a closed lid | — |
-| lid closed (if `lowPowerOnLidClose`, charging or not) | `lowpowermode 1`, no notification | lid opened, or session end |
+| lid closed (if `lowPowerOnLidClose`, charging or not) | `pmset -b lowpowermode 1`, no notification | lid opened, or session end |
 
 The battery monitor subscribes before its first read. If registration
 fails, it samples every 30 seconds and retries the subscription. Once
 the app has seen an internal battery, a disappearance from both IOKit
 views counts as an unreadable battery. Invalid capacities count as
 unreadable too.
+
+During a session, the shared 30-second timer and system and display wakes
+also read the battery, charger and `ProcessInfo.thermalState`. A change
+in any of them runs the rules once with all three current readings. A
+later notification for the same state does not repeat the action. These
+checks catch a missed change that persists until the next reading.
 
 `PowerMonitor` tells a machine with no internal battery (desktop: no floor
 applies) from one whose battery is present but not reported, by checking for
@@ -953,9 +971,10 @@ list that failed; when that cannot be read either, the laptop is taken to be
 on battery, so the session ends rather than holding sleep with no floor on a
 battery that may be draining. One missed read is tolerated as transient; the
 second ends the session, because the end floor cannot be applied to a level
-nobody can read. Only the IOKit event and the 30 s re-read count misses; the
-menu's own refresh reads the level but leaves the count where it is, so a
-menu opened during a transient miss is not the second one, and the count
+nobody can read. Only the IOKit event and the dedicated 30 s re-read can
+increment the miss count. Session checks, wake and menu refreshes preserve an
+existing count, so a menu opened during a transient miss is not the second
+one, and the count
 never moves without the floor rules running. An unreadable level never counts
 as below a floor, so it does not enable Low Power Mode by itself.
 
@@ -972,8 +991,8 @@ back at `fair` is still cooling down, and switching the mode off there brings
 back the load that made it serious, so the mode would go on and off as the
 Mac heats up and cools down. `FloorRuleDriver` keeps that history for the
 session, in memory: after a relaunch a Mac at `fair` counts as cooled down.
-The notifications say what the mode waits for ("Low Power Mode stays on until
-it is back to nominal") and why it went off ("Thermal state is back to
+The notifications name the battery setting and explain when it will turn
+off and why it went off ("Thermal state is back to
 nominal.", or "Thermal rules are off." when Settings turned them off). While
 the mode is on for heat the display sample is held, as for any Low Power Mode
 Insomnia switched on (section 4), so the hold can keep it longer than before.
@@ -987,11 +1006,10 @@ releases it at once.
 
 Settings can turn the hold off ("Keep Low Power Mode on until the Mac fully
 cools", `thermalHoldUntilNominal`, on by default and for a config.json without
-the key). Off, the thermal cause ends at `fair` as it did before the hold: full
-speed comes back sooner, and the mode can go on and off again as the Mac heats
-up. Turning it off while the mode is held at `fair` releases the mode at once
-("Thermal state is back to fair."), and the enable notification says "Low
-Power Mode is on until it cools down." instead of naming `nominal`.
+the key). With this option off, the thermal cause ends at `fair`. The
+battery setting can switch on and off again as the Mac heats up. Turning
+the hold off at `fair` releases the setting at once. The notification
+explains that the setting stays on until the Mac cools down.
 
 Insomnia does not enable Low Power Mode merely because a session starts; the
 causes are the battery floor, a serious thermal state, and (by default) a closed
@@ -1575,9 +1593,9 @@ short crossfades. Rendering uses the system font and no custom images.
 | input | mechanism | cost between events |
 |---|---|---|
 | lid | IOKit, display changes, system and display wake, shared session timer | one check per 30 s during a session, plus retries for unavailable samples or registration |
-| battery % | IOPS run loop source | none |
+| battery % | IOPS run loop source, system and display wake, shared session timer | one check per 30 s during a session |
 | battery unreadable or subscription unavailable | re-read and restore the subscription as needed | one wake per 30 s while active and affected |
-| thermal | `ProcessInfo` notification | none |
+| thermal | `ProcessInfo` notification, system and display wake, shared session timer | one check per 30 s during a session |
 | network path | `NWPathMonitor` | none |
 | sleep setting | immediate read-back, one background check after 5 s, then the shared brightness timer | one regular check every 30 s during a session |
 | session deadline | one in-app timer plus independent launchd recovery | recovery checks may wake periodically |

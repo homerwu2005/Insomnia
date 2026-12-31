@@ -82,6 +82,24 @@ final class SleepGuardReadBackTests: XCTestCase {
         }
     }
 
+    func testLowPowerModeChangesOnlyTheBatteryProfileInBothDirections() async throws {
+        let guardUnderTest = try fakeGuard(reading: "Battery Power:\n lowpowermode 0\nAC Power:\n lowpowermode 1\n")
+        let lock = RecoveryLock(url: dir.appendingPathComponent(".recovery.lock"))
+        let handle = try XCTUnwrap(try lock.tryAcquire())
+        defer { handle.release() }
+        try await RecoveryLock.$held.withValue(handle) {
+            let enabled = try await guardUnderTest.isLowPowerModeOn()
+            XCTAssertFalse(enabled)
+            try await guardUnderTest.setLowPowerMode(true)
+            try await guardUnderTest.setLowPowerMode(false)
+        }
+        XCTAssertEqual(try calls(), [
+            "pmset -g custom",
+            "sudo -n \(file("pmset")) -b lowpowermode 1",
+            "sudo -n \(file("pmset")) -b lowpowermode 0"
+        ])
+    }
+
     func testImmediateZeroRejectsStart() async throws {
         let sleepGuard = try fakeGuard(reading: sleepDisabled("0"))
         do {

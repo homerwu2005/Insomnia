@@ -166,8 +166,10 @@ struct FloorRuleDriver {
                 guard manager.isActive, !Task.isCancelled else { return }
                 switch cause {
                 case .thermal:
-                    let until = config.thermalHoldUntilNominal ? "stays on until it is back to nominal".l10n : "is on until it cools down".l10n
-                    notifier.post(title: "Low Power Mode on".l10n, body: L10n.tr("Thermal state is %@. Low Power Mode %@.", PowerMonitor.name(thermal), until))
+                    let body = config.thermalHoldUntilNominal
+                        ? L10n.tr("Thermal state is %@. The battery setting stays on until the thermal state returns to nominal.", PowerMonitor.name(thermal))
+                        : L10n.tr("Thermal state is %@. The battery setting stays on until the Mac cools down.", PowerMonitor.name(thermal))
+                    notifier.post(title: "Low Power Mode on for battery use".l10n, body: body)
                 case .battery:
                     notifier.post(title: "Low Power Mode on".l10n, body: L10n.tr("Battery at %d%, below the %d% floor.", percent ?? 0, config.lowPowerFloor))
                 case .lid:
@@ -182,9 +184,9 @@ struct FloorRuleDriver {
                     case .lid:
                         Log.info("low power mode off (lid opened)")
                     case .thermal:
-                        notifier.post(title: "Low Power Mode off".l10n, body: config.thermalRules ? L10n.tr("Thermal state is back to %@.", PowerMonitor.name(thermal)) : "Thermal rules are off.".l10n)
+                        notifier.post(title: "Low Power Mode off for battery use".l10n, body: config.thermalRules ? L10n.tr("Thermal state is back to %@.", PowerMonitor.name(thermal)) : "Thermal rules are off.".l10n)
                     case .battery, nil:
-                        notifier.post(title: "Low Power Mode off".l10n, body: isCharging ? "Charger connected.".l10n : "Back above the floor.".l10n)
+                        notifier.post(title: "Low Power Mode off for battery use".l10n, body: isCharging ? "Charger connected.".l10n : "Back above the floor.".l10n)
                     }
                 }
             case let .endSession(reason):

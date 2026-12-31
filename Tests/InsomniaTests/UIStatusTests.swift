@@ -91,7 +91,7 @@ final class UIStatusTests: XCTestCase {
         XCTAssertEqual(StatusLines.actions(frozenCount: 1, lastGap: 12.4),
                        "1 app frozen \u{00B7} last gap 12s")
         XCTAssertEqual(StatusLines.actions(frozenCount: 0, lastGap: nil, lowPower: true),
-                       "Low Power Mode set by Insomnia")
+                       "Insomnia set Low Power Mode for battery use")
     }
 
     func testThrottleWarning() {
@@ -184,12 +184,12 @@ final class UIStatusTests: XCTestCase {
         source.thermalState = .serious
         var titles: [String] { StatusItemController.menuItems(manager: manager, status: source).map(\.title) }
         XCTAssertTrue(titles.contains("Lid: open \u{00B7} Thermal: serious"))
-        XCTAssertFalse(titles.contains("Low Power Mode set by Insomnia"))
+        XCTAssertFalse(titles.contains("Insomnia set Low Power Mode for battery use"))
 
         await manager.setLowPower(true)
-        XCTAssertTrue(titles.contains("Low Power Mode set by Insomnia"))
+        XCTAssertTrue(titles.contains("Insomnia set Low Power Mode for battery use"))
         await manager.end(reason: .user)
-        XCTAssertFalse(titles.contains("Low Power Mode set by Insomnia"))
+        XCTAssertFalse(titles.contains("Insomnia set Low Power Mode for battery use"))
     }
 
     /// The relaunch item asks first, since the browser is quit and its

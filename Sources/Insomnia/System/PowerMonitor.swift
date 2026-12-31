@@ -50,12 +50,13 @@ final class PowerMonitor {
     /// True when on AC power or actively charging. The floor rules treat
     /// "charger connected" as the undo condition (spec section 6).
     private(set) var isCharging: Bool = false
-    private(set) var thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    private(set) var thermalState: ProcessInfo.ThermalState
 
     /// Called on the main actor after any battery or thermal change.
     var onChange: (() -> Void)?
 
     private let reader: Reader
+    private let thermalReader: () -> ProcessInfo.ThermalState
     private let recheckDelay: Duration
     private let makeSource: (UnsafeMutableRawPointer) -> CFRunLoopSource?
     private var source: CFRunLoopSource?
@@ -64,12 +65,15 @@ final class PowerMonitor {
     private var running = false
     private var recheck: Task<Void, Never>?
 
-    /// `reader` and `recheckDelay` are injection points for tests; the
-    /// defaults read IOKit and wait 30 s between re-reads of an unreadable
-    /// battery.
-    init(reader: @escaping Reader = { PowerMonitor.readBattery() }, recheckDelay: Duration = .seconds(30),
+    /// Tests can supply battery and thermal readings independently of
+    /// notifications and shorten the unreadable-battery retry delay.
+    init(reader: @escaping Reader = { PowerMonitor.readBattery() },
+         thermalReader: @escaping () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState },
+         recheckDelay: Duration = .seconds(30),
          makeSource: ((UnsafeMutableRawPointer) -> CFRunLoopSource?)? = nil) {
         self.reader = reader
+        self.thermalReader = thermalReader
+        self.thermalState = thermalReader()
         self.recheckDelay = recheckDelay
         self.makeSource = makeSource ?? { IOPSNotificationCreateRunLoopSource(Self.callback, $0)?.takeRetainedValue() }
     }
@@ -81,7 +85,6 @@ final class PowerMonitor {
         battery = .none
         registerForChanges()
         refreshBattery()
-        thermalState = ProcessInfo.processInfo.thermalState
         if source == nil { Log.error("power monitor: registration failed, rechecking battery until registered") }
 
         thermalObserver = NotificationCenter.default.addObserver(
@@ -91,6 +94,9 @@ final class PowerMonitor {
         ) { [weak self] _ in
             Task { @MainActor in self?.handleThermal() }
         }
+        // The initial read in init enables notifications. Take the session
+        // snapshot after subscribing so a change during startup is covered.
+        thermalState = thermalReader()
         Log.info("power monitor started (battery \(Self.describe(battery)), \(isCharging ? "charging" : "on battery"), thermal \(Self.name(thermalState)))")
     }
 
@@ -141,23 +147,22 @@ final class PowerMonitor {
         if recheck == nil { scheduleRecheckIfNeeded() }
     }
 
-    /// The synchronous menu read that also feeds the change path. The menu
-    /// can see a battery or charger change before the IOKit event arrives
-    /// (or without one ever arriving); reporting the change here runs the
-    /// floor rules on the new state immediately, and because the state is
-    /// already updated, the later `handleBattery()` sees no change and does
-    /// not run them a second time. `refreshBattery()` itself stays quiet
-    /// for the startup snapshot and existing callers.
+    /// The menu checks the battery and charger. Session ticks and wakes
+    /// also check for missed thermal changes. Publish one complete snapshot
+    /// so the floors never run on a new battery level paired with old heat.
+    /// Later notifications for the same readings see no change.
     @discardableResult
-    func refreshBatteryNotifyingIfChanged() -> Bool {
+    func refreshBatteryNotifyingIfChanged(includingThermal: Bool = false) -> Bool {
         let before = (battery, isCharging)
         refreshBattery()
-        let changed = before != (battery, isCharging)
-        if changed {
+        let batteryChanged = before != (battery, isCharging)
+        if batteryChanged {
             Log.info("battery \(Self.describe(battery)) \(isCharging ? "charging" : "on battery")")
-            onChange?()
         }
-        return changed
+        let thermalChanged = includingThermal && refreshThermal()
+        guard batteryChanged || thermalChanged else { return false }
+        onChange?()
+        return true
     }
 
     /// The read behind IOKit events and the recheck. A miss after a miss
@@ -337,10 +342,15 @@ final class PowerMonitor {
     }
 
     private func handleThermal() {
-        let now = ProcessInfo.processInfo.thermalState
-        guard now != thermalState else { return }
+        guard running, refreshThermal() else { return }
+        onChange?()
+    }
+
+    private func refreshThermal() -> Bool {
+        let now = thermalReader()
+        guard now != thermalState else { return false }
         thermalState = now
         Log.info("thermal state \(Self.name(now))")
-        onChange?()
+        return true
     }
 }

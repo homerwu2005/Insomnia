@@ -1397,6 +1397,7 @@ final class SessionManager {
         } else {
             state = .clean
         }
+        if !pendingStops.isEmpty { pendingStops.formIntersection(state.frozenProcesses) }
         if let warning = journalReadWarning, lastError == warning { lastError = nil }
         journalReadWarning = nil
         announcedCorruption = nil
@@ -1859,6 +1860,10 @@ final class SessionManager {
             }
         case .idle: break
         }
+        return SessionCommandLine.idleStatus(idleCommandStatus(at: now, zone: zone), state: state)
+    }
+
+    private func idleCommandStatus(at now: Date, zone: TimeZone) -> String {
         switch workdayStatus(at: now) {
         case .off: return "no session is running"
         case .starting: return "workday starting"
@@ -2385,7 +2390,12 @@ final class SessionManager {
         }
         // A timer end leaves Workday on; arm the next 07:00 once this end
         // has settled. A user or quit end already cleared the mode above.
-        if workdayModeEnabled { scheduleNextWorkdayStart(after: clock()) }
+        // Retrying idle recovery must not replace an existing short Workday
+        // retry (for example, a missing lid reading) with tomorrow's start.
+        let keepWorkdayCheck = isRetry && reason == .backstop && workdayCheck != nil
+        if workdayModeEnabled && !keepWorkdayCheck {
+            scheduleNextWorkdayStart(after: clock())
+        }
         // The app stays to ask, so starts are no longer refused for the quit.
         if reason == .quit, closedLidSleepOwed { quitRequested = false }
         return outcome
@@ -2588,6 +2598,7 @@ final class SessionManager {
     private func detachIfReplaced() -> EndOutcome? {
         guard case .replaced = diskSession() else { return nil }
         dropClosedLidSleep()
+        pendingStops.removeAll()
         clearLocalSession()
         services?.stop()
         owedEdits = OwedEdits()
@@ -2767,6 +2778,14 @@ final class SessionManager {
         if launchRecoveryPending, session == nil, !isEnding {
             await reconcile()
             return nil
+        }
+        // An armed agent can own the remaining cleanup after the end has
+        // settled. Reuse the locked end path, including its verification-only
+        // checkpoint, without stopping Workday or ending a newer session.
+        if sessionPhase == .idle, !workdayStartPending, state.sleepDisabledByUs {
+            recheckUnclearedEntry()
+            guard state.sleepDisabledByUs else { return nil }
+            return await end(reason: .backstop, isRetry: true)
         }
         guard sessionPhase == .recoveryPending,
               let reason = pendingEnd ?? requestedEndReason else { return nil }
@@ -3397,6 +3416,32 @@ final class SessionManager {
         }
     }
 
+    // Keep the exact identities past clearLocalSession until the locked undo.
+    // A relaunch has only the journal and must still require a stopped target.
+    @ObservationIgnored private var pendingStops: Set<FrozenProcess> = []
+
+    func recordPendingStops(_ entries: Set<FrozenProcess>) {
+        pendingStops.formUnion(entries)
+    }
+
+    private func resumeFrozenProcesses(_ entries: [FrozenProcess]) -> ResumeReport {
+        guard !pendingStops.isEmpty else { return processControl.resume(entries) }
+        let pending = entries.filter { pendingStops.contains($0) }
+        let others = entries.filter { !pendingStops.contains($0) }
+        let cancelled = processControl.cancelStops(pending)
+        // Retain the extra evidence only for a failed or unreadable cancel,
+        // even if clearing a successful undo from disk subsequently fails.
+        pendingStops = Set(cancelled.retainedEntries(from: pending))
+        guard !others.isEmpty else { return cancelled }
+        var report = processControl.resume(others)
+        report.resumed += cancelled.resumed
+        report.gone += cancelled.gone
+        report.failedEntries += cancelled.failedEntries
+        report.unobservedEntries += cancelled.unobservedEntries
+        report.unverifiableEntries += cancelled.unverifiableEntries
+        return report
+    }
+
     /// Shared body of lid open, reconcile (lid open) and `restoreAll()`;
     /// each entry is journaled as soon as it is undone.
     private func undoLidActionsInJournal() {
@@ -3407,7 +3452,7 @@ final class SessionManager {
         let failsBefore = failCount
         if !state.frozenProcesses.isEmpty {
             let entries = state.frozenProcesses
-            let report = processControl.resume(entries)
+            let report = resumeFrozenProcesses(entries)
             // Only entries that still need a retry, or that a person has to
             // look at, stay journaled. Gone and resumed entries are done.
             clearUndone("frozen processes resumed") { $0.frozenProcesses = report.retainedEntries(from: entries) }
@@ -4607,7 +4652,7 @@ final class SessionManager {
     }
 
     func systemDidWake() {
-        revalidateSessionAndWorkday(checkLid: true)
+        revalidateSessionAndWorkday(checkInputs: true)
     }
 
     /// Clock, calendar, locale or time-zone change arrived from the system.
@@ -4621,7 +4666,7 @@ final class SessionManager {
         revalidateSessionAndWorkday()
     }
 
-    private func revalidateSessionAndWorkday(checkLid: Bool = false) {
+    private func revalidateSessionAndWorkday(checkInputs: Bool = false) {
         if let reason = invalidSessionEndReason(), let current = session {
             let ticket = endTicket
             Task { @MainActor [weak self] in
@@ -4631,7 +4676,7 @@ final class SessionManager {
             }
             return
         }
-        if checkLid { services?.recheckLid() }
+        if checkInputs { services?.recheckSessionInputs() }
         evaluateWorkdayMode()
     }
 

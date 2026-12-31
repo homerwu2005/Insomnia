@@ -135,8 +135,10 @@ final class ProcessIdentityTests: XCTestCase {
         XCTAssertTrue(viaResume.stopped(300), "the fixture must show what resume leaves behind")
 
         let viaCancel = DelayedStopKernel()
-        XCTAssertEqual(viaCancel.control.suspend([entry], expectedParents: [300: 1]).suspended, [300])
-        let report = viaCancel.control.cancelStops([entry])
+        let sent = viaCancel.control.suspend([entry], expectedParents: [300: 1])
+        XCTAssertEqual(sent.suspended, [300])
+        XCTAssertEqual(sent.pending, [entry])
+        let report = viaCancel.control.cancelStops(Array(sent.pending))
         XCTAssertEqual(report.resumed, [300])
         XCTAssertEqual(viaCancel.sent.value.map { "\($0.pid):\($0.sig)" }, ["300:\(SIGSTOP)", "300:\(SIGCONT)"])
         viaCancel.deliver()
@@ -236,6 +238,7 @@ final class ProcessIdentityTests: XCTestCase {
         let report = c.suspend(candidates, expectedParents: [200: 1, 201: 1])
         XCTAssertEqual(report.suspended, [200])
         XCTAssertEqual(report.skipped, [201])
+        XCTAssertTrue(report.pending.isEmpty)
 
         let journaled = candidates.filter { report.suspended.contains($0.pid) }
         XCTAssertEqual(journaled.map(\.pid), [200])
@@ -280,6 +283,25 @@ final class ProcessIdentityTests: XCTestCase {
         let stop = c.suspend([FrozenProcess(pid: 106, startedAt: 1000)], expectedParents: [106: 1])
         XCTAssertEqual(stop.skipped, [106])
         XCTAssertEqual(sent.value.count, 0, "SIGSTOP sent to a pid whose state could not be read")
+    }
+
+    func testUnreadableStopReadbackRetainsEvidenceButCannotAuthorizeAReusedPid() {
+        let entry = FrozenProcess(pid: 200, startedAt: 1000)
+        let lookup = Locked(ProcessLookup.present(ProcessSignalState(ppid: 1, stopped: false, startedAt: 1000)))
+        let sent = Sent([])
+        let control = SignalProcessControl(stateLookup: { _ in lookup.value }, send: { pid, sig in
+            sent.value.append((pid, sig))
+            lookup.value = .unreadable(EPERM)
+            return 0
+        })
+        let stop = control.suspend([entry], expectedParents: [200: 1])
+        XCTAssertEqual(stop.pending, [entry])
+        let first = control.cancelStops(Array(stop.pending))
+        XCTAssertEqual(first.unobservedEntries, [entry])
+        lookup.value = .present(ProcessSignalState(ppid: 1, stopped: true, startedAt: 2000))
+        let retry = control.cancelStops(first.retainedEntries(from: [entry]))
+        XCTAssertEqual(retry.gone, [200])
+        XCTAssertEqual(sent.value.map(\.sig), [SIGSTOP])
     }
 
     /// A failed boot-session lookup yields an empty id on both sides. Two
