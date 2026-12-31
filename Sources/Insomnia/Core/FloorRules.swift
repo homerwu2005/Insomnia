@@ -171,7 +171,7 @@ struct FloorRuleDriver {
                         : L10n.tr("Thermal state is %@. The battery setting stays on until the Mac cools down.", PowerMonitor.name(thermal))
                     notifier.post(title: "Low Power Mode on for battery use".l10n, body: body)
                 case .battery:
-                    notifier.post(title: "Low Power Mode on".l10n, body: L10n.tr("Battery at %d%, below the %d% floor.", percent ?? 0, config.lowPowerFloor))
+                    notifier.post(title: "Low Power Mode on for battery use".l10n, body: L10n.tr("Battery at %d%, below the %d% floor.", percent ?? 0, config.lowPowerFloor))
                 case .lid:
                     Log.info("low power mode on (lid closed)")
                 }

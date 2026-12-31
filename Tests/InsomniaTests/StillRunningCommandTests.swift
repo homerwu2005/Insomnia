@@ -615,7 +615,7 @@ final class StillRunningCommandTests: XCTestCase {
         )
         XCTAssertTrue(h.guardFake.lowPowerOn)
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, true)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on for battery use")
         XCTAssertFalse(try lockIsHeld())
         XCTAssertNil(m.commandWarning, "the menu still names the rollback after it exited")
         XCTAssertEqual(m.lastError, enableFailed)
@@ -964,7 +964,7 @@ final class StillRunningCommandTests: XCTestCase {
         )
         XCTAssertTrue(h.guardFake.lowPowerOn)
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, true)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on for battery use")
         XCTAssertFalse(try lockIsHeld())
     }
 

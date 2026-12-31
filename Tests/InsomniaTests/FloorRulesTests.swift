@@ -245,7 +245,7 @@ final class FloorRuleDriverTests: XCTestCase {
         // The current mode is read before it is taken over.
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "pmset -g custom", "lowpowermode 1"])
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, true)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on for battery use")
         XCTAssertTrue(h.notifier.posts.last?.body.contains("35%") ?? false)
 
         await driver.run(battery: .percent(35), isCharging: true, thermal: .nominal, lidClosed: false)
@@ -337,7 +337,7 @@ final class FloorRuleDriverTests: XCTestCase {
         let driver = FloorRuleDriver(manager: m, notifier: h.notifier)
         await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: false)
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, false)
-        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on" })
+        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on for battery use" })
     }
 
     func testEndFloorEndsSessionWithReason() async throws {
@@ -409,7 +409,7 @@ final class FloorRuleDriverTests: XCTestCase {
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, false)
         XCTAssertFalse(h.guardFake.lowPowerOn, "Low Power Mode left on after the session ended")
         XCTAssertEqual(try h.store.loadState(), RuntimeState.clean)
-        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on" })
+        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on for battery use" })
     }
 
     /// Low Power Mode the user already had on is theirs: Insomnia neither
@@ -423,7 +423,7 @@ final class FloorRuleDriverTests: XCTestCase {
 
         XCTAssertEqual(h.guardFake.calls, ["disablesleep 1", "pmset -g custom"])
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, false)
-        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on" })
+        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on for battery use" })
 
         await m.end(reason: .user)
         XCTAssertTrue(h.guardFake.lowPowerOn, "user's Low Power Mode was switched off at session end")
@@ -441,7 +441,7 @@ final class FloorRuleDriverTests: XCTestCase {
 
         XCTAssertFalse(h.guardFake.calls.contains("lowpowermode 1"))
         XCTAssertEqual(try h.store.loadState()?.lowPowerSetByUs, false)
-        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on" })
+        XCTAssertFalse(h.notifier.posts.contains { $0.title == "Low Power Mode on for battery use" })
     }
 
     /// `lowpowermode 1` applied the mode and then failed (a timeout). The
@@ -534,7 +534,7 @@ final class FloorRuleDriverTests: XCTestCase {
         await m.start(duration: 3600)
         let driver = FloorRuleDriver(manager: m, notifier: h.notifier)
         await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: true)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on for battery use")
         XCTAssertTrue(h.notifier.posts.last?.body.contains("35%") ?? false)
 
         await driver.run(battery: .percent(35), isCharging: true, thermal: .nominal, lidClosed: false)
@@ -617,7 +617,7 @@ final class FloorRuleDriverTests: XCTestCase {
         await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: false)
         XCTAssertTrue(h.guardFake.lowPowerOn)
         XCTAssertEqual(h.notifier.posts.count, 1)
-        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on")
+        XCTAssertEqual(h.notifier.posts.last?.title, "Low Power Mode on for battery use")
 
         await driver.run(battery: .percent(35), isCharging: false, thermal: .nominal, lidClosed: true)
         await driver.run(battery: .percent(35), isCharging: true, thermal: .nominal, lidClosed: true)

@@ -535,7 +535,7 @@ final class AppServicesBatteryTests: XCTestCase {
         reads.next = (.percent(35), false)
         services.refreshInstant()
         await waitUntil("battery floor never ran") { h.guardFake.lowPowerOn }
-        XCTAssertTrue(h.notifier.posts.contains { $0.title == "Low Power Mode on" && $0.body.contains("35%") })
+        XCTAssertTrue(h.notifier.posts.contains { $0.title == "Low Power Mode on for battery use" && $0.body.contains("35%") })
         reading = .open
         await waitUntil("a later open did not supersede the close") { !manager.lidTakenAsClosed }
         XCTAssertEqual(h.audio.mutes, 0)
@@ -775,16 +775,16 @@ final class AppServicesBatteryTests: XCTestCase {
         XCTAssertEqual(services.status.batteryPercent, 35, "the menu did not read the new snapshot synchronously")
 
         await waitUntil("low power floor never ran") {
-            h.notifier.posts.contains { $0.title == "Low Power Mode on" }
+            h.notifier.posts.contains { $0.title == "Low Power Mode on for battery use" }
         }
-        XCTAssertEqual(h.notifier.posts.map(\.title), ["Low Power Mode on"])
+        XCTAssertEqual(h.notifier.posts.map(\.title), ["Low Power Mode on for battery use"])
         XCTAssertTrue(h.notifier.posts[0].body.contains("35%"))
         XCTAssertEqual(try? h.store.loadState()?.lowPowerSetByUs, true)
         XCTAssertEqual(h.guardFake.calls.filter { $0 == "lowpowermode 1" }.count, 1)
 
         monitor.handleBattery()
         await settleQueuedRequests()
-        XCTAssertEqual(h.notifier.posts.map(\.title), ["Low Power Mode on"], "the later IOKit event repeated the floor")
+        XCTAssertEqual(h.notifier.posts.map(\.title), ["Low Power Mode on for battery use"], "the later IOKit event repeated the floor")
         XCTAssertEqual(h.guardFake.calls.filter { $0 == "lowpowermode 1" }.count, 1)
 
         await manager.end(reason: .user)
