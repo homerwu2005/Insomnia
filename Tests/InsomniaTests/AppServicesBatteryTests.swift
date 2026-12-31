@@ -809,9 +809,13 @@ final class AppServicesBatteryTests: XCTestCase {
         services.refreshInstant()
         XCTAssertEqual(services.status.batteryPercent, 8)
 
-        await waitUntil("end floor never ran") { !manager.isActive }
+        // The end clears `session` before restoring sleep, so the last step
+        // is the notification; waiting on `isActive` races that post.
+        await waitUntil("Session ended notification never posted") {
+            h.notifier.posts.contains { $0.title == "Session ended" }
+        }
         XCTAssertEqual(h.notifier.posts.map(\.title), ["Session ended"])
-        XCTAssertTrue(h.notifier.posts[0].body.contains("10%"))
+        XCTAssertTrue(h.notifier.posts.first?.body.contains("10%") ?? false)
         XCTAssertEqual(h.guardFake.calls.last, "disablesleep 0")
 
         monitor.handleBattery()
